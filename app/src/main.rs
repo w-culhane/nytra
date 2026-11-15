@@ -5,6 +5,9 @@ use player::{Event, PlaybackState, PlayerHandle, Track};
 use subsonic::Client;
 
 const CSS: &str = include_str!("../assets/main.css");
+/// Must match `--bg` in main.css. Painted by the native window and webview before
+/// the page renders, so resizing doesn't flash white.
+const BG: (u8, u8, u8, u8) = (0x12, 0x12, 0x14, 0xff);
 
 fn main() {
     tracing_subscriber::fmt()
@@ -19,11 +22,13 @@ fn main() {
             dioxus::desktop::Config::new()
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
+                .with_background_color(BG)
                 .with_window(
                     dioxus::desktop::WindowBuilder::new()
                         .with_title("Nytra")
                         // We draw our own titlebar (views::Titlebar).
                         .with_decorations(false)
+                        .with_background_color(BG)
                         .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
                 ),
         )

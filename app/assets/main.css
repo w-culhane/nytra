@@ -1,5 +1,5 @@
 :root {
-  --bg: #121214; --panel: #1b1b1f; --raised: #26262c; --text: #ececf1;
+  --bg: #121214; /* keep in sync with BG in main.rs */ --panel: #1b1b1f; --raised: #26262c; --text: #ececf1;
   --muted: #8b8b96; --accent: #7c9cff; --error: #ff6b6b;
   color-scheme: dark;
 }
