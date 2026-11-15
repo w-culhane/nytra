@@ -20,10 +20,12 @@ fn main() {
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
                 .with_window(
-                dioxus::desktop::WindowBuilder::new()
-                    .with_title("Nytra")
-                    .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
-            ),
+                    dioxus::desktop::WindowBuilder::new()
+                        .with_title("Nytra")
+                        // We draw our own titlebar (views::Titlebar).
+                        .with_decorations(false)
+                        .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
+                ),
         )
         .launch(App);
 }
@@ -48,7 +50,10 @@ pub type Session = Signal<Option<Client>>;
 
 /// Panics if called outside the logged-in tree.
 pub fn use_client() -> Client {
-    use_context::<Session>().read().clone().expect("client available after login")
+    use_context::<Session>()
+        .read()
+        .clone()
+        .expect("client available after login")
 }
 
 #[component]
@@ -76,10 +81,13 @@ fn App() -> Element {
 
     rsx! {
         style { {CSS} }
-        if session.read().is_some() {
-            views::Shell {}
-        } else {
-            views::Login {}
+        div { class: "app",
+            views::Titlebar {}
+            if session.read().is_some() {
+                views::Shell {}
+            } else {
+                views::Login {}
+            }
         }
     }
 }
@@ -90,5 +98,9 @@ pub fn use_player() -> PlayerHandle {
 
 pub fn fmt_duration(secs: u32) -> String {
     let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }

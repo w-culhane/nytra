@@ -1,3 +1,4 @@
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use player::{Command, PlaybackState, Track};
 use subsonic::{AlbumListType, Client, Credentials};
@@ -60,6 +61,45 @@ pub fn Login() -> Element {
     }
 }
 
+/// Replaces the native window decorations: drag to move, double-click to
+/// maximize, and minimize/maximize/close buttons on the right.
+#[component]
+pub fn Titlebar() -> Element {
+    let window = dioxus::desktop::use_window();
+    let (w_drag, w_dbl, w_min, w_max, w_close) = (
+        window.clone(),
+        window.clone(),
+        window.clone(),
+        window.clone(),
+        window,
+    );
+    // Keep presses on the buttons from starting a window drag.
+    let stop = |e: MouseEvent| e.stop_propagation();
+
+    rsx! {
+        header { class: "titlebar",
+            onmousedown: move |e: MouseEvent| {
+                if e.trigger_button() == Some(MouseButton::Primary) {
+                    w_drag.drag();
+                }
+            },
+            ondoubleclick: move |_| w_dbl.toggle_maximized(),
+            span { class: "app-name", "Nytra" }
+            div { class: "window-controls", onmousedown: stop, ondoubleclick: stop,
+                button { title: "Minimize", onclick: move |_| w_min.set_minimized(true),
+                    svg { view_box: "0 0 10 10", path { d: "M1 5h8" } }
+                }
+                button { title: "Maximize", onclick: move |_| w_max.toggle_maximized(),
+                    svg { view_box: "0 0 10 10", rect { x: "1.5", y: "1.5", width: "7", height: "7" } }
+                }
+                button { class: "close", title: "Close", onclick: move |_| w_close.close(),
+                    svg { view_box: "0 0 10 10", path { d: "M1.5 1.5l7 7M8.5 1.5l-7 7" } }
+                }
+            }
+        }
+    }
+}
+
 /// Logged-in layout: sidebar, main pane, now-playing bar.
 #[component]
 pub fn Shell() -> Element {
@@ -67,7 +107,6 @@ pub fn Shell() -> Element {
     rsx! {
         div { class: "shell",
             nav { class: "sidebar",
-                h2 { "Nytra" }
                 a { class: if matches!(*view.read(), View::Albums) { "active" },
                     onclick: move |_| view.set(View::Albums), "Albums" }
                 // TODO: Artists, Playlists, Starred, Search
@@ -136,7 +175,10 @@ fn AlbumDetail(id: String) -> Element {
             let tracks: Vec<Track> = a
                 .song
                 .iter()
-                .map(|s| Track { song: s.clone(), stream_url: client.stream_url(&s.id).to_string() })
+                .map(|s| Track {
+                    song: s.clone(),
+                    stream_url: client.stream_url(&s.id).to_string(),
+                })
                 .collect();
             rsx! {
                 header { class: "album-header",
@@ -172,7 +214,9 @@ fn AlbumDetail(id: String) -> Element {
 #[component]
 fn Cover(client: Client, cover: Option<String>, #[props(default = 200)] size: u32) -> Element {
     match cover {
-        Some(id) => rsx! { img { class: "cover", loading: "lazy", src: "{client.cover_art_url(&id, size)}" } },
+        Some(id) => {
+            rsx! { img { class: "cover", loading: "lazy", src: "{client.cover_art_url(&id, size)}" } }
+        }
         None => rsx! { div { class: "cover placeholder" } },
     }
 }

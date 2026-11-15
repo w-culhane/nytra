@@ -73,14 +73,20 @@ impl Client {
             ("c", CLIENT_NAME.into()),
             ("f", "json".into()),
         ];
-        Ok(Self { http: reqwest::Client::new(), base, auth })
+        Ok(Self {
+            http: reqwest::Client::new(),
+            base,
+            auth,
+        })
     }
 
     /// Builds an authenticated URL. Used directly for media endpoints
     /// (`stream`, `getCoverArt`) that are fetched by the player or the webview.
     pub fn url(&self, endpoint: &str, params: &[(&str, &str)]) -> Url {
         let mut url = self.base.clone();
-        url.path_segments_mut().expect("base is hierarchical").push(endpoint);
+        url.path_segments_mut()
+            .expect("base is hierarchical")
+            .push(endpoint);
         {
             let mut q = url.query_pairs_mut();
             for (k, v) in &self.auth {
@@ -121,11 +127,17 @@ impl Client {
                 .map(|e| serde_json::from_value(e.take()))
                 .transpose()?
                 .unwrap_or_default();
-            return Err(Error::Api { code: err.code, message: err.message });
+            return Err(Error::Api {
+                code: err.code,
+                message: err.message,
+            });
         }
 
         let payload = match field {
-            Some(f) => resp.get_mut(f).map(serde_json::Value::take).ok_or(Error::MissingField(f))?,
+            Some(f) => resp
+                .get_mut(f)
+                .map(serde_json::Value::take)
+                .ok_or(Error::MissingField(f))?,
             None => serde_json::Value::Null,
         };
         Ok(serde_json::from_value(payload)?)
@@ -134,7 +146,9 @@ impl Client {
     // ---- Typed endpoints -------------------------------------------------
 
     pub async fn ping(&self) -> Result<()> {
-        self.call::<serde_json::Value>("ping", None, &[]).await.map(drop)
+        self.call::<serde_json::Value>("ping", None, &[])
+            .await
+            .map(drop)
     }
 
     pub async fn artists(&self) -> Result<Vec<Artist>> {
@@ -150,20 +164,30 @@ impl Client {
         self.call("getAlbum", Some("album"), &[("id", id)]).await
     }
 
-    pub async fn album_list(&self, kind: AlbumListType, size: u32, offset: u32) -> Result<Vec<Album>> {
+    pub async fn album_list(
+        &self,
+        kind: AlbumListType,
+        size: u32,
+        offset: u32,
+    ) -> Result<Vec<Album>> {
         let (size, offset) = (size.to_string(), offset.to_string());
         let list: AlbumList = self
             .call(
                 "getAlbumList2",
                 Some("albumList2"),
-                &[("type", kind.as_str()), ("size", &size), ("offset", &offset)],
+                &[
+                    ("type", kind.as_str()),
+                    ("size", &size),
+                    ("offset", &offset),
+                ],
             )
             .await?;
         Ok(list.album)
     }
 
     pub async fn search(&self, query: &str) -> Result<SearchResult> {
-        self.call("search3", Some("searchResult3"), &[("query", query)]).await
+        self.call("search3", Some("searchResult3"), &[("query", query)])
+            .await
     }
 
     pub async fn scrobble(&self, song_id: &str, submission: bool) -> Result<()> {
@@ -178,7 +202,10 @@ impl Client {
     }
 
     pub fn cover_art_url(&self, cover_id: &str, size: u32) -> Url {
-        self.url("getCoverArt", &[("id", cover_id), ("size", &size.to_string())])
+        self.url(
+            "getCoverArt",
+            &[("id", cover_id), ("size", &size.to_string())],
+        )
     }
 }
 

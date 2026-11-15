@@ -16,11 +16,24 @@ input:focus { outline: none; border-color: var(--accent); }
 .error { color: var(--error); }
 .right { text-align: right; }
 
-.login { display: grid; place-items: center; height: 100vh; }
+.app { display: flex; flex-direction: column; height: 100vh; }
+.app > :not(.titlebar) { flex: 1; min-height: 0; }
+
+.titlebar { flex: 0 0 36px; display: flex; align-items: center; justify-content: space-between;
+  background: var(--panel); padding-left: 16px; }
+.titlebar .app-name { font-weight: 600; pointer-events: none; }
+.window-controls { display: flex; height: 100%; }
+.window-controls button { width: 46px; height: 100%; border-radius: 0; background: transparent;
+  padding: 0; display: grid; place-items: center; color: var(--muted); }
+.window-controls button:hover { background: var(--raised); color: var(--text); filter: none; }
+.window-controls button.close:hover { background: #c42b1c; color: #fff; }
+.window-controls svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.2; }
+
+.login { display: grid; place-items: center; }
 .login form { display: flex; flex-direction: column; gap: 10px; width: 320px; }
 .login h1 { margin: 0 0 8px; font-weight: 600; }
 
-.shell { display: grid; height: 100vh;
+.shell { display: grid;
   grid-template: "side main" 1fr "bar bar" 72px / 200px 1fr; }
 .sidebar { grid-area: side; background: var(--panel); padding: 16px; display: flex;
   flex-direction: column; gap: 4px; }

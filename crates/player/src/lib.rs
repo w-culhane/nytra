@@ -26,7 +26,10 @@ pub struct Track {
 #[derive(Debug, Clone)]
 pub enum Command {
     /// Replace the queue and start playing at `start`.
-    PlayQueue { tracks: Vec<Track>, start: usize },
+    PlayQueue {
+        tracks: Vec<Track>,
+        start: usize,
+    },
     Enqueue(Vec<Track>),
     TogglePause,
     Next,
