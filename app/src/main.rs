@@ -16,7 +16,10 @@ fn main() {
 
     dioxus::LaunchBuilder::desktop()
         .with_cfg(
-            dioxus::desktop::Config::new().with_window(
+            dioxus::desktop::Config::new()
+                // Dioxus adds a default Window/Edit menu bar; we don't want one.
+                .with_menu(None)
+                .with_window(
                 dioxus::desktop::WindowBuilder::new()
                     .with_title("Nytra")
                     .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
