@@ -100,6 +100,41 @@ pub fn Titlebar() -> Element {
     }
 }
 
+/// Invisible strips along the window edges/corners that hand off to the window
+/// manager's native resize, since undecorated windows get no resize borders.
+#[component]
+pub fn ResizeHandles() -> Element {
+    use dioxus::desktop::tao::window::ResizeDirection as D;
+    let window = dioxus::desktop::use_window();
+    let handles = [
+        ("n", D::North),
+        ("s", D::South),
+        ("e", D::East),
+        ("w", D::West),
+        ("ne", D::NorthEast),
+        ("nw", D::NorthWest),
+        ("se", D::SouthEast),
+        ("sw", D::SouthWest),
+    ];
+    rsx! {
+        for (edge, dir) in handles {
+            div {
+                key: "{edge}",
+                class: "resize resize-{edge}",
+                onmousedown: {
+                    let window = window.clone();
+                    move |e: MouseEvent| {
+                        e.stop_propagation();
+                        if e.trigger_button() == Some(MouseButton::Primary) {
+                            let _ = window.drag_resize_window(dir);
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
 /// Logged-in layout: sidebar, main pane, now-playing bar.
 #[component]
 pub fn Shell() -> Element {

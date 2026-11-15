@@ -82,6 +82,7 @@ fn App() -> Element {
     rsx! {
         style { {CSS} }
         div { class: "app",
+            views::ResizeHandles {}
             views::Titlebar {}
             if session.read().is_some() {
                 views::Shell {}
