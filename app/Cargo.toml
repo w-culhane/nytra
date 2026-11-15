@@ -10,4 +10,13 @@ dioxus = { workspace = true, features = ["desktop"] }
 subsonic.workspace = true
 player.workspace = true
 tracing.workspace = true
+serde.workspace = true
 tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+# Offscreen UI snapshots (see src/smoke.rs). Versions must match what wry links.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0.1"
+cairo-rs = { version = "0.18", features = ["png"] }
+gio = "0.18"
+gtk = "0.18"

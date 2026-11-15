@@ -2940,11 +2940,17 @@ dependencies = [
 name = "nytra"
 version = "0.1.0"
 dependencies = [
+ "cairo-rs",
  "dioxus",
+ "gio",
+ "gtk",
  "player",
+ "serde",
  "subsonic",
+ "tokio",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
 ]
 
 [[package]]

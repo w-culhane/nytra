@@ -27,6 +27,19 @@ cargo run            # or: dx serve --package nytra
 
 Live API test: `cargo test -p subsonic -- --ignored` (uses the same env vars).
 
+## Offscreen UI smoke run
+
+Renders the real UI (same WebKitGTK engine) without ever showing a window, steps
+through login → albums → album, and writes PNGs. Exits non-zero on failure.
+
+```sh
+cargo build
+NYTRA_SMOKE=target/smoke NYTRA_SERVER=https://demo.navidrome.org NYTRA_USER=demo NYTRA_PASS=demo \
+  ./target/debug/nytra          # NYTRA_SMOKE_SIZE=1600x900 to change the viewport
+```
+
+Without `NYTRA_SERVER` it stops after the login screen. See `app/src/smoke.rs`.
+
 ## Status
 
 - [x] Login (salted-token auth), album grid, album detail, now-playing bar

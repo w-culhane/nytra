@@ -1,3 +1,4 @@
+mod smoke;
 mod views;
 
 use dioxus::prelude::*;
@@ -28,6 +29,8 @@ fn main() {
                         .with_title("Nytra")
                         // We draw our own titlebar (views::Titlebar).
                         .with_decorations(false)
+                        // Smoke runs render offscreen: never map the window.
+                        .with_visible(smoke::dir().is_none())
                         .with_background_color(BG)
                         .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
                 ),
@@ -83,6 +86,12 @@ fn App() -> Element {
         handle
     });
     use_context_provider(|| player);
+
+    use_hook(|| {
+        if smoke::dir().is_some() {
+            spawn(smoke::run());
+        }
+    });
 
     rsx! {
         style { {CSS} }

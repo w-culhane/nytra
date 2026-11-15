@@ -1,0 +1,161 @@
+//! Offscreen UI snapshots, so the UI can be checked without a window ever
+//! appearing on the desktop.
+//!
+//! `NYTRA_SMOKE=<dir>`: the window is created but never shown; the app renders,
+//! saves WebKit snapshots into `<dir>`, and exits.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub fn dir() -> Option<PathBuf> {
+    std::env::var_os("NYTRA_SMOKE").map(PathBuf::from)
+}
+
+/// Saves the webview's current rendering to `<dir>/<name>.png`.
+pub async fn snapshot(name: &str) -> Result<PathBuf, String> {
+    use dioxus::desktop::wry::WebViewExtUnix;
+    use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+
+    let path = dir()
+        .ok_or("NYTRA_SMOKE not set")?
+        .join(format!("{name}.png"));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let webview = dioxus::desktop::window().webview.webview();
+    webview.snapshot(
+        SnapshotRegion::Visible,
+        SnapshotOptions::NONE,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let out = res.map_err(|e| e.to_string()).and_then(|surface| {
+                let mut f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+                surface.write_to_png(&mut f).map_err(|e| e.to_string())?;
+                Ok(path)
+            });
+            let _ = tx.send(out);
+        },
+    );
+    rx.await
+        .map_err(|_| "snapshot callback dropped".to_string())?
+}
+
+/// Viewport for smoke runs, overridable as `NYTRA_SMOKE_SIZE=WxH`.
+fn size() -> (i32, i32) {
+    std::env::var("NYTRA_SMOKE_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1200, 800))
+}
+
+/// A hidden window is never laid out, so the webview would render at GTK's
+/// fallback size. Move it into an offscreen window: GTK lays it out and WebKit
+/// paints at the size we choose, but nothing is ever put on screen.
+fn reparent_offscreen() {
+    use dioxus::desktop::wry::WebViewExtUnix;
+    use gtk::prelude::*;
+
+    let webview = dioxus::desktop::window().webview.webview();
+    if let Some(parent) = webview
+        .parent()
+        .and_then(|p| p.downcast::<gtk::Container>().ok())
+    {
+        parent.remove(&webview);
+    }
+    let (w, h) = size();
+    let offscreen = gtk::OffscreenWindow::new();
+    offscreen.set_default_size(w, h);
+    webview.set_size_request(w, h);
+    offscreen.add(&webview);
+    offscreen.show_all();
+    // Lives for the rest of the (short) smoke run.
+    std::mem::forget(offscreen);
+}
+
+/// Evaluates `js` (which must `return` a value) in the page.
+async fn eval<T: serde::de::DeserializeOwned>(js: &str) -> Result<T, String> {
+    dioxus::document::eval(js)
+        .join()
+        .await
+        .map_err(|e| format!("eval: {e}"))
+}
+
+/// Polls `cond` (a JS boolean expression) until true.
+async fn wait_for(what: &str, cond: &str) -> Result<(), String> {
+    let js = format!("return !!({cond});");
+    for _ in 0..150 {
+        if eval::<bool>(&js).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("timed out waiting for {what}"))
+}
+
+/// Clicks the first element matching `selector`, through the page so the real
+/// Dioxus handlers run.
+async fn click(selector: &str) -> Result<(), String> {
+    let js = format!(
+        "const el = document.querySelector({selector:?}); if (el) el.click(); return !!el;"
+    );
+    if eval::<bool>(&js).await? {
+        Ok(())
+    } else {
+        Err(format!("no element {selector}"))
+    }
+}
+
+/// Lazy images below the fold never load, so only wait for ones in the viewport.
+const IMAGES_LOADED: &str = "[...document.images].every(i => i.complete || \
+    i.getBoundingClientRect().top > innerHeight || i.getBoundingClientRect().bottom < 0)";
+
+async fn shot(name: &str) -> Result<(), String> {
+    // Let layout and image decoding settle before capturing.
+    wait_for("images", IMAGES_LOADED).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let path = snapshot(name).await?;
+    println!("smoke: wrote {}", path.display());
+    Ok(())
+}
+
+/// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums and an album.
+async fn scenario() -> Result<(), String> {
+    wait_for("login form", "document.querySelector('.login form')").await?;
+    shot("01-login").await?;
+
+    if std::env::var_os("NYTRA_SERVER").is_none() {
+        println!("smoke: NYTRA_SERVER unset, stopping at login");
+        return Ok(());
+    }
+    click(".login button[type=submit]").await?;
+    wait_for(
+        "album grid",
+        "document.querySelector('.grid .card') || document.querySelector('.error')",
+    )
+    .await?;
+    if let Some(err) = eval::<Option<String>>(
+        "const e = document.querySelector('.error'); return e && e.textContent;",
+    )
+    .await?
+    {
+        return Err(format!("login failed: {err}"));
+    }
+    shot("02-albums").await?;
+
+    click(".grid .card").await?;
+    wait_for("track list", "document.querySelector('.tracks tr')").await?;
+    shot("03-album").await?;
+    Ok(())
+}
+
+/// The scripted run: renders offscreen, captures each step, exits non-zero on failure.
+pub async fn run() {
+    reparent_offscreen();
+    let result = scenario().await;
+    if let Err(e) = &result {
+        eprintln!("smoke: FAILED: {e}");
+        let _ = snapshot("failure").await;
+    }
+    std::process::exit(if result.is_ok() { 0 } else { 1 });
+}
