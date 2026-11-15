@@ -1,0 +1,210 @@
+use dioxus::prelude::*;
+use player::{Command, PlaybackState, Track};
+use subsonic::{AlbumListType, Client, Credentials};
+
+use crate::{NowPlaying, Session, View, fmt_duration, use_client, use_player};
+
+/// Login form. Prefilled from NYTRA_SERVER / NYTRA_USER / NYTRA_PASS for dev.
+/// TODO: persist server + user, store password in the system keyring.
+#[component]
+pub fn Login() -> Element {
+    let mut session = use_context::<Session>();
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let mut server = use_signal(|| env("NYTRA_SERVER"));
+    let mut username = use_signal(|| env("NYTRA_USER"));
+    let mut password = use_signal(|| env("NYTRA_PASS"));
+    let mut error = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+
+    let submit = move |e: FormEvent| {
+        e.prevent_default();
+        let creds = Credentials {
+            server: server(),
+            username: username(),
+            password: password(),
+        };
+        spawn(async move {
+            busy.set(true);
+            let result = async {
+                let client = Client::new(creds)?;
+                client.ping().await?;
+                Ok::<_, subsonic::Error>(client)
+            }
+            .await;
+            busy.set(false);
+            match result {
+                Ok(c) => session.set(Some(c)),
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    rsx! {
+        div { class: "login",
+            form { onsubmit: submit,
+                h1 { "Nytra" }
+                input { placeholder: "https://music.example.com", value: "{server}",
+                    oninput: move |e| server.set(e.value()) }
+                input { placeholder: "Username", value: "{username}",
+                    oninput: move |e| username.set(e.value()) }
+                input { r#type: "password", placeholder: "Password", value: "{password}",
+                    oninput: move |e| password.set(e.value()) }
+                button { r#type: "submit", disabled: busy(),
+                    if busy() { "Connecting…" } else { "Connect" }
+                }
+                if let Some(err) = error() {
+                    p { class: "error", "{err}" }
+                }
+            }
+        }
+    }
+}
+
+/// Logged-in layout: sidebar, main pane, now-playing bar.
+#[component]
+pub fn Shell() -> Element {
+    let mut view = use_context::<Signal<View>>();
+    rsx! {
+        div { class: "shell",
+            nav { class: "sidebar",
+                h2 { "Nytra" }
+                a { class: if matches!(*view.read(), View::Albums) { "active" },
+                    onclick: move |_| view.set(View::Albums), "Albums" }
+                // TODO: Artists, Playlists, Starred, Search
+            }
+            main { class: "content",
+                match view() {
+                    View::Albums => rsx! { AlbumGrid {} },
+                    View::Album(id) => rsx! { AlbumDetail { id } },
+                }
+            }
+            NowPlayingBar {}
+        }
+    }
+}
+
+/// TODO: paginate / virtualize. Only fetches the first page for now.
+#[component]
+fn AlbumGrid() -> Element {
+    let client = use_client();
+    let mut view = use_context::<Signal<View>>();
+    let albums = use_resource({
+        let client = client.clone();
+        move || {
+            let client = client.clone();
+            async move { client.album_list(AlbumListType::Newest, 100, 0).await }
+        }
+    });
+
+    match &*albums.read() {
+        None => rsx! { p { class: "muted", "Loading…" } },
+        Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+        Some(Ok(list)) => rsx! {
+            div { class: "grid",
+                for album in list.iter() {
+                    div { key: "{album.id}", class: "card",
+                        onclick: {
+                            let id = album.id.clone();
+                            move |_| view.set(View::Album(id.clone()))
+                        },
+                        Cover { client: client.clone(), cover: album.cover_art.clone() }
+                        div { class: "title", "{album.name}" }
+                        div { class: "muted", {album.artist.clone().unwrap_or_default()} }
+                    }
+                }
+            }
+        },
+    }
+}
+
+#[component]
+fn AlbumDetail(id: String) -> Element {
+    let client = use_client();
+    let player = use_player();
+    let album = use_resource({
+        let client = client.clone();
+        move || {
+            let (client, id) = (client.clone(), id.clone());
+            async move { client.album(&id).await }
+        }
+    });
+
+    match &*album.read() {
+        None => rsx! { p { class: "muted", "Loading…" } },
+        Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+        Some(Ok(a)) => {
+            let tracks: Vec<Track> = a
+                .song
+                .iter()
+                .map(|s| Track { song: s.clone(), stream_url: client.stream_url(&s.id).to_string() })
+                .collect();
+            rsx! {
+                header { class: "album-header",
+                    Cover { client: client.clone(), cover: a.album.cover_art.clone(), size: 300 }
+                    div {
+                        h1 { "{a.album.name}" }
+                        p { {a.album.artist.clone().unwrap_or_default()} }
+                        p { class: "muted",
+                            {a.album.year.map(|y| format!("{y} · ")).unwrap_or_default()}
+                            "{a.album.song_count} tracks · {fmt_duration(a.album.duration)}"
+                        }
+                    }
+                }
+                table { class: "tracks",
+                    for (i, s) in a.song.iter().enumerate() {
+                        tr { key: "{s.id}",
+                            ondoubleclick: {
+                                let (player, tracks) = (player.clone(), tracks.clone());
+                                move |_| player.send(Command::PlayQueue { tracks: tracks.clone(), start: i })
+                            },
+                            td { class: "muted", {s.track.map(|t| t.to_string()).unwrap_or_default()} }
+                            td { "{s.title}" }
+                            td { class: "muted", {s.artist.clone().unwrap_or_default()} }
+                            td { class: "muted right", {fmt_duration(s.duration.unwrap_or(0))} }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Cover(client: Client, cover: Option<String>, #[props(default = 200)] size: u32) -> Element {
+    match cover {
+        Some(id) => rsx! { img { class: "cover", loading: "lazy", src: "{client.cover_art_url(&id, size)}" } },
+        None => rsx! { div { class: "cover placeholder" } },
+    }
+}
+
+#[component]
+fn NowPlayingBar() -> Element {
+    let np = use_context::<Signal<NowPlaying>>();
+    let player = use_player();
+    let NowPlaying { track, state } = np();
+    let send = move |cmd: Command| {
+        let player = player.clone();
+        move |_| player.send(cmd.clone())
+    };
+
+    rsx! {
+        footer { class: "now-playing",
+            div { class: "np-info",
+                if let Some(t) = &track {
+                    div { class: "title", "{t.song.title}" }
+                    div { class: "muted", {t.song.artist.clone().unwrap_or_default()} }
+                } else {
+                    div { class: "muted", "Nothing playing" }
+                }
+            }
+            div { class: "np-controls",
+                button { onclick: send(Command::Previous), "⏮" }
+                button { onclick: send(Command::TogglePause),
+                    if state == PlaybackState::Playing { "⏸" } else { "▶" }
+                }
+                button { onclick: send(Command::Next), "⏭" }
+            }
+            div {}
+        }
+    }
+}

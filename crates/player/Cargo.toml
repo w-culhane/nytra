@@ -1,0 +1,11 @@
+[package]
+name = "player"
+description = "Playback queue and audio engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+subsonic.workspace = true
+tracing.workspace = true
+tokio = { version = "1", features = ["sync"] }

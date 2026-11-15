@@ -1,0 +1,142 @@
+//! Response types. Fields not every server sends are `Option` / `#[serde(default)]`.
+
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ApiError {
+    #[serde(default)]
+    pub code: u32,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumListType {
+    Newest,
+    Recent,
+    Frequent,
+    Random,
+    Starred,
+    AlphabeticalByName,
+    AlphabeticalByArtist,
+}
+
+impl AlbumListType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Newest => "newest",
+            Self::Recent => "recent",
+            Self::Frequent => "frequent",
+            Self::Random => "random",
+            Self::Starred => "starred",
+            Self::AlphabeticalByName => "alphabeticalByName",
+            Self::AlphabeticalByArtist => "alphabeticalByArtist",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub album_count: u32,
+    pub cover_art: Option<String>,
+    pub starred: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ArtistsIndex {
+    #[serde(default)]
+    pub index: Vec<IndexEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct IndexEntry {
+    #[serde(default)]
+    pub artist: Vec<Artist>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ArtistWithAlbums {
+    #[serde(flatten)]
+    pub artist: Artist,
+    #[serde(default)]
+    pub album: Vec<Album>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Album {
+    pub id: String,
+    pub name: String,
+    pub artist: Option<String>,
+    pub artist_id: Option<String>,
+    pub cover_art: Option<String>,
+    #[serde(default)]
+    pub song_count: u32,
+    /// Seconds.
+    #[serde(default)]
+    pub duration: u32,
+    pub year: Option<u32>,
+    pub genre: Option<String>,
+    pub starred: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AlbumWithSongs {
+    #[serde(flatten)]
+    pub album: Album,
+    #[serde(default)]
+    pub song: Vec<Song>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AlbumList {
+    #[serde(default)]
+    pub album: Vec<Album>,
+}
+
+/// Subsonic calls this `Child`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Song {
+    pub id: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+    pub artist: Option<String>,
+    pub artist_id: Option<String>,
+    pub track: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    /// Seconds.
+    pub duration: Option<u32>,
+    pub bit_rate: Option<u32>,
+    pub suffix: Option<String>,
+    pub content_type: Option<String>,
+    pub cover_art: Option<String>,
+    pub starred: Option<String>,
+    /// OpenSubsonic extension.
+    pub replay_gain: Option<ReplayGain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayGain {
+    pub track_gain: Option<f32>,
+    pub album_gain: Option<f32>,
+    pub track_peak: Option<f32>,
+    pub album_peak: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SearchResult {
+    #[serde(default)]
+    pub artist: Vec<Artist>,
+    #[serde(default)]
+    pub album: Vec<Album>,
+    #[serde(default)]
+    pub song: Vec<Song>,
+}

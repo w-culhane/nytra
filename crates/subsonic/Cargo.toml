@@ -1,0 +1,18 @@
+[package]
+name = "subsonic"
+description = "Minimal async Subsonic/OpenSubsonic client for Navidrome"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+md5.workspace = true
+rand.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "nytra"
+description = "A Navidrome client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dioxus = { workspace = true, features = ["desktop"] }
+subsonic.workspace = true
+player.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
