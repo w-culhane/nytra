@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.nytra.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Nytra</name>
+  <summary>Play your Navidrome library, online or offline</summary>
+  <description>
+    <p>
+      Nytra is a desktop music player for Navidrome and other Subsonic-compatible
+      servers. It shows your whole album library at once, sorted and searched
+      instantly, and plays it gaplessly through GStreamer.
+    </p>
+    <p>
+      Your library can also be kept on your computer, so it plays without the
+      server. A sync keeps every album as Opus, adds new music, applies fixed
+      tags and removes what the server no longer has.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.nytra.desktop.desktop</launchable>
+  <provides>
+    <binary>nytra</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>Navidrome</keyword>
+    <keyword>Subsonic</keyword>
+    <keyword>Opus</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-16"/>
+  </releases>
+</component>

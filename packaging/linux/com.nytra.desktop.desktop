@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nytra
+GenericName=Music Player
+Comment=Play your Navidrome library, online or offline
+Exec=nytra
+Icon=com.nytra.desktop
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;navidrome;subsonic;opus;offline;
+StartupNotify=true
+StartupWMClass=com.nytra.desktop
+SingleMainWindow=true

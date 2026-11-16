@@ -46,6 +46,26 @@ NYTRA_LOOK=light NYTRA_ACCENT=#3584e4 … scripts/smoke.sh light
 `NYTRA_SMOKE_SIZE=1600x900` changes the viewport. Without `NYTRA_SERVER` it stops
 after the login screen. See `app/src/smoke.rs`.
 
+## Packaging (Linux)
+
+`packaging/linux/` holds what every distribution installs besides the binary: the
+desktop file and AppStream metainfo (`com.nytra.desktop`, the app's Wayland app
+id) and, from `app/assets/nytra.svg`, the icon. Packages build from vendored
+crates, so builds need no network; `packaging/licenses.sh` prints the license
+expression of everything compiled in.
+
+**Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
+dependencies `dnf builddep packaging/fedora/nytra.spec` installs) makes the
+binary and source RPMs under `target/rpmbuild/`. To smoke-test the packaged
+binary, unpack it and point `NYTRA_BIN` at it:
+
+```sh
+packaging/fedora/build-rpm.sh          # --without tests skips the unit tests
+mkdir -p target/rpm-root && rpm2cpio target/rpmbuild/RPMS/x86_64/nytra-*.rpm \
+  | (cd target/rpm-root && cpio -idm --quiet)
+NYTRA_BIN=target/rpm-root/usr/bin/nytra scripts/smoke.sh rpm
+```
+
 ## Status
 
 - [x] Login (salted-token auth), album grid with search/sort, album page, now-playing bar

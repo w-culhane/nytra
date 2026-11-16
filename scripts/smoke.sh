@@ -4,7 +4,8 @@
 #   scripts/smoke.sh [name]
 #
 # Screenshots go to target/smoke/<name>/ (name: letters, digits, - or _;
-# default "default"). Build first (cargo build). These are passed through when set:
+# default "default"). Build first (cargo build), or set NYTRA_BIN to another
+# build of the app, e.g. a packaged one. These are passed through when set:
 # NYTRA_SERVER NYTRA_USER NYTRA_PASS NYTRA_LOOK NYTRA_ACCENT NYTRA_SMOKE_SIZE RUST_LOG
 set -euo pipefail
 
@@ -15,8 +16,8 @@ if [[ ! $name =~ ^[A-Za-z0-9_-]+$ ]]; then
     exit 2
 fi
 
-bin="$root/target/debug/nytra"
-[[ -x $bin ]] || { echo "smoke.sh: build first (cargo build)" >&2; exit 2; }
+bin=${NYTRA_BIN:-"$root/target/debug/nytra"}
+[[ -x $bin ]] || { echo "smoke.sh: no app at $bin (cargo build first)" >&2; exit 2; }
 
 out="$root/target/smoke/$name"
 mkdir -p "$out"
