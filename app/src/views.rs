@@ -489,63 +489,46 @@ fn OfflineSettings() -> Element {
     let state = (sync.state)();
     let usage = (sync.usage)();
     let started = store.sync_enabled();
-    // Before the first sync, the whole library's size comes from the album list.
-    let whole_library = match &*catalog.read() {
-        Catalog::Ready(albums) => albums
-            .iter()
-            .map(|a| u64::from(a.duration) * u64::from(offline::OPUS_KBPS) * 125)
-            .sum(),
-        _ => 0,
+    // The whole library's size once synced: what's here plus what's left once
+    // the songs are known, else estimated from the album list.
+    let synced = match (&usage, &*catalog.read()) {
+        (Some(u), _) if started && u.songs > 0 => Some(u.bytes + u.remaining),
+        (_, Catalog::Ready(albums)) => Some(
+            albums
+                .iter()
+                .map(|a| u64::from(a.duration) * u64::from(offline::OPUS_KBPS) * 125)
+                .sum(),
+        ),
+        _ => None,
     };
     let status = match &state {
         SyncState::Idle => None,
-        SyncState::Listing(n) => Some(format!("Listing the server's library… {} songs", count(*n))),
-        SyncState::Downloading { done, total, bytes } => Some(format!(
-            "Downloading {} of {} songs ({} so far)…",
+        SyncState::Listing(n) => Some(format!("Listing… {} songs", count(*n))),
+        SyncState::Downloading { done, total, .. } => Some(format!(
+            "Downloading {} of {}…",
             count(*done),
-            count(*total),
-            fmt_bytes(*bytes)
+            count(*total)
         )),
-        SyncState::Failed(why) => Some(format!("The last sync stopped: {why}")),
+        SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
     };
-    let pct = match state {
-        SyncState::Downloading { done, total, .. } if total > 0 => {
-            Some(done as f64 / total as f64 * 100.0)
+    let local = usage.as_ref().map(|u| u.bytes);
+    let pct = match (local, synced) {
+        (Some(local), Some(synced)) if synced > 0 => {
+            Some((local as f64 / synced as f64 * 100.0).min(100.0))
         }
         _ => None,
     };
     rsx! {
         section { class: "panel settings offline-settings",
             h2 { "Offline library" }
-            p { class: "muted",
-                "Nytra keeps your whole library on this computer as Opus ({offline::OPUS_KBPS} kbps), "
-                "so it plays without the server. Each sync adds new music, applies fixed tags "
-                "and removes what the server no longer has."
-            }
             dl {
-                dt { "On disk" }
-                dd { class: "offline-size",
-                    {usage.as_ref().map_or("…".into(), |u| fmt_bytes(u.bytes))}
+                dt { "Local" }
+                dd { class: "offline-local",
+                    {local.map_or("…".into(), fmt_bytes)}
+                    if let Some(synced) = synced {
+                        " of about {fmt_bytes(synced)}"
+                    }
                 }
-                if let Some(u) = usage.as_ref().filter(|u| started && u.songs > 0) {
-                    dt { "Songs" }
-                    dd { class: "offline-count", "{count(u.offline)} of {count(u.songs)} offline" }
-                }
-                if let Some(u) = usage.as_ref().filter(|u| started && u.remaining > 0) {
-                    dt { "Still to download" }
-                    dd { "About {fmt_bytes(u.remaining)}" }
-                }
-                if !started && whole_library > 0 {
-                    dt { "Whole library" }
-                    dd { "About {fmt_bytes(whole_library)}" }
-                }
-                if let Some(t) = usage.as_ref().and_then(|u| u.last_sync) {
-                    dt { "Last sync" }
-                    dd { class: "last-sync", {ago(t)} }
-                }
-            }
-            if let Some(status) = status {
-                p { class: "sync-status muted", "{status}" }
             }
             if let Some(pct) = pct {
                 div { class: "progress", role: "progressbar",
@@ -553,10 +536,13 @@ fn OfflineSettings() -> Element {
                     div { class: "bar", style: "width: {pct}%" }
                 }
             }
+            if let Some(status) = status {
+                p { class: "sync-status muted", "{status}" }
+            }
             if let Some((n, why)) = (sync.skipped)() {
                 p { class: "muted",
-                    if n == 1 { "1 song couldn't be downloaded (it's tried again next sync): {why}" }
-                    else { "{count(n)} songs couldn't be downloaded (they're tried again next sync), e.g. {why}" }
+                    if n == 1 { "1 song skipped: {why}" }
+                    else { "{count(n)} songs skipped, e.g. {why}" }
                 }
             }
             div { class: "actions",
@@ -585,21 +571,6 @@ fn fmt_bytes(n: u64) -> String {
         _ if v < 10.0 => format!("{v:.1} {}", UNITS[unit]),
         _ => format!("{v:.0} {}", UNITS[unit]),
     }
-}
-
-/// A Unix time as "5 minutes ago".
-fn ago(unix: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let secs = (now - unix).max(0);
-    let (n, unit) = match secs {
-        0..60 => return "Just now".into(),
-        60..3600 => (secs / 60, "minute"),
-        3600..86400 => (secs / 3600, "hour"),
-        _ => (secs / 86400, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 // ---- Album grid ------------------------------------------------------------

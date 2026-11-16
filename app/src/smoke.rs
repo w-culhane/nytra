@@ -519,10 +519,9 @@ async fn sync_and_play() -> Result<(), String> {
         start.elapsed().as_millis()
     );
     wait_for(
-        "size, songs offline and last sync shown",
-        "/^3 of [\\d,]+ offline$/.test(document.querySelector('.offline-count')?.textContent) \
-            && !/^(…|0 bytes)$/.test(document.querySelector('.offline-size')?.textContent) \
-            && document.querySelector('.last-sync')?.textContent === 'Just now' \
+        "local size of the estimated synced size shown",
+        "/^\\d[\\d.]* [KM]B of about [\\d.]+ GB$/.test(document.querySelector('.offline-local')?.textContent) \
+            && document.querySelector('.offline-settings .progress') \
             && document.querySelector('.offline-settings .sync-now').textContent === 'Sync now'",
     )
     .await?;
