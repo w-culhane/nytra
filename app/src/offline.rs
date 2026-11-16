@@ -1,6 +1,7 @@
 //! App side of the offline library (`crates/library`): which account's store is
 //! open, whether the server is reachable, album loading that falls back to the
-//! store, album downloads, and cover art served from disk.
+//! store, syncing the whole library, album downloads, and cover art served
+//! from disk.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +77,206 @@ pub struct Server {
     pub refreshing: Signal<bool>,
 }
 
+/// How often to sync while the app is open (once syncing has been started).
+const SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// What the library sync is doing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncState {
+    Idle,
+    /// Listing the server's library (songs so far).
+    Listing(usize),
+    Downloading {
+        done: usize,
+        total: usize,
+        bytes: u64,
+    },
+    /// The last sync stopped early, and why (for Settings).
+    Failed(String),
+}
+
+impl SyncState {
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Listing(_) | Self::Downloading { .. })
+    }
+}
+
+/// The library sync's state, and the offline library's size for Settings.
+#[derive(Clone, Copy)]
+pub struct LibrarySync {
+    pub state: Signal<SyncState>,
+    /// `None` until first measured.
+    pub usage: Signal<Option<library::Usage>>,
+    /// Songs the last sync couldn't download: how many, and the first reason.
+    pub skipped: Signal<Option<(usize, String)>>,
+}
+
+impl LibrarySync {
+    pub fn new() -> Self {
+        Self {
+            state: Signal::new(SyncState::Idle),
+            usage: Signal::new(None),
+            skipped: Signal::new(None),
+        }
+    }
+
+    /// Measures the offline library again (off the UI thread).
+    pub async fn refresh_usage(mut self, offline: Offline) {
+        let Some(store) = offline.0.clone() else {
+            return;
+        };
+        match tokio::task::spawn_blocking(move || store.usage(OPUS_KBPS)).await {
+            Ok(Ok(usage)) => self.usage.set(Some(usage)),
+            Ok(Err(e)) => tracing::warn!("offline library size: {e}"),
+            Err(e) => tracing::warn!("offline library size: {e}"),
+        }
+    }
+}
+
+fn sync_options() -> library::SyncOptions {
+    library::SyncOptions {
+        kbps: OPUS_KBPS,
+        // Smoke runs check the mechanism; a whole library is far too big.
+        limit: crate::smoke::dir().map(|_| 3),
+        parallel: 2,
+    }
+}
+
+/// Aborts a Tokio task when dropped, e.g. with the UI task that awaits it.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Syncs the whole library (see `library::sync`), if syncing has been started:
+/// `manual` (Sync now in Settings) starts it. Does nothing while a sync runs.
+/// The sync itself runs on a Tokio worker and stops if this task is dropped
+/// (e.g. on sign-out).
+pub async fn run_sync(
+    client: Client,
+    offline: Offline,
+    sync: LibrarySync,
+    server: Server,
+    catalog: Signal<crate::catalog::Catalog>,
+    manual: bool,
+) {
+    let LibrarySync {
+        mut state,
+        mut skipped,
+        ..
+    } = sync;
+    let Some(store) = offline.0.clone() else {
+        return;
+    };
+    if state.peek().running() {
+        return;
+    }
+    if manual {
+        if let Err(e) = store.set_sync_enabled(true) {
+            state.set(SyncState::Failed(e.describe()));
+            return;
+        }
+    } else if !store.sync_enabled() {
+        return;
+    }
+    state.set(SyncState::Listing(0));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn({
+        let (store, client) = (store.clone(), client.clone());
+        async move {
+            store
+                .sync(&client, &sync_options(), |p| {
+                    let _ = tx.send(p);
+                })
+                .await
+        }
+    });
+    let _abort = AbortOnDrop(task.abort_handle());
+    let mut measured = 0;
+    while let Some(p) = rx.recv().await {
+        match p {
+            library::SyncProgress::Listing { songs } => state.set(SyncState::Listing(songs)),
+            library::SyncProgress::Downloading { done, total, bytes } => {
+                state.set(SyncState::Downloading { done, total, bytes });
+                // Now and then, so Settings shows the size growing.
+                if done >= measured + 20 {
+                    measured = done;
+                    spawn(sync.refresh_usage(offline.clone()));
+                }
+            }
+        }
+    }
+    let result = match task.await {
+        Ok(result) => result,
+        Err(e) => {
+            state.set(SyncState::Failed(format!(
+                "The sync stopped unexpectedly ({e})."
+            )));
+            return;
+        }
+    };
+    match result {
+        Ok(report) => {
+            tracing::info!(
+                changes = ?report.changes,
+                downloaded = report.downloaded,
+                skipped = report.skipped.len(),
+                "library synced"
+            );
+            let mut unreachable = server.unreachable;
+            unreachable.set(false);
+            let mut catalog = catalog;
+            catalog.set(crate::catalog::Catalog::Ready(Arc::new(report.albums)));
+            skipped.set(report.skipped.first().map(|(song, e)| {
+                (
+                    report.skipped.len(),
+                    format!("{}: {}", song.title, e.describe()),
+                )
+            }));
+            state.set(SyncState::Idle);
+        }
+        Err(e) => {
+            tracing::warn!("sync stopped: {e}");
+            if let library::Error::Server(e) = &e
+                && e.is_unreachable()
+            {
+                let mut unreachable = server.unreachable;
+                unreachable.set(true);
+            }
+            state.set(SyncState::Failed(e.describe()));
+        }
+    }
+    if let Some(downloaded) = try_consume_context::<Downloaded>() {
+        downloaded.refresh(&offline);
+    }
+    sync.refresh_usage(offline).await;
+}
+
+/// Syncs at startup and then every few hours, once syncing has been started.
+pub async fn sync_periodically(
+    client: Client,
+    offline: Offline,
+    sync_state: LibrarySync,
+    server: Server,
+    catalog: Signal<crate::catalog::Catalog>,
+) {
+    loop {
+        run_sync(
+            client.clone(),
+            offline.clone(),
+            sync_state,
+            server,
+            catalog,
+            false,
+        )
+        .await;
+        tokio::time::sleep(SYNC_EVERY).await;
+    }
+}
+
 /// How often to check whether an unreachable server is back.
 const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -84,6 +285,8 @@ const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// prefer saved copies while offline and so never find out on their own.)
 pub async fn watch_reconnect(
     client: Client,
+    offline: Offline,
+    sync: LibrarySync,
     server: Server,
     catalog: Signal<crate::catalog::Catalog>,
     popups: Popups,
@@ -97,6 +300,15 @@ pub async fn watch_reconnect(
             Ok(()) => {
                 tracing::info!("server reachable again");
                 crate::catalog::load(client.clone(), catalog, popups).await;
+                // Carry on with a sync the outage stopped.
+                spawn(run_sync(
+                    client.clone(),
+                    offline.clone(),
+                    sync,
+                    server,
+                    catalog,
+                    false,
+                ));
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }

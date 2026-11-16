@@ -192,7 +192,9 @@ input:focus-visible { outline: none; }
 .login button { margin-top: 6px; }
 .login .note { margin: 0; font-size: 13px; color: var(--muted); }
 
-.settings { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.settings-page { max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
+.settings { display: flex; flex-direction: column; gap: 10px; }
+.settings .progress { max-width: none; height: 6px; }
 .settings h2 { margin-bottom: 0; }
 .settings dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 .settings dt { color: var(--muted); }

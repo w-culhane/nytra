@@ -13,8 +13,8 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Downloaded, Downloads, Offline, Server, download, load_album, to_tracks, tracks_from,
-    use_offline,
+    self, Downloaded, Downloads, LibrarySync, Offline, Server, SyncState, download, load_album,
+    to_tracks, tracks_from, use_offline,
 };
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -322,16 +322,29 @@ pub fn Shell() -> Element {
         let offline = offline.clone();
         move || downloaded.refresh(&offline)
     });
-    offline::use_cover_handler(client.clone(), offline, server);
+    offline::use_cover_handler(client.clone(), offline.clone(), server);
     let catalog = use_context_provider(|| {
         Signal::new(Catalog::Loading {
             done: 0,
             total: None,
         })
     });
+    let sync = use_context_provider(LibrarySync::new);
     use_hook({
-        let client = client.clone();
-        || spawn(offline::watch_reconnect(client, server, catalog, popups))
+        let (client, offline) = (client.clone(), offline.clone());
+        || {
+            spawn(offline::watch_reconnect(
+                client, offline, sync, server, catalog, popups,
+            ))
+        }
+    });
+    use_hook({
+        let (client, offline) = (client.clone(), offline.clone());
+        || {
+            spawn(offline::sync_periodically(
+                client, offline, sync, server, catalog,
+            ))
+        }
     });
     use_hook(|| spawn(catalog::load(client, catalog, popups)));
     rsx! {
@@ -450,6 +463,8 @@ fn Settings() -> Element {
     let player = use_player();
     let login = client.login();
     rsx! {
+        div { class: "settings-page",
+        OfflineSettings {}
         section { class: "panel settings",
             h2 { "Account" }
             dl {
@@ -470,7 +485,144 @@ fn Settings() -> Element {
                 }
             }
         }
+        }
     }
+}
+
+/// The offline library: its size, the sync's progress, and Sync now.
+#[component]
+fn OfflineSettings() -> Element {
+    let client = use_client();
+    let offline = use_offline();
+    let sync = use_context::<LibrarySync>();
+    let server = use_context::<Server>();
+    let catalog = use_context::<Signal<Catalog>>();
+    use_hook({
+        let offline = offline.clone();
+        move || spawn(sync.refresh_usage(offline))
+    });
+    let Some(store) = offline.store() else {
+        return rsx! {
+            section { class: "panel settings",
+                h2 { "Offline library" }
+                p { class: "muted", "The offline library couldn't be opened; see the log." }
+            }
+        };
+    };
+    let state = (sync.state)();
+    let usage = (sync.usage)();
+    let started = store.sync_enabled();
+    // Before the first sync, the whole library's size comes from the album list.
+    let whole_library = match &*catalog.read() {
+        Catalog::Ready(albums) => albums
+            .iter()
+            .map(|a| u64::from(a.duration) * u64::from(offline::OPUS_KBPS) * 125)
+            .sum(),
+        _ => 0,
+    };
+    let status = match &state {
+        SyncState::Idle => None,
+        SyncState::Listing(n) => Some(format!("Listing the server's library… {} songs", count(*n))),
+        SyncState::Downloading { done, total, bytes } => Some(format!(
+            "Downloading {} of {} songs ({} so far)…",
+            count(*done),
+            count(*total),
+            fmt_bytes(*bytes)
+        )),
+        SyncState::Failed(why) => Some(format!("The last sync stopped: {why}")),
+    };
+    let pct = match state {
+        SyncState::Downloading { done, total, .. } if total > 0 => {
+            Some(done as f64 / total as f64 * 100.0)
+        }
+        _ => None,
+    };
+    rsx! {
+        section { class: "panel settings offline-settings",
+            h2 { "Offline library" }
+            p { class: "muted",
+                "Nytra keeps your whole library on this computer as Opus ({offline::OPUS_KBPS} kbps), "
+                "so it plays without the server. Each sync adds new music, applies fixed tags "
+                "and removes what the server no longer has."
+            }
+            dl {
+                dt { "On disk" }
+                dd { class: "offline-size",
+                    {usage.as_ref().map_or("…".into(), |u| fmt_bytes(u.bytes))}
+                }
+                if let Some(u) = usage.as_ref().filter(|u| started && u.songs > 0) {
+                    dt { "Songs" }
+                    dd { class: "offline-count", "{count(u.offline)} of {count(u.songs)} offline" }
+                }
+                if let Some(u) = usage.as_ref().filter(|u| started && u.remaining > 0) {
+                    dt { "Still to download" }
+                    dd { "About {fmt_bytes(u.remaining)}" }
+                }
+                if !started && whole_library > 0 {
+                    dt { "Whole library" }
+                    dd { "About {fmt_bytes(whole_library)}" }
+                }
+                if let Some(t) = usage.as_ref().and_then(|u| u.last_sync) {
+                    dt { "Last sync" }
+                    dd { class: "last-sync", {ago(t)} }
+                }
+            }
+            if let Some(status) = status {
+                p { class: "sync-status muted", "{status}" }
+            }
+            if let Some(pct) = pct {
+                div { class: "progress", role: "progressbar",
+                    aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
+                    div { class: "bar", style: "width: {pct}%" }
+                }
+            }
+            if let Some((n, why)) = (sync.skipped)() {
+                p { class: "muted",
+                    if n == 1 { "1 song couldn't be downloaded (it's tried again next sync): {why}" }
+                    else { "{count(n)} songs couldn't be downloaded (they're tried again next sync), e.g. {why}" }
+                }
+            }
+            div { class: "actions",
+                button { class: "primary sync-now", disabled: state.running(),
+                    onclick: move |_| {
+                        spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog, true));
+                    },
+                    if started { "Sync now" } else { "Start syncing" }
+                }
+            }
+        }
+    }
+}
+
+/// 1234567 → "1.2 MB" (decimal units, as file managers show them).
+fn fmt_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut unit = 0;
+    while v >= 1000.0 && unit < UNITS.len() - 1 {
+        v /= 1000.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{n} bytes"),
+        _ if v < 10.0 => format!("{v:.1} {}", UNITS[unit]),
+        _ => format!("{v:.0} {}", UNITS[unit]),
+    }
+}
+
+/// A Unix time as "5 minutes ago".
+fn ago(unix: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let secs = (now - unix).max(0);
+    let (n, unit) = match secs {
+        0..60 => return "Just now".into(),
+        60..3600 => (secs / 60, "minute"),
+        3600..86400 => (secs / 3600, "hour"),
+        _ => (secs / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 // ---- Album grid ------------------------------------------------------------
@@ -607,6 +759,7 @@ fn AlbumDetail(id: String) -> Element {
     let server = use_context::<Server>();
     let downloads = use_context::<Downloads>();
     let downloaded = use_context::<Downloaded>();
+    let sync = use_context::<LibrarySync>();
     let mut loaded = use_resource({
         let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
         move || {
@@ -626,7 +779,7 @@ fn AlbumDetail(id: String) -> Element {
     let saved = use_memo({
         let offline = offline.clone();
         move || {
-            let _ = (downloads.0.read(), downloaded.0.read());
+            let _ = (downloads.0.read(), downloaded.0.read(), (sync.state)());
             let binding = loaded.read();
             let Some(Ok(a)) = &*binding else {
                 return None;
@@ -1027,5 +1180,13 @@ mod tests {
         assert_eq!(super::count(999), "999");
         assert_eq!(super::count(4321), "4,321");
         assert_eq!(super::count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn formats_sizes() {
+        assert_eq!(super::fmt_bytes(999), "999 bytes");
+        assert_eq!(super::fmt_bytes(1_234_567), "1.2 MB");
+        assert_eq!(super::fmt_bytes(24_467_888_000), "24 GB");
+        assert_eq!(super::fmt_bytes(512_000_000), "512 MB");
     }
 }

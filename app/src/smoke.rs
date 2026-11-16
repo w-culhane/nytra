@@ -334,7 +334,7 @@ async fn scenario() -> Result<(), String> {
     shot("04-playing").await?;
     seek_holds_steady().await?;
     playback_error().await?;
-    download_and_play().await?;
+    sync_and_play().await?;
     offline().await?;
     settings_and_sign_out().await
 }
@@ -470,41 +470,69 @@ async fn playback_error() -> Result<(), String> {
     .await
 }
 
-/// Downloads the open album into the smoke run's own offline library, then
-/// plays it from the files (Opus via `file://`) instead of the server.
-async fn download_and_play() -> Result<(), String> {
+/// Starts syncing in Settings (smoke runs download only the newest songs, see
+/// `offline::sync_options`), waits for it to finish, then opens the newest
+/// album and plays it from its files (Opus via `file://`), not the server.
+async fn sync_and_play() -> Result<(), String> {
     use dioxus::prelude::*;
 
-    click("button[title^='Keep this album']").await?;
+    click("button.back").await?;
     wait_for(
-        "download progress",
-        "/Downloading|Downloaded/.test(document.querySelector('.album-info .actions .wide')?.textContent)",
+        "library toolbar",
+        "document.querySelector('button[title=Settings]')",
     )
     .await?;
-    shot("05b-downloading").await?;
+    click("button[title=Settings]").await?;
+    wait_for(
+        "offline library settings, not synced yet",
+        "document.querySelector('.offline-settings .sync-now')?.textContent === 'Start syncing'",
+    )
+    .await?;
+    shot("05a-offline-settings").await?;
+    click(".offline-settings .sync-now").await?;
+    wait_for(
+        "sync started",
+        "document.querySelector('.offline-settings .sync-now')?.disabled",
+    )
+    .await?;
     let start = std::time::Instant::now();
     loop {
         let state = eval::<String>(
-            "return document.querySelector('.popup h1')?.textContent \
-                ?? document.querySelector('.album-info .actions .wide')?.textContent ?? '';",
+            "const b = document.querySelector('.offline-settings .sync-now'); \
+             const s = document.querySelector('.offline-settings .sync-status')?.textContent ?? ''; \
+             return b.disabled ? 'running ' + s : (s || 'done');",
         )
         .await?;
-        if state.contains("Downloaded") {
-            println!(
-                "smoke: {:>6} ms  album downloaded",
-                start.elapsed().as_millis()
-            );
+        if state == "done" {
             break;
         }
-        if !state.contains("Download") {
-            return Err(format!("download failed: {state}"));
+        if !state.starts_with("running") {
+            return Err(format!("sync failed: {state}"));
         }
         if start.elapsed() > Duration::from_secs(120) {
-            return Err(format!("download still running after 2 min: {state}"));
+            return Err(format!("sync still running after 2 min: {state}"));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    shot("05c-downloaded").await?;
+    println!(
+        "smoke: {:>6} ms  library synced",
+        start.elapsed().as_millis()
+    );
+    wait_for(
+        "size, songs offline and last sync shown",
+        "/^3 of [\\d,]+ offline$/.test(document.querySelector('.offline-count')?.textContent) \
+            && !/^(…|0 bytes)$/.test(document.querySelector('.offline-size')?.textContent) \
+            && document.querySelector('.last-sync')?.textContent === 'Just now' \
+            && document.querySelector('.offline-settings .sync-now').textContent === 'Sync now'",
+    )
+    .await?;
+    shot("05b-synced").await?;
+
+    click("button.back").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    // Sorted by Recently added (toolbar_controls): the newest album, synced first.
+    click(".grid .card.album").await?;
+    wait_for("track list", "document.querySelector('.tracks tr')").await?;
 
     eval::<bool>(
         "document.querySelector('.tracks tr:not(.disc)')\
