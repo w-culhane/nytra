@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use player::{Command, PlaybackState, PlayerHandle, Track};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
+use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -219,6 +220,15 @@ pub fn Login() -> Element {
 #[component]
 pub fn Shell() -> Element {
     let view = use_context::<Signal<View>>();
+    let client = use_client();
+    let popups = use_context::<Popups>();
+    let catalog = use_context_provider(|| {
+        Signal::new(Catalog::Loading {
+            done: 0,
+            total: None,
+        })
+    });
+    use_hook(|| spawn(catalog::load(client, catalog, popups)));
     rsx! {
         match view() {
             View::Albums => rsx! { LibraryToolbar {} },
@@ -246,7 +256,11 @@ const SORTS: [(AlbumListType, &str); 6] = [
 #[component]
 fn LibraryToolbar() -> Element {
     let mut library = use_context::<Signal<Library>>();
-    let Library { sort, query } = library();
+    let catalog = use_context::<Signal<Catalog>>();
+    let client = use_client();
+    let popups = use_context::<Popups>();
+    let Library { sort, query, .. } = library();
+    let loading = matches!(catalog(), Catalog::Loading { .. });
     rsx! {
         Toolbar {
             span { class: "logo", Svg { icon: Icon::Logo } }
@@ -260,9 +274,19 @@ fn LibraryToolbar() -> Element {
                 title: "Sort albums",
                 options: SORTS.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
                 selected: SORTS.iter().position(|(s, _)| *s == sort).unwrap_or(0),
-                on_select: move |i: usize| library.write().sort = SORTS[i].0,
-                // Search results come back in relevance order.
-                disabled: !query.trim().is_empty(),
+                on_select: move |i: usize| {
+                    let mut l = library.write();
+                    l.sort = SORTS[i].0;
+                    if l.sort == AlbumListType::Random {
+                        l.seed = catalog::seed();
+                    }
+                },
+            }
+            button { class: "icon-button", title: "Refresh library", disabled: loading,
+                onclick: move |_| {
+                    spawn(catalog::load(client.clone(), catalog, popups));
+                },
+                Svg { icon: Icon::Refresh }
             }
         }
     }
@@ -282,7 +306,8 @@ fn BackToolbar() -> Element {
 
 // ---- Album grid ------------------------------------------------------------
 
-/// TODO: paginate / virtualize. Only fetches the first page for now.
+/// The whole library, arranged locally (instant sort and search).
+/// TODO: virtualize for libraries of many thousands of albums.
 #[component]
 fn AlbumGrid() -> Element {
     let client = use_client();
@@ -290,83 +315,97 @@ fn AlbumGrid() -> Element {
     let library = use_context::<Signal<Library>>();
     let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
-    let mut albums = use_resource({
-        let client = client.clone();
-        move || {
-            let client = client.clone();
-            let Library { sort, query } = library();
-            async move {
-                let q = query.trim();
-                if q.is_empty() {
-                    client.album_list(sort, 100, 0).await
-                } else {
-                    // Debounce: a newer keystroke restarts this future.
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    client.search(q).await.map(|r| r.album)
-                }
-            }
+    let catalog = use_context::<Signal<Catalog>>();
+    let order = use_memo(move || match &*catalog.read() {
+        Catalog::Ready(albums) => {
+            let l = library.read();
+            catalog::arrange(albums, l.sort, &l.query, l.seed)
         }
+        _ => Vec::new(),
     });
 
-    // A new sort/search keeps showing the previous albums until it lands; dim them
-    // meanwhile so stale results don't read as the answer.
-    let reloading = matches!(*albums.state().read(), UseResourceState::Pending);
-    use_effect(move || {
-        if let Some(Err(e)) = &*albums.read() {
-            show_popup(popups, Popup::load("Couldn't load albums", e));
-        }
-    });
-
-    match &*albums.read() {
-        None => rsx! {
-            div { class: "grid",
-                for i in 0..12 {
-                    div { key: "{i}", class: "card",
-                        div { class: "cover skeleton" }
-                        div { class: "caption",
-                            div { class: "skeleton line" }
-                            div { class: "skeleton line short" }
-                        }
-                    }
+    let albums = match catalog() {
+        Catalog::Loading { done, total } => return rsx! { LibraryLoading { done, total } },
+        Catalog::Failed => {
+            return rsx! {
+                LoadFailed {
+                    what: "the library",
+                    on_retry: move |_| {
+                        spawn(catalog::load(client.clone(), catalog, popups));
+                    },
                 }
-            }
-        },
-        Some(Err(_)) => rsx! {
-            LoadFailed { what: "albums", on_retry: move |_| albums.restart() }
-        },
-        Some(Ok(list)) if list.is_empty() => {
-            rsx! { p { class: "empty muted", "No albums found." } }
+            };
         }
-        Some(Ok(list)) => rsx! {
-            div { class: "grid", class: if reloading { "reloading" },
-                for album in list.iter() {
-                    div { key: "{album.id}", class: "card album", tabindex: "0",
-                        onclick: {
-                            let id = album.id.clone();
-                            move |_| view.set(View::Album(id.clone()))
-                        },
-                        div { class: "art",
-                            Cover { client: client.clone(), cover: album.cover_art.clone() }
-                            button { class: "play-overlay", title: "Play",
-                                onclick: {
-                                    let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
-                                    move |e: MouseEvent| {
-                                        e.stop_propagation();
-                                        spawn(play_album(client.clone(), player.clone(), popups, id.clone()));
-                                    }
-                                },
-                                Svg { icon: Icon::Play }
-                            }
-                        }
-                        div { class: "caption",
-                            div { class: "title", title: "{album.name}", "{album.name}" }
-                            div { class: "muted", {album.artist.clone().unwrap_or_default()} }
-                        }
-                    }
-                }
-            }
-        },
+        Catalog::Ready(albums) => albums,
+    };
+    if order.read().is_empty() {
+        return rsx! { p { class: "empty muted", "No albums found." } };
     }
+
+    rsx! {
+        div { class: "grid",
+            for album in order.read().iter().map(|&i| &albums[i]) {
+                div { key: "{album.id}", class: "card album", tabindex: "0",
+                    onclick: {
+                        let id = album.id.clone();
+                        move |_| view.set(View::Album(id.clone()))
+                    },
+                    div { class: "art",
+                        Cover { client: client.clone(), cover: album.cover_art.clone() }
+                        button { class: "play-overlay", title: "Play",
+                            onclick: {
+                                let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
+                                move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    spawn(play_album(client.clone(), player.clone(), popups, id.clone()));
+                                }
+                            },
+                            Svg { icon: Icon::Play }
+                        }
+                    }
+                    div { class: "caption",
+                        div { class: "title", title: "{album.name}", "{album.name}" }
+                        div { class: "muted", {album.artist.clone().unwrap_or_default()} }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// soltra's first-load screen: centered title, a bar filling as albums arrive,
+/// and the count.
+#[component]
+fn LibraryLoading(done: usize, total: Option<usize>) -> Element {
+    let pct = match total {
+        Some(t) if t > 0 => (done as f64 / t as f64 * 100.0).min(100.0),
+        _ => 0.0,
+    };
+    rsx! {
+        div { class: "library-loading",
+            h2 { "Loading library…" }
+            div { class: "progress", role: "progressbar",
+                aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
+                div { class: "bar", style: "width: {pct}%" }
+            }
+            p { class: "muted count",
+                if let Some(t) = total { "{count(done)} of {count(t)} albums" }
+            }
+        }
+    }
+}
+
+/// 4321 → "4,321".
+fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 // ---- Album page ------------------------------------------------------------
@@ -394,7 +433,8 @@ fn AlbumDetail(id: String) -> Element {
 
     let binding = album.read();
     let a = match &*binding {
-        None => return rsx! { p { class: "muted", "Loading…" } },
+        // Shown only if loading takes a moment (CSS delay), so fast loads don't flash.
+        None => return rsx! { div { class: "page-loading muted", "Loading album…" } },
         Some(Err(_)) => {
             return rsx! { LoadFailed { what: "this album", on_retry: move |_| album.restart() } };
         }
@@ -408,11 +448,10 @@ fn AlbumDetail(id: String) -> Element {
         move |shuffle: bool| {
             let (player, tracks) = (player.clone(), tracks.clone());
             move |_| {
-                let tracks = if shuffle {
-                    shuffled(tracks.clone())
-                } else {
-                    tracks.clone()
-                };
+                let mut tracks = tracks.clone();
+                if shuffle {
+                    catalog::shuffle(&mut tracks, catalog::seed());
+                }
                 player.send(Command::PlayQueue { tracks, start: 0 });
             }
         }
@@ -499,21 +538,6 @@ fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
             button { onclick: move |_| on_retry.call(()), "Retry" }
         }
     }
-}
-
-/// Fisher–Yates with a time-seeded xorshift; plenty for shuffling a queue.
-fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
-    let mut s = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(1, |d| d.as_nanos() as u64)
-        | 1;
-    for i in (1..v.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        v.swap(i, (s % (i as u64 + 1)) as usize);
-    }
-    v
 }
 
 #[component]
@@ -658,5 +682,16 @@ fn SeekBar(duration: u32) -> Element {
             }
             span { class: "muted", {fmt_duration(duration)} }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_with_separators() {
+        assert_eq!(super::count(0), "0");
+        assert_eq!(super::count(999), "999");
+        assert_eq!(super::count(4321), "4,321");
+        assert_eq!(super::count(1_234_567), "1,234,567");
     }
 }

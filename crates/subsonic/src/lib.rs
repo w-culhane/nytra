@@ -14,6 +14,8 @@ use url::Url;
 
 const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "nytra";
+/// Largest page `getAlbumList2` serves.
+const PAGE: u32 = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -226,6 +228,34 @@ impl Client {
         Ok(list.album)
     }
 
+    /// Number of albums in the library: the sum of every artist's album count
+    /// (each album has one album artist), from a single request.
+    pub async fn album_count(&self) -> Result<usize> {
+        Ok(self
+            .artists()
+            .await?
+            .iter()
+            .map(|a| a.album_count as usize)
+            .sum())
+    }
+
+    /// Every album, fetched [`PAGE`] at a time. `progress` gets the number loaded
+    /// so far after each page.
+    pub async fn all_albums(&self, mut progress: impl FnMut(usize)) -> Result<Vec<Album>> {
+        let mut all = Vec::new();
+        loop {
+            let page = self
+                .album_list(AlbumListType::AlphabeticalByName, PAGE, all.len() as u32)
+                .await?;
+            let last = page.len() < PAGE as usize;
+            all.extend(page);
+            progress(all.len());
+            if last {
+                return Ok(all);
+            }
+        }
+    }
+
     pub async fn search(&self, query: &str) -> Result<SearchResult> {
         self.call("search3", Some("searchResult3"), &[("query", query)])
             .await
@@ -341,6 +371,13 @@ mod tests {
                     .is_none()
             );
         }
+        // The whole library, and a total that agrees with it.
+        let mut reports = Vec::new();
+        let all = c.all_albums(|n| reports.push(n)).await.unwrap();
+        assert_eq!(c.album_count().await.unwrap(), all.len());
+        assert_eq!(reports.last(), Some(&all.len()));
+        assert!(all.iter().any(|a| a.created.is_some()));
+
         let missing = c.check_stream(c.stream_url("nytra-missing").as_str()).await;
         assert!(
             matches!(missing, Some(Error::Api { code: 70, .. })),

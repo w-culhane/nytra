@@ -82,6 +82,14 @@ pub struct Album {
     pub year: Option<u32>,
     pub genre: Option<String>,
     pub starred: Option<String>,
+    /// When it was added to the library (ISO 8601, so it sorts as text).
+    pub created: Option<String>,
+    /// When it was last played (ISO 8601). OpenSubsonic.
+    pub played: Option<String>,
+    /// OpenSubsonic.
+    pub play_count: Option<u64>,
+    /// Name for sorting, e.g. without a leading article. OpenSubsonic.
+    pub sort_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

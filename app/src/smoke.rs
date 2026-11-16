@@ -205,6 +205,13 @@ async fn scenario() -> Result<(), String> {
         return Ok(());
     }
     click(".login button[type=submit]").await?;
+    // The whole library loads first, behind soltra's loading screen.
+    wait_for(
+        "library loading screen with a count",
+        "/ of \\d+ albums$/.test(document.querySelector('.library-loading .count')?.textContent ?? '')",
+    )
+    .await?;
+    shot("01b-loading").await?;
     wait_for(
         "album grid",
         "document.querySelector('.grid .card.album') || document.querySelector('.error')",

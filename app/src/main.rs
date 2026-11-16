@@ -1,3 +1,4 @@
+mod catalog;
 mod icons;
 mod look;
 mod smoke;
@@ -60,8 +61,10 @@ pub enum View {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Library {
     pub sort: AlbumListType,
-    /// Non-empty → search results instead of the sorted list.
+    /// Non-empty → only albums matching every word.
     pub query: String,
+    /// Fixes the Random order until Random is chosen again.
+    pub seed: u64,
 }
 
 /// UI-side mirror of player state, fed by player events.
@@ -138,6 +141,7 @@ fn App() -> Element {
         Signal::new(Library {
             sort: AlbumListType::AlphabeticalByName,
             query: String::new(),
+            seed: 1,
         })
     });
 

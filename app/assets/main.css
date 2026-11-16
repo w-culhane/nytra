@@ -159,8 +159,6 @@ input:focus-visible { outline: none; }
 
 /* ---- Album grid -------------------------------------------------------- */
 .grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
-.grid { transition: opacity .15s; }
-.grid.reloading { opacity: .45; pointer-events: none; }
 .card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
@@ -176,10 +174,19 @@ input:focus-visible { outline: none; }
 .play-overlay .icon { width: 16px; height: 16px; fill: currentColor; margin-left: 2px; }
 .card:hover .play-overlay, .play-overlay:focus-visible { opacity: 1; transform: none; }
 
-.skeleton { background: var(--panel); animation: pulse 1.2s ease-in-out infinite; }
-.skeleton.line { height: 12px; border-radius: 2px; margin: 6px auto 0; width: 70%; }
-.skeleton.short { width: 45%; }
-@keyframes pulse { 50% { opacity: .55; } }
+/* soltra's loading screen: centered, max 480px wide, 12px apart. */
+.library-loading { flex: 1; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 12px; padding: 16px; }
+.library-loading h2 { font-size: 20px; }
+.library-loading .count { margin: 0; min-height: 1.35em; font-variant-numeric: tabular-nums; }
+/* iced progress_bar: strong track, accent bar, radius 2; girth 16 as in soltra. */
+.progress { width: 100%; max-width: 480px; height: 16px; border-radius: 2px;
+  background: var(--border); overflow: hidden; }
+.progress .bar { height: 100%; background: var(--accent); transition: width .2s ease-out; }
+
+.page-loading { flex: 1; display: flex; align-items: center; justify-content: center;
+  animation: appear .2s ease-in .3s both; }
+@keyframes appear { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---- Album page -------------------------------------------------------- */
 .album-top { display: flex; gap: 20px; align-items: flex-start; }
