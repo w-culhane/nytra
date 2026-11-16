@@ -4,7 +4,6 @@
   --bg: #2b2d31;        /* keep in sync with Look::background in look.rs */
   --panel: #323539;
   --tile: #43474e;
-  --chip: #404347;
   --control: #595c61;   /* flat icon buttons on hover */
   --button: #888a90;    /* secondary.base: secondary text buttons */
   --button-text: #1d1e1f; /* secondary.base text (iced picks dark on this gray) */
@@ -31,7 +30,6 @@
   --bg: #ffffff;        /* keep in sync with Look::background in look.rs */
   --panel: #f5f5f5;     /* background.weakest */
   --tile: #dedede;      /* background.weak */
-  --chip: #e8e8e8;      /* background.weaker */
   --control: #c5c5c5;   /* background.stronger */
   --button: #969696;    /* secondary.base */
   --button-text: #000000;
@@ -98,8 +96,6 @@ input:focus-visible { outline: none; }
 .option { padding: 5px 10px; cursor: pointer; white-space: nowrap; }
 .option.highlighted { background: var(--accent); color: var(--on-accent); }
 
-.chip { background: var(--chip); color: var(--muted); border-radius: 9px; padding: 0 8px;
-  font-size: 12px; line-height: 18px; white-space: nowrap; }
 
 .panel { background: var(--panel); border-radius: var(--r-panel); padding: 12px 14px; }
 .panel > h2 { font-size: 17px; margin-bottom: 8px; }
@@ -214,26 +210,31 @@ input:focus-visible { outline: none; }
 @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---- Album page -------------------------------------------------------- */
-.album-top { display: flex; gap: 20px; align-items: flex-start; }
-.album-top > .cover { width: min(300px, 32vw); flex: none; }
+/* Title, artist and details at the top, Play/Shuffle level with the cover's
+   bottom edge. */
+.album-top { display: flex; gap: 20px; }
+.album-top > .cover { width: min(300px, 32vw); flex: none; align-self: flex-start; }
 .album-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 4px; }
+.album-info .actions { margin-top: auto; padding-top: 6px; }
 .album-info h1 { font-size: 26px; line-height: 1.2; }
 .album-artist { font-size: 16px; color: var(--muted); margin-top: -4px; }
+.album-about { font-size: 14px; }
 .actions { display: flex; gap: 6px; }
 .actions .icon { width: 15px; height: 15px; }
 .actions .primary .icon { fill: currentColor; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Fixed layout: number and duration have set widths, the artist column (only
-   on compilations) 40%, and the title takes the rest, however many tracks. */
+   when tracks aren't all by the album artist) 40%, and the title takes the rest. */
 .tracks { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .tracks td { padding: 0 8px; height: 32px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-.tracks td.artist { width: 40%; }
-.tracks td.dur { width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
-.tracks td.num { width: 40px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tracks col.artist { width: 40%; }
+.tracks col.dur { width: 80px; }
+.tracks col.num { width: 40px; }
+.tracks td.dur { text-align: right; font-variant-numeric: tabular-nums; }
+.tracks td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tracks tr { border-radius: var(--r-control); }
-.tracks tr:hover { background: var(--tile); }
+.tracks tr:not(.disc):hover { background: var(--tile); }
 .tracks tr td:first-child { border-radius: var(--r-control) 0 0 var(--r-control); }
 .tracks tr td:last-child { border-radius: 0 var(--r-control) var(--r-control) 0; }
 .row-play { display: none; width: 24px; height: 24px; padding: 0; background: transparent;
@@ -242,6 +243,12 @@ input:focus-visible { outline: none; }
 .tracks tr:hover .n { display: none; }
 .tracks tr:hover .row-play { display: inline-flex; }
 .tracks tr.playing .title, .tracks tr.playing .num { color: var(--accent); }
+.tracks .guest { margin-left: 8px; }
+.tracks tr.playing .guest { color: var(--muted); }
+/* Disc headings: a muted label with room above, except the first. */
+.tracks tr.disc td { height: 36px; padding-top: 10px; font-size: 13px; font-weight: 500;
+  color: var(--muted); vertical-align: bottom; }
+.tracks colgroup + tr.disc td { height: 26px; padding-top: 0; }
 
 /* ---- Now playing ------------------------------------------------------- */
 .now-playing { flex: none; display: grid; grid-template-columns: 1fr minmax(320px, 1.6fr) 1fr;

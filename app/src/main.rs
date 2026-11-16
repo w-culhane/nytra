@@ -1,4 +1,5 @@
 mod account;
+mod album;
 mod catalog;
 mod icons;
 mod look;

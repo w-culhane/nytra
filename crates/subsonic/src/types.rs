@@ -90,6 +90,22 @@ pub struct Album {
     pub play_count: Option<u64>,
     /// Name for sorting, e.g. without a leading article. OpenSubsonic.
     pub sort_name: Option<String>,
+    /// Lowercase MusicBrainz types, primary first: "album", "ep", "single",
+    /// then secondary ones such as "compilation" or "remix". OpenSubsonic.
+    #[serde(default)]
+    pub release_types: Vec<String>,
+    /// OpenSubsonic.
+    pub is_compilation: Option<bool>,
+    /// Names of the discs that have one. OpenSubsonic.
+    #[serde(default)]
+    pub disc_titles: Vec<DiscTitle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DiscTitle {
+    pub disc: u32,
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

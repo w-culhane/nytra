@@ -9,6 +9,7 @@ use dioxus::prelude::*;
 use player::{Command, PlaybackState, PlayerHandle, Track};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
+use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::widgets::{Dropdown, SearchField};
@@ -539,7 +540,7 @@ fn AlbumDetail(id: String) -> Element {
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let popups = use_context::<Popups>();
-    let mut album = use_resource({
+    let mut loaded = use_resource({
         let client = client.clone();
         move || {
             let (client, id) = (client.clone(), id.clone());
@@ -548,23 +549,26 @@ fn AlbumDetail(id: String) -> Element {
     });
 
     use_effect(move || {
-        if let Some(Err(e)) = &*album.read() {
+        if let Some(Err(e)) = &*loaded.read() {
             show_popup(popups, Popup::load("Couldn't load this album", e));
         }
     });
 
-    let binding = album.read();
+    let binding = loaded.read();
     let a = match &*binding {
         // Shown only if loading takes a moment (CSS delay), so fast loads don't flash.
         None => return rsx! { div { class: "page-loading muted", "Loading album…" } },
         Some(Err(_)) => {
-            return rsx! { LoadFailed { what: "this album", on_retry: move |_| album.restart() } };
+            return rsx! { LoadFailed { what: "this album", on_retry: move |_| loaded.restart() } };
         }
         Some(Ok(a)) => a,
     };
     let tracks = to_tracks(&client, &a.song);
-    // Only show a per-track artist column on compilations.
-    let mixed_artists = a.song.iter().any(|s| s.artist != a.album.artist);
+    let artist_column = album::artist_column(a);
+    let play_from = {
+        let (player, tracks) = (player.clone(), tracks.clone());
+        move |start: usize| player.send(Command::PlayQueue { tracks: tracks.clone(), start })
+    };
     let play = {
         let (player, tracks) = (player.clone(), tracks.clone());
         move |shuffle: bool| {
@@ -578,6 +582,22 @@ fn AlbumDetail(id: String) -> Element {
             }
         }
     };
+    // "EP · 2017 · Ambient Techno · 6 tracks, 34:55"
+    let count = match a.album.song_count {
+        1 => "1 track".to_string(),
+        n => format!("{n} tracks"),
+    };
+    let about = [
+        album::release_label(&a.album).map(str::to_string),
+        a.album.year.map(|y| y.to_string()),
+        a.album.genre.clone(),
+        Some(format!("{count}, {}", fmt_duration(a.album.duration))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let columns = if artist_column { 4 } else { 3 };
 
     rsx! {
         div { class: "album-top",
@@ -587,48 +607,76 @@ fn AlbumDetail(id: String) -> Element {
                 if let Some(artist) = &a.album.artist {
                     div { class: "album-artist", "{artist}" }
                 }
+                div { class: "album-about muted", "{about}" }
                 div { class: "actions",
                     button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
                     button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
                 }
-                div { class: "chips",
-                    if let Some(y) = a.album.year { span { class: "chip", "{y}" } }
-                    if let Some(g) = &a.album.genre { span { class: "chip", "{g}" } }
-                    span { class: "chip",
-                        if a.album.song_count == 1 { "1 track" } else { "{a.album.song_count} tracks" }
-                    }
-                    span { class: "chip", {fmt_duration(a.album.duration)} }
-                }
             }
         }
         section { class: "panel",
-            h2 { "Tracks" }
             table { class: "tracks",
-                for (i, s) in a.song.iter().enumerate() {
-                    tr { key: "{s.id}",
-                        class: if playing_id.as_deref() == Some(s.id.as_str()) { "playing" },
-                        ondoubleclick: {
-                            let (player, tracks) = (player.clone(), tracks.clone());
-                            move |_| player.send(Command::PlayQueue { tracks: tracks.clone(), start: i })
-                        },
-                        td { class: "num",
-                            span { class: "n", {s.track.map(|t| t.to_string()).unwrap_or_default()} }
-                            button { class: "row-play", title: "Play",
-                                onclick: {
-                                    let (player, tracks) = (player.clone(), tracks.clone());
-                                    move |_| player.send(Command::PlayQueue { tracks: tracks.clone(), start: i })
-                                },
-                                Svg { icon: Icon::Play }
-                            }
+                // Fixed layout takes widths from the first row, which may be a
+                // disc heading spanning them all, so the columns set them.
+                colgroup {
+                    col { class: "num" }
+                    col { class: "title" }
+                    if artist_column { col { class: "artist" } }
+                    col { class: "dur" }
+                }
+                for disc in album::discs(a) {
+                    if let Some(heading) = disc.heading {
+                        tr { key: "{heading}", class: "disc",
+                            td { colspan: columns, "{heading}" }
                         }
-                        td { class: "title", "{s.title}" }
-                        if mixed_artists {
-                            td { class: "muted artist", {s.artist.clone().unwrap_or_default()} }
+                    }
+                    for (i, s) in disc.songs {
+                        TrackRow { key: "{s.id}",
+                            song: s.clone(),
+                            guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
+                            artist_column,
+                            playing: playing_id.as_deref() == Some(s.id.as_str()),
+                            on_play: {
+                                let play_from = play_from.clone();
+                                move |_| play_from(i)
+                            },
                         }
-                        td { class: "muted dur", {fmt_duration(s.duration.unwrap_or(0))} }
                     }
                 }
             }
+        }
+    }
+}
+
+/// One track: number (a play button on hover), title with any guest artist, the
+/// artist when the album has an artist column, and duration. Double-click plays.
+#[component]
+fn TrackRow(
+    song: Song,
+    guest: Option<String>,
+    artist_column: bool,
+    playing: bool,
+    on_play: EventHandler<()>,
+) -> Element {
+    rsx! {
+        tr { class: if playing { "playing" },
+            ondoubleclick: move |_| on_play.call(()),
+            td { class: "num",
+                span { class: "n", {song.track.map(|t| t.to_string()).unwrap_or_default()} }
+                button { class: "row-play", title: "Play", onclick: move |_| on_play.call(()),
+                    Svg { icon: Icon::Play }
+                }
+            }
+            td { class: "title",
+                "{song.title}"
+                if let Some(guest) = &guest {
+                    span { class: "guest muted", "{guest}" }
+                }
+            }
+            if artist_column {
+                td { class: "muted artist", {song.artist.clone().unwrap_or_default()} }
+            }
+            td { class: "muted dur", {fmt_duration(song.duration.unwrap_or(0))} }
         }
     }
 }
