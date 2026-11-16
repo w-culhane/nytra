@@ -182,7 +182,7 @@ pub fn Login() -> Element {
             busy.set(false);
             match result {
                 Ok(c) => session.set(Some(c)),
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(e.describe())),
             }
         });
     };

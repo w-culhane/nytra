@@ -16,7 +16,7 @@ async fn wait_for(
     timeout(Duration::from_secs(20), async {
         loop {
             let e = rx.recv().await.expect("engine alive");
-            if let Event::Error { title, detail } = &e {
+            if let Event::Error { title, detail, .. } = &e {
                 panic!("player error while waiting for {what}: {title}: {detail}");
             }
             if pred(&e) {

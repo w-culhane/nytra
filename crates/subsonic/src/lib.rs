@@ -19,8 +19,9 @@ const CLIENT_NAME: &str = "nytra";
 pub enum Error {
     #[error("invalid server url: {0}")]
     Url(#[from] url::ParseError),
+    /// Never carries the request URL: it holds the auth token.
     #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("malformed response: {0}")]
     Decode(#[from] serde_json::Error),
     #[error("server error {code}: {message}")]
@@ -29,7 +30,63 @@ pub enum Error {
     MissingField(&'static str),
 }
 
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        Self::Http(e.without_url())
+    }
+}
+
+impl Error {
+    /// A sentence for the person using the app (`Display` is for logs).
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Api { code, message } => match code {
+                40 => "The server rejected the username or password.".into(),
+                41..=44 => "The server doesn't accept this way of logging in.".into(),
+                50 => "This account isn't allowed to do that.".into(),
+                70 => {
+                    "The server doesn't have it anymore. It may have been moved or deleted.".into()
+                }
+                20 | 30 => "The server's version isn't compatible with Nytra.".into(),
+                _ => format!("The server said: {}", message.trim_end_matches('.')),
+            },
+            Self::Http(e) => match e.status() {
+                Some(status) => format!("The server answered with HTTP {status}."),
+                None if e.is_connect() || e.is_timeout() => {
+                    "Couldn't reach the server. Check the address and your connection.".into()
+                }
+                None => format!("Network error: {e}"),
+            },
+            Self::Url(_) => "That server address isn't valid.".into(),
+            Self::Decode(_) | Self::MissingField(_) => {
+                "The server sent a response Nytra didn't understand.".into()
+            }
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Checks a `{"subsonic-response": …}` envelope and returns its inner object,
+/// or the server's error.
+fn unwrap_envelope(mut body: serde_json::Value) -> Result<serde_json::Value> {
+    let mut resp = body
+        .get_mut("subsonic-response")
+        .map(serde_json::Value::take)
+        .ok_or(Error::MissingField("subsonic-response"))?;
+    if resp.get("status").and_then(|s| s.as_str()) != Some("ok") {
+        let err: ApiError = resp
+            .get_mut("error")
+            .map(|e| serde_json::from_value(e.take()))
+            .transpose()?
+            .unwrap_or_default();
+        return Err(Error::Api {
+            code: err.code,
+            message: err.message,
+        });
+    }
+    Ok(resp)
+}
 
 #[derive(Debug, Clone)]
 pub struct Credentials {
@@ -107,7 +164,7 @@ impl Client {
         field: Option<&'static str>,
         params: &[(&str, &str)],
     ) -> Result<T> {
-        let mut body: serde_json::Value = self
+        let body: serde_json::Value = self
             .http
             .get(self.url(endpoint, params))
             .send()
@@ -115,23 +172,7 @@ impl Client {
             .error_for_status()?
             .json()
             .await?;
-
-        let mut resp = body
-            .get_mut("subsonic-response")
-            .map(serde_json::Value::take)
-            .ok_or(Error::MissingField("subsonic-response"))?;
-
-        if resp.get("status").and_then(|s| s.as_str()) != Some("ok") {
-            let err: ApiError = resp
-                .get_mut("error")
-                .map(|e| serde_json::from_value(e.take()))
-                .transpose()?
-                .unwrap_or_default();
-            return Err(Error::Api {
-                code: err.code,
-                message: err.message,
-            });
-        }
+        let mut resp = unwrap_envelope(body)?;
 
         let payload = match field {
             Some(f) => resp
@@ -197,6 +238,33 @@ impl Client {
             .map(drop)
     }
 
+    /// After a playback failure: asks the server what it makes of `stream_url`.
+    /// Returns its complaint (a Subsonic error such as "not found", or an HTTP
+    /// failure), or `None` if it serves media — then the problem lies elsewhere,
+    /// e.g. decoding. Reads nothing of a media body.
+    pub async fn check_stream(&self, stream_url: &str) -> Option<Error> {
+        let resp = match self.http.get(stream_url).send().await {
+            Ok(r) => r,
+            Err(e) => return Some(e.into()),
+        };
+        if let Err(e) = resp.error_for_status_ref() {
+            return Some(e.into());
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        // Subsonic reports errors as a JSON (or XML) document in place of media.
+        if !(content_type.contains("json") || content_type.contains("xml")) {
+            return None;
+        }
+        match resp.json::<serde_json::Value>().await {
+            Ok(body) => unwrap_envelope(body).err(),
+            Err(e) => Some(e.into()),
+        }
+    }
+
     pub fn stream_url(&self, song_id: &str) -> Url {
         self.url("stream", &[("id", song_id)])
     }
@@ -233,6 +301,23 @@ mod tests {
         assert_eq!(q["t"], expected);
     }
 
+    #[test]
+    fn reads_failed_envelope() {
+        let body = serde_json::json!({"subsonic-response": {"status": "failed",
+            "error": {"code": 70, "message": "data not found"}}});
+        let err = unwrap_envelope(body).unwrap_err();
+        assert!(matches!(err, Error::Api { code: 70, .. }));
+        assert!(
+            err.describe()
+                .starts_with("The server doesn't have it anymore")
+        );
+        let other = Error::Api {
+            code: 0,
+            message: "Boom.".into(),
+        };
+        assert_eq!(other.describe(), "The server said: Boom");
+    }
+
     /// Runs against a real server when NYTRA_SERVER / NYTRA_USER / NYTRA_PASS are set.
     #[tokio::test]
     #[ignore]
@@ -248,6 +333,18 @@ mod tests {
         if let Some(a) = albums.first() {
             let full = c.album(&a.id).await.unwrap();
             assert_eq!(full.album.id, a.id);
+            // A real song streams media; a missing one gets the server's "not found".
+            let song = &full.song[0];
+            assert!(
+                c.check_stream(c.stream_url(&song.id).as_str())
+                    .await
+                    .is_none()
+            );
         }
+        let missing = c.check_stream(c.stream_url("nytra-missing").as_str()).await;
+        assert!(
+            matches!(missing, Some(Error::Api { code: 70, .. })),
+            "{missing:?}"
+        );
     }
 }

@@ -92,10 +92,10 @@ pub struct Popup {
 
 impl Popup {
     /// A library request failed; playback is unaffected.
-    pub fn load(title: &str, error: &impl std::fmt::Display) -> Self {
+    pub fn load(title: &str, error: &subsonic::Error) -> Self {
         Self {
             title: title.to_owned(),
-            detail: error.to_string(),
+            detail: error.describe(),
             playback: false,
         }
     }
@@ -160,14 +160,32 @@ fn App() -> Element {
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
-                    Event::Error { title, detail } => show_popup(
-                        popups,
-                        Popup {
-                            title,
-                            detail,
-                            playback: true,
-                        },
-                    ),
+                    Event::Error {
+                        title,
+                        detail,
+                        track,
+                    } => {
+                        let client = session.peek().clone();
+                        spawn(async move {
+                            // GStreamer only knows it didn't get audio; the server
+                            // can say why (e.g. the song is gone).
+                            let detail = match (track, client) {
+                                (Some(t), Some(c)) => c
+                                    .check_stream(&t.stream_url)
+                                    .await
+                                    .map_or(detail, |e| e.describe()),
+                                _ => detail,
+                            };
+                            show_popup(
+                                popups,
+                                Popup {
+                                    title,
+                                    detail,
+                                    playback: true,
+                                },
+                            );
+                        });
+                    }
                     Event::QueueChanged(q) => now_playing.write().queue_len = q.len(),
                 }
             }

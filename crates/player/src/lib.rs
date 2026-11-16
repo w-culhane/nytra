@@ -56,6 +56,8 @@ pub enum Event {
     Error {
         title: String,
         detail: String,
+        /// The track that failed to play, if any, so the caller can ask the server why.
+        track: Option<Box<Track>>,
     },
 }
 
@@ -116,6 +118,7 @@ pub fn spawn(output: Output) -> (PlayerHandle, UnboundedReceiver<Event>) {
                     let _ = evt_tx.send(Event::Error {
                         title: "Audio unavailable".into(),
                         detail: e,
+                        track: None,
                     });
                 }
             },

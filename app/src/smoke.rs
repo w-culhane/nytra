@@ -275,8 +275,10 @@ async fn playback_error() -> Result<(), String> {
         start: 0,
     });
     wait_for(
-        "error popup, Close focused",
+        "error popup with the server's explanation, Close focused",
         "document.querySelector('.popup h1')?.textContent === \"Couldn't play Broken\" \
+            && document.querySelector('.popup .detail')?.textContent\
+                .startsWith(\"The server doesn't have it anymore\") \
             && document.activeElement === document.querySelector('.popup .close') \
             && !!document.querySelector('.popup .play-next')",
     )

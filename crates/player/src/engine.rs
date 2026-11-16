@@ -246,7 +246,7 @@ impl Engine {
             .playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, target)
         {
-            self.fail("Couldn't seek", e.to_string());
+            self.fail("Couldn't seek", e.to_string(), None);
             return;
         }
         self.emit(Event::Position(pos));
@@ -305,11 +305,12 @@ impl Engine {
                 if self.state == PlaybackState::Stopped {
                     return;
                 }
-                let title = self.current.and_then(|i| self.queue.get(i)).map_or_else(
+                let track = self.current.and_then(|i| self.queue.get(i)).cloned();
+                let title = track.as_ref().map_or_else(
                     || "Couldn't play".to_owned(),
                     |t| format!("Couldn't play {}", t.song.title),
                 );
-                self.fail(&title, redact(&err.error().to_string()));
+                self.fail(&title, redact(&err.error().to_string()), track);
             }
             _ => {}
         }
@@ -317,11 +318,12 @@ impl Engine {
 
     /// Any playback error stops playback (keeping the track and queue, so Play
     /// retries and Next continues) and is reported for the user to see.
-    fn fail(&mut self, title: &str, detail: String) {
+    fn fail(&mut self, title: &str, detail: String, track: Option<Track>) {
         self.stop();
         self.emit(Event::Error {
             title: title.to_owned(),
             detail,
+            track: track.map(Box::new),
         });
     }
 
