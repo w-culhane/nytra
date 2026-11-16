@@ -616,7 +616,18 @@ fn SeekBar(duration: u32) -> Element {
     let Position(position) = use_context::<Position>();
     let player = use_player();
     let mut scrub = use_signal(|| None::<f64>);
-    let shown = scrub().unwrap_or_else(|| position().as_secs_f64());
+    // After release, the chosen position stays until playback reports reaching
+    // it, so the dot doesn't flick back to the old position meanwhile.
+    let mut pending = use_signal(|| None::<f64>);
+    use_effect(move || {
+        let pos = position().as_secs_f64();
+        if pending.peek().is_some_and(|t| (pos - t).abs() < 1.5) {
+            pending.set(None);
+        }
+    });
+    let shown = scrub()
+        .or(pending())
+        .unwrap_or_else(|| position().as_secs_f64());
     let fill = if duration > 0 {
         (shown / f64::from(duration) * 100.0).min(100.0)
     } else {
@@ -632,7 +643,15 @@ fn SeekBar(duration: u32) -> Element {
                 oninput: move |e| scrub.set(e.value().parse().ok()),
                 onchange: move |e| {
                     if let Ok(v) = e.value().parse::<f64>() {
+                        pending.set(Some(v));
                         player.send(Command::Seek(Duration::from_secs_f64(v)));
+                        // Don't hold forever if playback never gets there.
+                        spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            if *pending.peek() == Some(v) {
+                                pending.set(None);
+                            }
+                        });
                     }
                     scrub.set(None);
                 },

@@ -5,7 +5,7 @@
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -46,6 +46,8 @@ fn redact(text: &str) -> String {
 
 /// How often position is reported while playing.
 const TICK: Duration = Duration::from_millis(200);
+/// Longest a seek may hold back position reports if ASYNC_DONE never comes.
+const SEEK_SETTLE: Duration = Duration::from_secs(2);
 /// `Previous` restarts the current track if we're further in than this.
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
@@ -62,6 +64,9 @@ pub struct Engine {
     /// The user wants audio (vs paused/stopped). Buffering may temporarily pause
     /// the pipeline without changing this.
     want_playing: bool,
+    /// A seek is in flight until this deadline (or GStreamer's ASYNC_DONE): position
+    /// queries may still answer with the old position, so they aren't reported.
+    seeking_until: Option<Instant>,
     playbin: gst::Element,
     next_up: NextUp,
     events: UnboundedSender<Event>,
@@ -117,6 +122,7 @@ impl Engine {
             pending: None,
             state: PlaybackState::Stopped,
             want_playing: false,
+            seeking_until: None,
             playbin,
             next_up,
             events,
@@ -249,6 +255,7 @@ impl Engine {
             self.fail("Couldn't seek", e.to_string(), None);
             return;
         }
+        self.seeking_until = Some(Instant::now() + SEEK_SETTLE);
         self.emit(Event::Position(pos));
     }
 
@@ -264,6 +271,8 @@ impl Engine {
     fn bus(&mut self, msg: &gst::Message) {
         use gst::MessageView as M;
         match msg.view() {
+            // A flushing seek has completed; positions are current again.
+            M::AsyncDone(_) => self.seeking_until = None,
             M::StreamStart(_) => {
                 // A track (user-requested or gapless) actually started.
                 if let Some(i) = self.pending.take()
@@ -328,6 +337,10 @@ impl Engine {
     }
 
     fn tick(&mut self) {
+        if self.seeking_until.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.seeking_until = None;
         if self.state == PlaybackState::Playing {
             self.emit(Event::Position(self.position()));
         }

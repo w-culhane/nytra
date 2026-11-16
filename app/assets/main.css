@@ -101,7 +101,9 @@ input:focus-visible { outline: none; }
   background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--tile) var(--fill, 0%)); }
 .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px;
   margin-top: -4px; border-radius: 50%; background: var(--text); opacity: 0; }
-.slider:hover::-webkit-slider-thumb, .slider:active::-webkit-slider-thumb { opacity: 1; }
+/* Only a usable slider shows its thumb (not the idle seek bar). */
+.slider:not(:disabled):hover::-webkit-slider-thumb,
+.slider:not(:disabled):active::-webkit-slider-thumb { opacity: 1; }
 .slider:disabled { cursor: default; }
 
 ::-webkit-scrollbar { width: 8px; }

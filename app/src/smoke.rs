@@ -246,7 +246,42 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("playback failed: {err}"));
     }
     shot("04-playing").await?;
+    seek_holds_steady().await?;
     playback_error().await
+}
+
+/// Seeking via the slider: from release on, the elapsed time never shows a time
+/// before the target (it used to flick back to the old position).
+async fn seek_holds_steady() -> Result<(), String> {
+    let target = eval::<u32>(
+        "const s = document.querySelector('.seek .slider'); \
+         const target = Math.floor(Number(s.max) / 2); \
+         s.value = String(target); \
+         s.dispatchEvent(new Event('input', {bubbles: true})); \
+         s.dispatchEvent(new Event('change', {bubbles: true})); \
+         window.__seekSamples = []; \
+         const id = setInterval(() => window.__seekSamples.push(\
+             document.querySelector('.np-elapsed').textContent), 50); \
+         setTimeout(() => clearInterval(id), 1500); \
+         return target;",
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    let samples = eval::<Vec<String>>("return window.__seekSamples;").await?;
+    let secs = |t: &str| {
+        let (m, s) = t.split_once(':')?;
+        Some(m.parse::<u32>().ok()? * 60 + s.parse::<u32>().ok()?)
+    };
+    let bad: Vec<_> = samples
+        .iter()
+        .filter(|t| secs(t).is_none_or(|s| s < target || s > target + 3))
+        .collect();
+    if samples.len() < 10 || !bad.is_empty() {
+        return Err(format!(
+            "seek to {target}s: jumped to {bad:?} (samples {samples:?})"
+        ));
+    }
+    Ok(())
 }
 
 /// A track that fails shows soltra's popup and stops playback; Escape closes it;

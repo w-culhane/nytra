@@ -217,3 +217,57 @@ async fn error_stops_playback() {
     })
     .await;
 }
+
+/// After a seek, reported positions never fall back toward the old position
+/// (the UI would jump around).
+#[tokio::test]
+#[ignore]
+async fn seek_reports_no_stale_positions() {
+    let client = client();
+    let album = client
+        .album_list(AlbumListType::Newest, 1, 0)
+        .await
+        .unwrap()
+        .remove(0);
+    let song = client.album(&album.id).await.unwrap().song.remove(0);
+    let track = Track {
+        stream_url: client.stream_url(&song.id).to_string(),
+        song,
+    };
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: vec![track],
+        start: 0,
+    });
+    wait_for(
+        &mut rx,
+        "position > 2s",
+        |e| matches!(e, Event::Position(p) if *p > Duration::from_secs(2)),
+    )
+    .await;
+
+    for target in [40, 20, 50] {
+        let target = Duration::from_secs(target);
+        player.send(Command::Seek(target));
+        let mut seen = Vec::new();
+        let _ = timeout(Duration::from_secs(2), async {
+            while let Some(e) = rx.recv().await {
+                if let Event::Position(p) = e {
+                    seen.push(p);
+                }
+            }
+        })
+        .await;
+        let bad: Vec<_> = seen
+            .iter()
+            .filter(|p| {
+                **p + Duration::from_millis(500) < target || **p > target + Duration::from_secs(3)
+            })
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "seek to {target:?}: stale positions {bad:?} (all: {seen:?})"
+        );
+    }
+}
