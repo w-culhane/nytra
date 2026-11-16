@@ -175,7 +175,8 @@ async fn check_toolbar_drag_area() -> Result<(), String> {
              controls = r('.window-controls'); \
          if (slot.left - sort.right > 8) return `gap of ${slot.left - sort.right}px after the sort menu`; \
          if (actions.left - slot.right > 8) return `gap of ${actions.left - slot.right}px after the status`; \
-         if (!drags(slot.left + 4, slot.top + slot.height / 2)) \
+         if (!document.querySelector('.status-slot > *') \
+             && !drags(slot.left + 4, slot.top + slot.height / 2)) \
              return 'the empty status space does not drag the window'; \
          if (controls.left - actions.right > 12) return 'actions are not right-aligned'; \
          if (r('.search').width < 300) return `search did not grow (${r('.search').width}px)`; \
@@ -544,6 +545,23 @@ async fn refresh_in_background() -> Result<(), String> {
     )
     .await?;
     shot("04b-refresh-progress").await?;
+    // The ring and stop button hold still while the text changes.
+    let pill_at = "return ['.sync-pill .progress-ring', '.sync-pill-stop'].map(s => \
+        document.querySelector('.toolbar ' + s)?.getBoundingClientRect().left).join(',');";
+    let before = eval::<String>(pill_at).await?;
+    wait_for(
+        "the refresh's text to change",
+        "(() => { const t = document.querySelector('.toolbar .sync-pill-label')?.textContent; \
+                const changed = window.__pillText !== undefined && t !== window.__pillText; \
+                window.__pillText = t; return changed || !t; })()",
+    )
+    .await?;
+    let after = eval::<String>(pill_at).await?;
+    if !after.contains("undefined") && after != before {
+        return Err(format!(
+            "the sync pill moved as its text changed: {before} → {after}"
+        ));
+    }
     click(".grid .card.album").await?;
     wait_for(
         "album page, refresh still shown",
