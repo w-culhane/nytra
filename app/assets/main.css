@@ -15,6 +15,12 @@
   --danger: #e5534b;
   --scroll: #5d626d;
   --border: #50545d;    /* iced background.strong: field borders */
+  /* soltra's button::depressed (a selected toggle, e.g. Settings while in
+     Settings): background.weakest as gray, darkened ×0.76, a rim darkened
+     ×0.55 again, and a fine white highlight below (12%). */
+  --depressed: #282828;
+  --depressed-rim: #161616;
+  --depressed-highlight: rgb(255 255 255 / .12);
   --backdrop: .7;       /* album page's blurred cover: opacity, */
   --backdrop-brightness: .6; /* and brightness, darker in dark mode */
   /* Release types: Album, EP, Single, Compilation, Soundtrack. */
@@ -48,6 +54,9 @@
   --danger: #c3423f;
   --scroll: #bebebe;    /* background.strongest */
   --border: #cecece;    /* background.strong */
+  --depressed: #d3d3d3; /* as dark, darkened ×0.86, highlight 70% */
+  --depressed-rim: #747474;
+  --depressed-highlight: rgb(255 255 255 / .7);
   --backdrop: .4;
   --backdrop-brightness: 1.1;
   --type-album: #1f5fd1;
@@ -87,7 +96,10 @@ button.danger { background: #c3423f; color: #ffffff; }
 .icon-button { width: var(--control-h); padding: 0; }
 .icon-button.flat { background: transparent; color: var(--muted); }
 /* Pressed: the page it opens is the one shown. */
-.icon-button.toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.icon-button.toggle[aria-pressed="true"],
+.icon-button.toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--depressed); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--depressed-rim), 0 1px 0 var(--depressed-highlight); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
 /* iced text_input: base background, strong border; text-colored border on
@@ -319,8 +331,8 @@ input:focus-visible { outline: none; }
 .sync-pill-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 14%, transparent); }
 .sync-pill-stop .icon { width: 10px; height: 10px; fill: currentColor; }
 .sync-pill.failed { color: #e8a33d; background: color-mix(in srgb, #e8a33d 16%, transparent); }
-/* Refresh while the library updates. */
-.icon-button.spinning:disabled { opacity: 1; }
+/* Refresh while the library updates: disabled (faded, like any disabled
+   button), its icon turning. */
 .icon-button.spinning .icon { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
