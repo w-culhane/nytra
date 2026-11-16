@@ -153,6 +153,22 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Deletes `*.part` files: downloads cut short by the app quitting or crashing.
+fn remove_partial(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "part") && path.is_file() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => tracing::info!("removed unfinished download {}", path.display()),
+                Err(e) => tracing::warn!("couldn't remove {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -164,6 +180,7 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         let tracks = dir.join("tracks");
         std::fs::create_dir_all(&tracks)?;
+        remove_partial(&tracks);
         let conn = Connection::open(dir.join("library.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -331,8 +348,31 @@ impl Store {
         url::Url::from_file_path(path).ok().map(String::from)
     }
 
+    /// Forgets downloads of the album whose files are gone (deleted by hand),
+    /// so they count as missing and can be downloaded again.
+    fn forget_missing(&self, album_id: &str) -> Result<()> {
+        let files: Vec<(String, String)> = {
+            let db = self.db();
+            let mut stmt = db.prepare(
+                "SELECT file.song_id, file.name FROM file JOIN song ON song.id = file.song_id
+                 WHERE song.album_id = ?1",
+            )?;
+            stmt.query_map([album_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (song_id, name) in files {
+            if !self.tracks.join(&name).is_file() {
+                tracing::info!("{name} is gone; forgetting the download");
+                self.db()
+                    .execute("DELETE FROM file WHERE song_id = ?1", [&song_id])?;
+            }
+        }
+        Ok(())
+    }
+
     /// How many of the album's saved songs are downloaded, and how many it has.
     pub fn album_downloads(&self, album_id: &str) -> Result<(usize, usize)> {
+        self.forget_missing(album_id)?;
         let (done, total): (i64, i64) = self.db().query_row(
             "SELECT count(file.song_id), count(*) FROM song
              LEFT JOIN file ON file.song_id = song.id WHERE song.album_id = ?1",
@@ -382,6 +422,7 @@ impl Store {
         mut progress: impl FnMut(usize, usize),
     ) -> Result<()> {
         self.save_album(album)?;
+        self.forget_missing(&album.album.id)?;
         let total = album.song.len();
         let mut done = 0;
         for song in &album.song {
@@ -537,6 +578,32 @@ mod tests {
         std::fs::remove_file(store.tracks.join("a2.opus")).unwrap();
         assert_eq!(store.local_uri("a2"), None);
         assert_eq!(store.album_downloads("a").unwrap(), (0, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_deleted_by_hand_count_as_missing() {
+        let (store, dir) = temp_store("missing");
+        store.save_album(&album("a", &["a1", "a2"])).unwrap();
+        fake_file(&store, "a1");
+        fake_file(&store, "a2");
+        std::fs::remove_file(store.tracks.join("a1.opus")).unwrap();
+        // Without the song being looked up first.
+        assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
+        assert!(!store.has_file("a1").unwrap());
+        assert!(store.has_file("a2").unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unfinished_downloads_are_removed_on_open() {
+        let (store, dir) = temp_store("partial");
+        std::fs::write(store.tracks.join("x.opus.part"), b"Ogg").unwrap();
+        std::fs::write(store.tracks.join("y.opus"), b"OggS").unwrap();
+        drop(store);
+        let store = Store::open(&dir).unwrap();
+        assert!(!store.tracks.join("x.opus.part").exists());
+        assert!(store.tracks.join("y.opus").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
