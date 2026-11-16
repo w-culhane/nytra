@@ -1,14 +1,14 @@
-//! The whole album library, loaded once (with progress) and then sorted and
-//! searched locally — instant, like soltra's library.
+//! The whole album library, from the offline library (or the server when
+//! nothing is saved yet), sorted and searched locally — instant, like soltra's
+//! library.
 
 use std::cmp::Reverse;
 use std::sync::Arc;
-use std::time::Duration;
 
 use dioxus::prelude::*;
 use subsonic::{Album, AlbumListType, Client};
 
-use crate::offline::{Offline, Server};
+use crate::offline::{LibrarySync, Offline, Server};
 use crate::{Form, Popup, Popups, Session, show_popup};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,98 +22,124 @@ pub enum Catalog {
     Failed,
 }
 
-/// (Re)loads the library into `catalog`. The saved copy (offline library) is
-/// shown at once if there is one, and the server's list replaces it when it
-/// arrives; without a saved copy, progress is shown as pages arrive. If the
-/// server can't be reached, the saved copy stays and the toolbar says so.
+/// At startup: shows the saved library at once. Only when metadata has never
+/// been fully synced (first launch, new account, or a library saved before
+/// metadata sync existed) does it also run a metadata sync; otherwise nothing
+/// contacts the server until Refresh.
 pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) {
-    let offline = try_consume_context::<Offline>();
-    let store = offline.as_ref().and_then(|o| o.0.clone());
-    let server = try_consume_context::<Server>();
-    if let Some(mut server) = server {
-        if *server.refreshing.peek() {
-            return;
-        }
-        server.refreshing.set(true);
-    }
-
-    let mut showing = matches!(*catalog.peek(), Catalog::Ready(_));
-    if !showing && let Some(store) = store.clone() {
-        match tokio::task::spawn_blocking(move || store.albums()).await {
-            Ok(Ok(saved)) if !saved.is_empty() => {
-                catalog.set(Catalog::Ready(Arc::new(saved)));
-                showing = true;
+    if let Some(store) = try_consume_context::<Offline>().and_then(|o| o.0) {
+        let saved = tokio::task::spawn_blocking(move || {
+            store
+                .albums()
+                .map(|albums| (albums, store.metadata_synced()))
+        })
+        .await;
+        match saved {
+            Ok(Ok((albums, synced))) => {
+                if !albums.is_empty() {
+                    catalog.set(Catalog::Ready(Arc::new(albums)));
+                }
+                if synced {
+                    return;
+                }
             }
-            Ok(Ok(_)) => {}
             Ok(Err(e)) => tracing::warn!("saved library: {e}"),
             Err(e) => tracing::warn!("saved library: {e}"),
         }
     }
+    refresh(client, catalog, popups).await;
+}
+
+/// Refresh: a metadata sync (see `library::sync`), which updates the saved
+/// albums and songs and the library shown. If the server can't be reached,
+/// what's shown stays and the toolbar says Offline. Without an offline
+/// library, just the album list is fetched.
+pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popups) {
+    let store = try_consume_context::<Offline>().and_then(|o| o.0);
+    let Some(mut server) = try_consume_context::<Server>() else {
+        return;
+    };
+    if *server.refreshing.peek()
+        || try_consume_context::<LibrarySync>().is_some_and(|s| s.state.peek().running())
+    {
+        return;
+    }
+    server.refreshing.set(true);
+    let showing = matches!(*catalog.peek(), Catalog::Ready(_));
+    if !showing {
+        catalog.set(Catalog::Loading {
+            done: 0,
+            total: None,
+        });
+    }
+    let result = match store {
+        Some(store) => crate::offline::sync_metadata(&client, store, server, catalog, |_| {})
+            .await
+            .map(drop),
+        None => fetch_albums(&client, catalog, showing).await,
+    };
+    server.refreshing.set(false);
+    // The songs known changed, and with them Settings' estimate.
+    if let (Some(sync), Some(offline)) = (
+        try_consume_context::<LibrarySync>(),
+        try_consume_context::<Offline>(),
+    ) {
+        spawn(sync.refresh_usage(offline));
+    }
+    let Err(e) = result else {
+        return;
+    };
+    let server_error = match &e {
+        library::Error::Server(e) => Some(e),
+        _ => None,
+    };
+    if let Some(e) = server_error.filter(|e| e.is_auth()) {
+        // A saved login that stopped working (e.g. the password changed).
+        let contexts = (
+            try_consume_context::<Session>(),
+            try_consume_context::<Form>(),
+            try_consume_context::<player::PlayerHandle>(),
+        );
+        if let (Some(session), Some(form), Some(player)) = contexts {
+            let note = format!("{} Sign in again.", e.describe());
+            crate::sign_out(session, form, player, Some(note)).await;
+        }
+        return;
+    }
+    let popup = |title: &str| Popup {
+        title: title.to_owned(),
+        detail: e.describe(),
+        playback: false,
+    };
+    if showing && server_error.is_some_and(|e| e.is_unreachable()) {
+        // Offline with a saved library: keep showing it (the toolbar says offline).
+        tracing::info!("server unreachable, showing the saved library: {e}");
+    } else if matches!(*catalog.peek(), Catalog::Ready(_)) {
+        show_popup(popups, popup("Couldn't refresh the library"));
+    } else {
+        catalog.set(Catalog::Failed);
+        show_popup(popups, popup("Couldn't load the library"));
+    }
+}
+
+/// The album list alone, with progress, for when there's no offline library.
+async fn fetch_albums(
+    client: &Client,
+    mut catalog: Signal<Catalog>,
+    showing: bool,
+) -> library::Result<()> {
     let mut progress = move |done, total| {
         if !showing {
             catalog.set(Catalog::Loading { done, total });
         }
     };
-    progress(0, None);
-
-    let result = async {
-        let total = client.album_count().await?;
-        progress(0, Some(total));
-        let albums = client
-            .all_albums(|done| progress(done, Some(total.max(done))))
-            .await?;
-        if crate::smoke::dir().is_some() {
-            // Smoke runs only: libraries that load instantly would otherwise
-            // leave nothing of the loading screen to capture.
-            tokio::time::sleep(Duration::from_millis(800)).await;
-        }
-        Ok::<_, subsonic::Error>(albums)
-    }
-    .await;
-    if let Some(mut server) = server {
-        server.refreshing.set(false);
-        if let Err(e) = &result {
-            server.unreachable.set(e.is_unreachable());
-        } else {
-            server.unreachable.set(false);
-        }
-    }
-    match result {
-        Ok(albums) => {
-            let albums = Arc::new(albums);
-            catalog.set(Catalog::Ready(albums.clone()));
-            if let Some(store) = store {
-                match tokio::task::spawn_blocking(move || store.replace_albums(&albums)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => tracing::warn!("couldn't save the library: {e}"),
-                    Err(e) => tracing::warn!("couldn't save the library: {e}"),
-                }
-            }
-        }
-        Err(e) if e.is_auth() => {
-            // A saved login that stopped working (e.g. the password changed).
-            let contexts = (
-                try_consume_context::<Session>(),
-                try_consume_context::<Form>(),
-                try_consume_context::<player::PlayerHandle>(),
-            );
-            if let (Some(session), Some(form), Some(player)) = contexts {
-                let note = format!("{} Sign in again.", e.describe());
-                crate::sign_out(session, form, player, Some(note)).await;
-            }
-        }
-        // Offline with a saved library: keep showing it (the toolbar says offline).
-        Err(e) if showing && e.is_unreachable() => {
-            tracing::info!("server unreachable, showing the saved library: {e}");
-        }
-        Err(e) if showing => {
-            show_popup(popups, Popup::load("Couldn't refresh the library", &e));
-        }
-        Err(e) => {
-            catalog.set(Catalog::Failed);
-            show_popup(popups, Popup::load("Couldn't load the library", &e));
-        }
-    }
+    let total = client.album_count().await?;
+    progress(0, Some(total));
+    let albums = client
+        .all_albums(|done| progress(done, Some(total.max(done))))
+        .await?;
+    catalog.set(Catalog::Ready(Arc::new(albums)));
+    Ok(())
 }
 
 /// Indices into `albums` in display order: those matching every word of `query`

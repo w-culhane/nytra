@@ -1,19 +1,19 @@
-//! Whole-library sync: makes the saved library match the server's.
+//! Syncing with the server, in two parts.
 //!
-//! A sync lists every album and song (a dozen requests even for thousands of
-//! songs), then in one transaction:
+//! **Metadata** ([`Store::sync_metadata`]) lists every album and song (a dozen
+//! requests even for thousands of songs), then in one transaction:
 //!
 //! - adds new albums and songs,
 //! - updates changed metadata (fixed tags) without downloading anything again,
 //! - forgets songs whose audio changed (see [`audio_key`]), so they're downloaded again,
 //! - deletes albums and songs the server no longer has, with their files and covers.
 //!
-//! Then it downloads every song that has no file yet, newest albums first, and
-//! each album's cover. A sync can be stopped at any point (each file is saved
-//! atomically) and the next one carries on where it stopped.
-//!
 //! Nothing is changed unless the listing is complete: not while the server is
 //! scanning, and not when it lists fewer songs than its albums hold.
+//!
+//! **Files** ([`Store::sync_files`]) downloads every saved song that has no
+//! file yet, newest albums first, and each album's cover. It can be stopped at
+//! any point (each file is saved atomically); the next one carries on.
 
 use std::collections::{HashMap, HashSet};
 
@@ -51,10 +51,14 @@ pub struct SyncOptions {
     pub parallel: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SyncProgress {
+    /// Listing the server's albums: how many so far, of roughly `total`.
+    Albums { done: usize, total: usize },
+    /// The server's album list, before it's checked and saved (to show at once).
+    AlbumsListed(Vec<Album>),
     /// Listing the server's songs: how many so far.
-    Listing { songs: usize },
+    Songs { done: usize },
     /// Downloading: songs done (downloaded or skipped) of `total`, and bytes so far.
     Downloading {
         done: usize,
@@ -75,12 +79,16 @@ pub struct Changes {
 }
 
 #[derive(Debug)]
-pub struct SyncReport {
+pub struct MetadataReport {
     pub changes: Changes,
     /// The server's albums, as now saved.
     pub albums: Vec<Album>,
+}
+
+#[derive(Debug)]
+pub struct FileReport {
     pub downloaded: usize,
-    /// Songs the server failed to serve, with why; tried again next sync.
+    /// Songs the server failed to serve, with why; tried again next time.
     pub skipped: Vec<(Song, Error)>,
 }
 
@@ -95,8 +103,11 @@ pub struct Usage {
     pub bytes: u64,
     /// Roughly how much the songs not downloaded yet will take.
     pub remaining: u64,
-    /// When the last sync finished (Unix seconds).
-    pub last_sync: Option<i64>,
+    /// When the last file sync finished (Unix seconds).
+    pub last_file_sync: Option<i64>,
+    /// Whether a metadata sync has completed: until then `songs` and
+    /// `remaining` cover only the albums opened so far.
+    pub metadata_synced: bool,
 }
 
 enum Job {
@@ -122,41 +133,44 @@ impl Store {
         Ok(())
     }
 
-    /// Whether syncing has been started (by hand) for this library: from then
-    /// on the app syncs on its own.
-    pub fn sync_enabled(&self) -> bool {
-        self.meta("sync_enabled").as_deref() == Some("1")
+    /// When the last file sync finished (Unix seconds).
+    pub fn last_file_sync(&self) -> Option<i64> {
+        self.meta("last_file_sync")?.parse().ok()
     }
 
-    pub fn set_sync_enabled(&self, on: bool) -> Result<()> {
-        self.set_meta("sync_enabled", if on { "1" } else { "0" })
+    /// Whether a metadata sync has ever completed, so every album's songs are
+    /// saved (not just those of albums opened).
+    pub fn metadata_synced(&self) -> bool {
+        self.meta("last_metadata_sync").is_some()
     }
 
-    /// When the last sync finished (Unix seconds).
-    pub fn last_sync(&self) -> Option<i64> {
-        self.meta("last_sync")?.parse().ok()
-    }
-
-    /// Lists the server's library, makes the saved library match it, and
-    /// downloads what's missing. `progress` is told how far it got.
+    /// Lists the server's library and makes the saved library match it,
+    /// deleting the files of songs that are gone or whose audio changed.
+    /// `progress` is told how far it got.
     ///
     /// Fails without changing anything if the server is scanning or its
-    /// listing is incomplete. During downloads, a song the server won't serve
-    /// is skipped (and reported); failures that would hit every song (disk,
-    /// server unreachable, login refused) stop the sync.
-    pub async fn sync(
+    /// listing is incomplete.
+    pub async fn sync_metadata(
         &self,
         client: &Client,
-        options: &SyncOptions,
         mut progress: impl FnMut(SyncProgress),
-    ) -> Result<SyncReport> {
+    ) -> Result<MetadataReport> {
         if client.scan_status().await?.scanning {
             return Err(Error::Scanning);
         }
-        progress(SyncProgress::Listing { songs: 0 });
-        let albums = client.all_albums(|_| {}).await?;
+        let total = client.album_count().await?;
+        progress(SyncProgress::Albums { done: 0, total });
+        let albums = client
+            .all_albums(|done| {
+                progress(SyncProgress::Albums {
+                    done,
+                    total: total.max(done),
+                })
+            })
+            .await?;
+        progress(SyncProgress::AlbumsListed(albums.clone()));
         let songs = client
-            .all_songs(|songs| progress(SyncProgress::Listing { songs }))
+            .all_songs(|done| progress(SyncProgress::Songs { done }))
             .await?;
         let expected = albums.iter().map(|a| a.song_count as usize).sum();
         if songs.len() < expected {
@@ -170,8 +184,21 @@ impl Store {
             return Err(Error::Scanning);
         }
         let changes = self.apply_listing(&albums, songs)?;
-        tracing::info!(?changes, "library listing saved");
+        tracing::info!(?changes, "library metadata synced");
+        Ok(MetadataReport { changes, albums })
+    }
 
+    /// Downloads every saved song that has no file yet, and each album's
+    /// cover. Run [`Self::sync_metadata`] first so the songs are current.
+    ///
+    /// A song the server won't serve is skipped (and reported); failures that
+    /// would hit every song (disk, server unreachable, login refused) stop it.
+    pub async fn sync_files(
+        &self,
+        client: &Client,
+        options: &SyncOptions,
+        mut progress: impl FnMut(SyncProgress),
+    ) -> Result<FileReport> {
         self.forget_all_missing()?;
         let jobs = self.jobs(options.limit)?;
         let total = jobs
@@ -201,10 +228,8 @@ impl Store {
             done = downloaded + skipped.len();
             progress(SyncProgress::Downloading { done, total, bytes });
         }
-        self.set_meta("last_sync", &now().to_string())?;
-        Ok(SyncReport {
-            changes,
-            albums,
+        self.set_meta("last_file_sync", &now().to_string())?;
+        Ok(FileReport {
             downloaded,
             skipped,
         })
@@ -341,6 +366,11 @@ impl Store {
             "DELETE FROM album WHERE id NOT IN (SELECT id FROM listed_album);
              DELETE FROM listed; DELETE FROM listed_album;",
         )?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('last_metadata_sync', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [now().to_string()],
+        )?;
         tx.commit()?;
         drop(db);
 
@@ -422,7 +452,8 @@ impl Store {
     /// covers: call off the UI thread.
     pub fn usage(&self, kbps: u32) -> Result<Usage> {
         let mut usage = Usage {
-            last_sync: self.last_sync(),
+            last_file_sync: self.last_file_sync(),
+            metadata_synced: self.metadata_synced(),
             ..Usage::default()
         };
         {
@@ -505,7 +536,9 @@ mod tests {
             song("a1", "a", 1, "First", 100),
             song("b1", "b", 1, "Only", 300),
         ];
+        assert!(!store.metadata_synced());
         let changes = store.apply_listing(&albums, songs.clone()).unwrap();
+        assert!(store.metadata_synced());
         assert_eq!(
             changes,
             Changes {
@@ -581,7 +614,7 @@ mod tests {
         assert_eq!((usage.songs, usage.offline, usage.bytes), (4, 1, 4));
         // Three minutes of Opus at 128 kbps.
         assert_eq!(usage.remaining, 180 * 128 * 125);
-        assert_eq!(usage.last_sync, None);
+        assert_eq!(usage.last_file_sync, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -609,18 +642,15 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn sync_stays_off_until_enabled() {
-        let (store, dir) = temp_store("sync-enabled");
-        assert!(!store.sync_enabled());
-        store.set_sync_enabled(true).unwrap();
-        drop(store);
-        let store = Store::open(&dir, &dir.join("cache")).unwrap();
-        assert!(store.sync_enabled());
-        std::fs::remove_dir_all(dir).unwrap();
+    fn cover_bytes(store: &Store) -> u64 {
+        std::fs::read_dir(&store.covers)
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum()
     }
 
-    /// Syncs the real library's metadata and its newest two songs.
+    /// Syncs the real library's metadata, then its newest songs, two at a time.
     /// `scripts/with-env.sh cargo test -p library live_sync -- --ignored`
     #[tokio::test]
     #[ignore]
@@ -637,26 +667,40 @@ mod tests {
             limit: Some(2),
             parallel: 2,
         };
-        let mut last = None;
-        let report = store
-            .sync(&client, &options, |p| last = Some(p))
+        let mut listed = None;
+        let meta = store
+            .sync_metadata(&client, |p| {
+                if let SyncProgress::AlbumsListed(albums) = p {
+                    listed = Some(albums.len());
+                }
+            })
             .await
             .unwrap();
-        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-        assert_eq!(report.downloaded, 2);
-        assert!(matches!(
+        assert_eq!(listed, Some(meta.albums.len()));
+        // Metadata alone downloads nothing.
+        let usage = store.usage(128).unwrap();
+        println!("{:?}\n{usage:?}", meta.changes);
+        assert_eq!(usage.songs, meta.changes.added);
+        assert_eq!((usage.offline, usage.last_file_sync), (0, None));
+
+        let mut last = None;
+        let files = store
+            .sync_files(&client, &options, |p| last = Some(p))
+            .await
+            .unwrap();
+        assert!(files.skipped.is_empty(), "{:?}", files.skipped);
+        assert_eq!(files.downloaded, 2);
+        assert_eq!(
             last,
             Some(SyncProgress::Downloading {
                 done: 2,
                 total: 2,
-                ..
+                bytes: store.usage(128).unwrap().bytes - cover_bytes(&store),
             })
-        ));
+        );
         let usage = store.usage(128).unwrap();
-        println!("{:?}\n{usage:?}", report.changes);
-        assert_eq!(usage.songs, report.changes.added);
         assert_eq!(usage.offline, 2);
-        assert!(usage.last_sync.is_some());
+        assert!(usage.last_file_sync.is_some());
         // Lossless songs become Ogg Opus.
         let flac = store
             .db()
@@ -675,9 +719,11 @@ mod tests {
                     .starts_with(b"OggS")
             );
         }
-        // Nothing changed on the server since: a second sync changes nothing.
-        let again = store.sync(&client, &options, |_| {}).await.unwrap();
+        // Nothing changed on the server since: metadata changes nothing, and
+        // files carry on where they stopped.
+        let again = store.sync_metadata(&client, |_| {}).await.unwrap();
         assert_eq!(again.changes, Changes::default());
+        store.sync_files(&client, &options, |_| {}).await.unwrap();
         assert_eq!(store.usage(128).unwrap().offline, 4);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -9,8 +9,6 @@ use library::Store;
 use player::Track;
 use subsonic::{AlbumWithSongs, Client, Song};
 
-use crate::Popups;
-
 /// Bitrate of downloaded Opus files.
 pub const OPUS_KBPS: u32 = 128;
 
@@ -74,9 +72,6 @@ pub struct Server {
     /// The album list is being refreshed behind what's shown.
     pub refreshing: Signal<bool>,
 }
-
-/// How often to sync while the app is open (once syncing has been started).
-const SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
 /// What the library sync is doing.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,17 +144,88 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Syncs the whole library (see `library::sync`), if syncing has been started:
-/// `manual` (Sync now in Settings) starts it. Does nothing while a sync runs.
-/// The sync itself runs on a Tokio worker and stops if this task is dropped
-/// (e.g. on sign-out).
+/// Runs `work` (a sync) on a Tokio worker, passing its progress to `on_progress`
+/// here. The work stops if this task is dropped (e.g. on sign-out).
+async fn on_worker<T, F>(
+    work: impl FnOnce(tokio::sync::mpsc::UnboundedSender<library::SyncProgress>) -> F,
+    mut on_progress: impl AsyncFnMut(library::SyncProgress),
+) -> library::Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = library::Result<T>> + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(work(tx));
+    let _abort = AbortOnDrop(task.abort_handle());
+    while let Some(p) = rx.recv().await {
+        on_progress(p).await;
+    }
+    task.await.unwrap_or_else(|e| {
+        Err(library::Error::Io(std::io::Error::other(format!(
+            "the sync stopped unexpectedly ({e})"
+        ))))
+    })
+}
+
+/// Metadata sync (see `library::sync`): makes the saved albums and songs match
+/// the server's. The album list goes on screen as soon as it arrives (with a
+/// loading screen's progress before, if nothing is shown yet); `on_songs` is
+/// told how many songs have been listed. Records whether the server could be
+/// reached. The caller makes sure only one runs at a time.
+pub async fn sync_metadata(
+    client: &Client,
+    store: Arc<library::Store>,
+    server: Server,
+    mut catalog: Signal<crate::catalog::Catalog>,
+    mut on_songs: impl FnMut(usize),
+) -> library::Result<library::MetadataReport> {
+    use crate::catalog::Catalog;
+    let showing = matches!(*catalog.peek(), Catalog::Ready(_));
+    let client = client.clone();
+    let result = on_worker(
+        move |tx| async move {
+            store
+                .sync_metadata(&client, |p| {
+                    let _ = tx.send(p);
+                })
+                .await
+        },
+        async |p| match p {
+            library::SyncProgress::Albums { done, total } if !showing => {
+                catalog.set(Catalog::Loading {
+                    done,
+                    total: Some(total),
+                });
+            }
+            library::SyncProgress::AlbumsListed(albums) => {
+                if crate::smoke::dir().is_some() && !showing {
+                    // Smoke runs only: libraries that load instantly would
+                    // otherwise leave nothing of the loading screen to capture.
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                }
+                catalog.set(Catalog::Ready(Arc::new(albums)));
+            }
+            library::SyncProgress::Songs { done } => on_songs(done),
+            _ => {}
+        },
+    )
+    .await;
+    let mut unreachable = server.unreachable;
+    unreachable.set(matches!(&result, Err(library::Error::Server(e)) if e.is_unreachable()));
+    if let Ok(report) = &result {
+        catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
+    }
+    result
+}
+
+/// Sync in Settings: metadata first, so the files match what the server has
+/// now, then the files (see `library::sync`). Does nothing while one runs.
 pub async fn run_sync(
     client: Client,
     offline: Offline,
     sync: LibrarySync,
-    server: Server,
+    mut server: Server,
     catalog: Signal<crate::catalog::Catalog>,
-    manual: bool,
 ) {
     let LibrarySync {
         mut state,
@@ -172,32 +238,49 @@ pub async fn run_sync(
     if state.peek().running() {
         return;
     }
-    if manual {
-        if let Err(e) = store.set_sync_enabled(true) {
-            state.set(SyncState::Failed(e.describe()));
-            return;
+    state.set(SyncState::Listing(0));
+    let meta = if *server.refreshing.peek() {
+        // A Refresh is already syncing the metadata: wait for it instead.
+        while *server.refreshing.peek() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-    } else if !store.sync_enabled() {
+        if *server.unreachable.peek() {
+            Err("Couldn't reach the server. Check the address and your connection.".to_owned())
+        } else {
+            Ok(())
+        }
+    } else {
+        server.refreshing.set(true);
+        let meta = sync_metadata(&client, store.clone(), server, catalog, |n| {
+            state.set(SyncState::Listing(n))
+        })
+        .await;
+        server.refreshing.set(false);
+        meta.map(drop).map_err(|e| {
+            tracing::warn!("metadata sync stopped: {e}");
+            e.describe()
+        })
+    };
+    if let Err(why) = meta {
+        state.set(SyncState::Failed(why));
+        sync.refresh_usage(offline).await;
         return;
     }
-    state.set(SyncState::Listing(0));
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn({
-        let (store, client) = (store.clone(), client.clone());
-        async move {
-            store
-                .sync(&client, &sync_options(), |p| {
-                    let _ = tx.send(p);
-                })
-                .await
-        }
-    });
-    let _abort = AbortOnDrop(task.abort_handle());
+
     let mut measured = 0;
-    while let Some(p) = rx.recv().await {
-        match p {
-            library::SyncProgress::Listing { songs } => state.set(SyncState::Listing(songs)),
-            library::SyncProgress::Downloading { done, total, bytes } => {
+    let result = on_worker(
+        {
+            let (store, client) = (store.clone(), client.clone());
+            move |tx| async move {
+                store
+                    .sync_files(&client, &sync_options(), |p| {
+                        let _ = tx.send(p);
+                    })
+                    .await
+            }
+        },
+        async |p| {
+            if let library::SyncProgress::Downloading { done, total, bytes } = p {
                 state.set(SyncState::Downloading { done, total, bytes });
                 // Now and then, so Settings shows the size growing.
                 if done >= measured + 20 {
@@ -205,29 +288,16 @@ pub async fn run_sync(
                     spawn(sync.refresh_usage(offline.clone()));
                 }
             }
-        }
-    }
-    let result = match task.await {
-        Ok(result) => result,
-        Err(e) => {
-            state.set(SyncState::Failed(format!(
-                "The sync stopped unexpectedly ({e})."
-            )));
-            return;
-        }
-    };
+        },
+    )
+    .await;
     match result {
         Ok(report) => {
             tracing::info!(
-                changes = ?report.changes,
                 downloaded = report.downloaded,
                 skipped = report.skipped.len(),
-                "library synced"
+                "files synced"
             );
-            let mut unreachable = server.unreachable;
-            unreachable.set(false);
-            let mut catalog = catalog;
-            catalog.set(crate::catalog::Catalog::Ready(Arc::new(report.albums)));
             skipped.set(report.skipped.first().map(|(song, e)| {
                 (
                     report.skipped.len(),
@@ -237,12 +307,11 @@ pub async fn run_sync(
             state.set(SyncState::Idle);
         }
         Err(e) => {
-            tracing::warn!("sync stopped: {e}");
+            tracing::warn!("file sync stopped: {e}");
             if let library::Error::Server(e) = &e
                 && e.is_unreachable()
             {
-                let mut unreachable = server.unreachable;
-                unreachable.set(true);
+                server.unreachable.set(true);
             }
             state.set(SyncState::Failed(e.describe()));
         }
@@ -250,42 +319,12 @@ pub async fn run_sync(
     sync.refresh_usage(offline).await;
 }
 
-/// Syncs at startup and then every few hours, once syncing has been started.
-pub async fn sync_periodically(
-    client: Client,
-    offline: Offline,
-    sync_state: LibrarySync,
-    server: Server,
-    catalog: Signal<crate::catalog::Catalog>,
-) {
-    loop {
-        run_sync(
-            client.clone(),
-            offline.clone(),
-            sync_state,
-            server,
-            catalog,
-            false,
-        )
-        .await;
-        tokio::time::sleep(SYNC_EVERY).await;
-    }
-}
-
 /// How often to check whether an unreachable server is back.
 const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// While the server is unreachable, pings it now and then; once it answers,
-/// refreshes the library, which also clears the Offline state. (Album pages
-/// prefer saved copies while offline and so never find out on their own.)
-pub async fn watch_reconnect(
-    client: Client,
-    offline: Offline,
-    sync: LibrarySync,
-    server: Server,
-    catalog: Signal<crate::catalog::Catalog>,
-    popups: Popups,
-) {
+/// While the server is unreachable, pings it now and then and clears the
+/// Offline state once it answers. (Nothing is synced: that's Refresh's job.)
+pub async fn watch_reconnect(client: Client, mut server: Server) {
     loop {
         tokio::time::sleep(RECONNECT_EVERY).await;
         if !*server.unreachable.peek() || *server.refreshing.peek() {
@@ -294,16 +333,7 @@ pub async fn watch_reconnect(
         match client.ping().await {
             Ok(()) => {
                 tracing::info!("server reachable again");
-                crate::catalog::load(client.clone(), catalog, popups).await;
-                // Carry on with a sync the outage stopped.
-                spawn(run_sync(
-                    client.clone(),
-                    offline.clone(),
-                    sync,
-                    server,
-                    catalog,
-                    false,
-                ));
+                server.unreachable.set(false);
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }
@@ -340,30 +370,21 @@ pub fn tracks_from(client: &Client, songs: &[Song], files: &[Option<String>]) ->
         .collect()
 }
 
-/// An album with its songs: from the server (saving it for offline use), or
-/// the saved copy when the server can't be reached. While the server is known
-/// to be unreachable the saved copy comes first, so pages open without waiting
-/// for a connection to time out.
+/// An album with its songs: the saved copy (kept current by metadata sync),
+/// else from the server, saving it. An album the server has added since the
+/// last sync, for instance, isn't saved yet.
 pub async fn load_album(
     client: &Client,
     offline: &Offline,
     server: Option<Server>,
     id: &str,
 ) -> Result<AlbumWithSongs, subsonic::Error> {
-    let saved = || {
-        offline
-            .store()
-            .and_then(|s| {
-                s.album(id)
-                    .inspect_err(|e| tracing::warn!("saved album: {e}"))
-                    .ok()
-            })
+    if let Some(album) = offline.store().and_then(|s| {
+        s.album(id)
+            .inspect_err(|e| tracing::warn!("saved album: {e}"))
+            .ok()
             .flatten()
-    };
-    if let Some(server) = server
-        && *server.unreachable.peek()
-        && let Some(album) = saved()
-    {
+    }) {
         return Ok(album);
     }
     match client.album(id).await {
@@ -378,13 +399,14 @@ pub async fn load_album(
             }
             Ok(album)
         }
-        Err(e) if e.is_unreachable() => {
-            if let Some(mut server) = server {
+        Err(e) => {
+            if let Some(mut server) = server
+                && e.is_unreachable()
+            {
                 server.unreachable.set(true);
             }
-            saved().ok_or(e)
+            Err(e)
         }
-        Err(e) => Err(e),
     }
 }
 

@@ -322,22 +322,10 @@ pub fn Shell() -> Element {
             total: None,
         })
     });
-    let sync = use_context_provider(LibrarySync::new);
+    use_context_provider(LibrarySync::new);
     use_hook({
-        let (client, offline) = (client.clone(), offline.clone());
-        || {
-            spawn(offline::watch_reconnect(
-                client, offline, sync, server, catalog, popups,
-            ))
-        }
-    });
-    use_hook({
-        let (client, offline) = (client.clone(), offline.clone());
-        || {
-            spawn(offline::sync_periodically(
-                client, offline, sync, server, catalog,
-            ))
-        }
+        let client = client.clone();
+        || spawn(offline::watch_reconnect(client, server))
     });
     use_hook(|| spawn(catalog::load(client, catalog, popups)));
     rsx! {
@@ -384,7 +372,7 @@ fn LibraryToolbar() -> Element {
         }
         button { class: "icon-button", title: "Refresh library", disabled: loading,
             onclick: move |_| {
-                spawn(catalog::load(client.clone(), catalog, popups));
+                spawn(catalog::refresh(client.clone(), catalog, popups));
             },
             Svg { icon: Icon::Refresh }
         }
@@ -478,21 +466,23 @@ fn OfflineSettings() -> Element {
         let offline = offline.clone();
         move || spawn(sync.refresh_usage(offline))
     });
-    let Some(store) = offline.store() else {
+    if offline.store().is_none() {
         return rsx! {
             section { class: "panel settings",
                 h2 { "Offline library" }
                 p { class: "muted", "The offline library couldn't be opened; see the log." }
             }
         };
-    };
+    }
     let state = (sync.state)();
     let usage = (sync.usage)();
-    let started = store.sync_enabled();
+    // Files have been synced before (the button's label).
+    let started = usage.as_ref().is_some_and(|u| u.last_file_sync.is_some());
     // The whole library's size once synced: what's here plus what's left once
-    // the songs are known, else estimated from the album list.
+    // every song is known (after a metadata sync), else estimated from the
+    // album list.
     let synced = match (&usage, &*catalog.read()) {
-        (Some(u), _) if started && u.songs > 0 => Some(u.bytes + u.remaining),
+        (Some(u), _) if u.metadata_synced => Some(u.bytes + u.remaining),
         (_, Catalog::Ready(albums)) => Some(
             albums
                 .iter()
@@ -548,7 +538,7 @@ fn OfflineSettings() -> Element {
             div { class: "actions",
                 button { class: "primary sync-now", disabled: state.running(),
                     onclick: move |_| {
-                        spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog, true));
+                        spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
                     },
                     if started { "Sync now" } else { "Sync" }
                 }
@@ -600,7 +590,7 @@ fn AlbumGrid() -> Element {
                 LoadFailed {
                     what: "the library",
                     on_retry: move |_| {
-                        spawn(catalog::load(client.clone(), catalog, popups));
+                        spawn(catalog::refresh(client.clone(), catalog, popups));
                     },
                 }
             };

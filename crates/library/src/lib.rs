@@ -8,14 +8,14 @@
 //!   only lose quality (see [`encoding`]).
 //! - `covers/<cover id>-<size>`: each synced album's cover.
 //!
-//! [`Store::sync`] makes all of it match the server (see [`sync`]). Before the
-//! first sync, the album list and the albums opened are saved as they're
-//! shown, and covers that have been shown are cached in a second directory
-//! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`]
-//! and [`Store::fetch_cover`].
+//! [`Store::sync_metadata`] makes the albums and songs match the server's, and
+//! [`Store::sync_files`] downloads their audio and covers (see [`sync`]).
+//! Covers shown before their files are synced are cached in a second directory
+//! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`] and
+//! [`Store::fetch_cover`].
 //!
 //! All calls are synchronous and quick (one SQLite connection behind a mutex),
-//! except [`Store::sync`], which streams files from the server.
+//! except the syncs, which talk to the server.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -25,7 +25,7 @@ use subsonic::{Album, AlbumWithSongs, Client, Song};
 use tokio::io::AsyncWriteExt;
 
 mod sync;
-pub use sync::{SyncOptions, SyncProgress, SyncReport, Usage};
+pub use sync::{Changes, FileReport, MetadataReport, SyncOptions, SyncProgress, Usage};
 
 const APP: &str = "nytra";
 /// Bumped whenever the schema changes; see [`migrate`].
@@ -206,7 +206,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              -- The song's audio when it was downloaded (see sync::audio_key); when the
              -- server's differs, the file is downloaded again. '' = not recorded.
              ALTER TABLE file ADD COLUMN audio TEXT NOT NULL DEFAULT '';
-             -- Settings and sync state: sync_enabled, last_sync (Unix seconds).
+             -- Sync state: last_file_sync (Unix seconds).
              CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              PRAGMA user_version = 2;
              COMMIT;",
@@ -310,41 +310,6 @@ impl Store {
             out.push(serde_json::from_str(&json?)?);
         }
         Ok(out)
-    }
-
-    /// Replaces the album list with the server's. Albums no longer on the server
-    /// are forgotten, unless they have synced songs: only a sync, which checks
-    /// that the server's listing is complete, deletes those.
-    pub fn replace_albums(&self, albums: &[Album]) -> Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        tx.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS keep (id TEXT PRIMARY KEY); DELETE FROM keep;",
-        )?;
-        {
-            let mut upsert = tx.prepare(
-                "INSERT INTO album (id, json) VALUES (?1, ?2)
-                 ON CONFLICT (id) DO UPDATE SET json = excluded.json",
-            )?;
-            let mut keep = tx.prepare("INSERT OR IGNORE INTO keep (id) VALUES (?1)")?;
-            for a in albums {
-                upsert.execute(params![a.id, serde_json::to_string(a)?])?;
-                keep.execute([&a.id])?;
-            }
-        }
-        tx.execute_batch(
-            "CREATE TEMP TABLE gone AS
-                 SELECT id FROM album
-                 WHERE id NOT IN (SELECT id FROM keep)
-                   AND NOT EXISTS (SELECT 1 FROM song JOIN file ON file.song_id = song.id
-                                   WHERE song.album_id = album.id);
-             DELETE FROM song WHERE album_id IN (SELECT id FROM gone);
-             DELETE FROM album WHERE id IN (SELECT id FROM gone);
-             DROP TABLE gone;
-             DELETE FROM keep;",
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     /// An album with its songs, if they have been saved.
@@ -624,13 +589,8 @@ mod tests {
         let (store, dir) = temp_store("round-trip");
         let a = album("a1", &["s1", "s2"]);
         assert_eq!(store.album("a1").unwrap(), None);
-        store
-            .replace_albums(std::slice::from_ref(&a.album))
-            .unwrap();
-        assert_eq!(store.albums().unwrap(), vec![a.album.clone()]);
-        // Listed, but its songs aren't known yet.
-        assert_eq!(store.album("a1").unwrap(), None);
         store.save_album(&a).unwrap();
+        assert_eq!(store.albums().unwrap(), vec![a.album.clone()]);
         assert_eq!(store.album("a1").unwrap(), Some(a.clone()));
         // Reopening finds the same data.
         drop(store);
@@ -650,29 +610,6 @@ mod tests {
                 |r| r.get::<_, i64>(0),
             )
             .unwrap() as usize
-    }
-
-    #[test]
-    fn synced_albums_survive_a_shorter_album_list() {
-        let (store, dir) = temp_store("prune");
-        let (a, b) = (album("a", &["a1", "a2"]), album("b", &["b1"]));
-        store
-            .replace_albums(&[a.album.clone(), b.album.clone()])
-            .unwrap();
-        store.save_album(&a).unwrap();
-        store.save_album(&b).unwrap();
-        fake_file(&store, "a1");
-        assert!(store.local_uri("a1").unwrap().starts_with("file:///"));
-        assert_eq!(store.local_uri("a2"), None);
-
-        // Neither is in the list anymore: only the one with a file stays (a
-        // sync, which checks the listing is complete, removes it).
-        store.replace_albums(&[]).unwrap();
-        let ids: Vec<_> = store.albums().unwrap().into_iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["a"]);
-        assert_eq!(store.album("b").unwrap(), None);
-        assert_eq!(offline_count(&store, "a"), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

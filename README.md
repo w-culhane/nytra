@@ -53,11 +53,12 @@ after the login screen. See `app/src/smoke.rs`.
 - [x] Remembers the login: server and user in `~/.config/nytra/config.toml`, a
       salted token (never the password) in the system keyring; Settings → Sign out
 - [x] Audio via GStreamer: any codec it has (Opus, FLAC, MP3, AAC…), streaming, seek, gapless, volume
-- [x] Offline library in `~/.local/share/nytra/`: a sync (started from Settings, then
-      automatic) keeps the whole library on disk as Opus (128 kbps, transcoded by the
-      server; already-Opus and small lossy files kept as they are), with covers.
-      It adds new music, applies fixed tags without downloading again, and removes
-      what the server no longer has. Settings shows its size and progress; offline,
-      songs not synced yet are dimmed
+- [x] Offline library in `~/.local/share/nytra/`, synced in two parts. Metadata (albums
+      and songs: new music, fixed tags, removals) syncs on first launch and on Refresh;
+      the library then opens instantly from disk, with or without the server. Files
+      sync from Settings → Sync: the whole library as Opus (128 kbps, transcoded by
+      the server; already-Opus and small lossy files kept as they are), with covers.
+      Settings shows the size on disk of the estimated total; offline, songs not
+      synced yet are dimmed
 - [ ] Sync controls (bitrate, pause, delete the offline copy)
 - [ ] MPRIS, scrobbling, artists/playlists, virtualized grid

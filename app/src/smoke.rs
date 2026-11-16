@@ -682,6 +682,8 @@ async fn offline() -> Result<(), String> {
     );
 
     click("button.back").await?;
+    // Nothing contacts the server until Refresh, which finds it gone.
+    click("button[title='Refresh library']").await?;
     wait_for("Offline badge", "document.querySelector('.offline-badge')").await?;
     shot("08b-offline-library").await
 }
