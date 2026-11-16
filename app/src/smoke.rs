@@ -119,7 +119,7 @@ async fn shot(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums and an album.
+/// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums, an album, and playback.
 async fn scenario() -> Result<(), String> {
     wait_for("login form", "document.querySelector('.login form')").await?;
     shot("01-login").await?;
@@ -146,6 +146,28 @@ async fn scenario() -> Result<(), String> {
     click(".grid .card").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
+
+    // Playback runs through the silent null output (see main.rs), so this
+    // exercises streaming + decoding without making sound.
+    eval::<bool>(
+        "document.querySelector('.tracks tr')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "playback to start",
+        "(document.querySelector('.np-elapsed')?.textContent ?? '0:00') !== '0:00' \
+            || document.querySelector('.now-playing .error')",
+    )
+    .await?;
+    if let Some(err) = eval::<Option<String>>(
+        "const e = document.querySelector('.now-playing .error'); return e && e.textContent;",
+    )
+    .await?
+    {
+        return Err(format!("playback failed: {err}"));
+    }
+    shot("04-playing").await?;
     Ok(())
 }
 

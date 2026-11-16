@@ -2,7 +2,9 @@ mod smoke;
 mod views;
 
 use dioxus::prelude::*;
-use player::{Event, PlaybackState, PlayerHandle, Track};
+use std::time::Duration;
+
+use player::{Event, Output, PlaybackState, PlayerHandle, Track};
 use subsonic::Client;
 
 const CSS: &str = include_str!("../assets/main.css");
@@ -51,7 +53,14 @@ pub enum View {
 pub struct NowPlaying {
     pub track: Option<Track>,
     pub state: PlaybackState,
+    /// Last playback error, shown until the next track starts.
+    pub error: Option<String>,
 }
+
+/// Playback position. Separate from [`NowPlaying`] because it ticks several times
+/// a second and only the seek bar cares.
+#[derive(Clone, Copy)]
+pub struct Position(pub Signal<Duration>);
 
 /// Set once login succeeds. `None` → show the login screen.
 pub type Session = Signal<Option<Client>>;
@@ -68,18 +77,33 @@ pub fn use_client() -> Client {
 fn App() -> Element {
     let session: Session = use_context_provider(|| Signal::new(None));
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
+    let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
     use_context_provider(|| Signal::new(View::Albums));
 
     // Start the engine once and pump its events into the NowPlaying signal.
     let player = use_hook(|| {
-        let (handle, mut events) = player::spawn();
+        // Smoke runs exercise the whole pipeline but must never make sound.
+        let output = if smoke::dir().is_some() {
+            Output::Null
+        } else {
+            Output::Device
+        };
+        let (handle, mut events) = player::spawn(output);
         spawn(async move {
             while let Some(ev) = events.recv().await {
                 match ev {
-                    Event::TrackChanged { track, .. } => now_playing.write().track = Some(track),
+                    Event::TrackChanged { track, .. } => {
+                        let mut np = now_playing.write();
+                        np.track = Some(*track);
+                        np.error = None;
+                    }
                     Event::StateChanged(s) => now_playing.write().state = s,
-                    Event::Error(e) => tracing::error!("player: {e}"),
-                    Event::Position(_) | Event::QueueChanged(_) => {}
+                    Event::Position(p) => position.set(p),
+                    Event::Error(e) => {
+                        tracing::error!("player: {e}");
+                        now_playing.write().error = Some(e);
+                    }
+                    Event::QueueChanged(_) => {}
                 }
             }
         });

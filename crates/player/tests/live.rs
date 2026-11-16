@@ -1,0 +1,161 @@
+//! End-to-end playback against a real server, through the silent null output.
+//! NYTRA_SERVER=… NYTRA_USER=… NYTRA_PASS=… cargo test -p player -- --ignored
+
+use std::time::Duration;
+
+use player::{Command, Event, Output, PlaybackState, Track};
+use subsonic::{AlbumListType, Client, Credentials};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::timeout;
+
+async fn wait_for(
+    rx: &mut UnboundedReceiver<Event>,
+    what: &str,
+    mut pred: impl FnMut(&Event) -> bool,
+) -> Event {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let e = rx.recv().await.expect("engine alive");
+            if let Event::Error(msg) = &e {
+                panic!("player error while waiting for {what}: {msg}");
+            }
+            if pred(&e) {
+                return e;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+fn client() -> Client {
+    let env = |k| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+    Client::new(Credentials {
+        server: env("NYTRA_SERVER"),
+        username: env("NYTRA_USER"),
+        password: env("NYTRA_PASS"),
+    })
+    .unwrap()
+}
+
+/// Ogg Opus, via Navidrome's on-the-fly transcoding (`format=opus`).
+#[tokio::test]
+#[ignore]
+async fn plays_and_seeks_opus() {
+    let client = client();
+    let album = client
+        .album_list(AlbumListType::Newest, 1, 0)
+        .await
+        .unwrap()
+        .remove(0);
+    let song = client.album(&album.id).await.unwrap().song.remove(0);
+    let mut url = client.stream_url(&song.id);
+    url.query_pairs_mut()
+        .append_pair("format", "opus")
+        .append_pair("maxBitRate", "96");
+    let track = Track {
+        song,
+        stream_url: url.to_string(),
+    };
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: vec![track],
+        start: 0,
+    });
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    wait_for(
+        &mut rx,
+        "position > 1s",
+        |e| matches!(e, Event::Position(p) if *p > Duration::from_secs(1)),
+    )
+    .await;
+    player.send(Command::Seek(Duration::from_secs(30)));
+    wait_for(&mut rx, "position ≥ 30s", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(30) && *p < Duration::from_secs(35))
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn plays_seeks_and_advances() {
+    let client = client();
+    let album = client
+        .album_list(AlbumListType::Newest, 1, 0)
+        .await
+        .unwrap()
+        .remove(0);
+    let album = client.album(&album.id).await.unwrap();
+    assert!(album.song.len() >= 2, "need an album with 2+ tracks");
+    let tracks: Vec<Track> = album
+        .song
+        .iter()
+        .map(|s| Track {
+            song: s.clone(),
+            stream_url: client.stream_url(&s.id).to_string(),
+        })
+        .collect();
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: tracks.clone(),
+        start: 0,
+    });
+
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    wait_for(
+        &mut rx,
+        "position > 1s",
+        |e| matches!(e, Event::Position(p) if *p > Duration::from_secs(1)),
+    )
+    .await;
+
+    player.send(Command::Seek(Duration::from_secs(60)));
+    wait_for(&mut rx, "position ≈ 60s", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(60) && *p < Duration::from_secs(65))
+    })
+    .await;
+
+    player.send(Command::TogglePause);
+    wait_for(&mut rx, "paused", |e| {
+        *e == Event::StateChanged(PlaybackState::Paused)
+    })
+    .await;
+    player.send(Command::TogglePause);
+
+    player.send(Command::Next);
+    let e = wait_for(&mut rx, "track 2", |e| {
+        matches!(e, Event::TrackChanged { .. })
+    })
+    .await;
+    let Event::TrackChanged { index, track } = e else {
+        unreachable!()
+    };
+    assert_eq!(index, 1);
+    assert_eq!(track.song.id, tracks[1].song.id);
+    wait_for(&mut rx, "playing track 2", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+
+    // Track end → auto-advance (or stop, if it was the last track).
+    let dur = Duration::from_secs(tracks[1].song.duration.expect("duration").into());
+    player.send(Command::Seek(dur - Duration::from_secs(2)));
+    let e = wait_for(&mut rx, "auto-advance after track end", |e| {
+        matches!(
+            e,
+            Event::TrackChanged { .. } | Event::StateChanged(PlaybackState::Stopped)
+        )
+    })
+    .await;
+    if let Event::TrackChanged { index, .. } = e {
+        assert_eq!(index, 2);
+    }
+}

@@ -9,3 +9,7 @@ license.workspace = true
 subsonic.workspace = true
 tracing.workspace = true
 tokio = { version = "1", features = ["sync"] }
+gstreamer = "0.25"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

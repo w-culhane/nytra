@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use player::{Command, PlaybackState, Track};
 use subsonic::{AlbumListType, Client, Credentials};
 
-use crate::{NowPlaying, Session, View, fmt_duration, use_client, use_player};
+use crate::{NowPlaying, Position, Session, View, fmt_duration, use_client, use_player};
 
 /// Login form. Prefilled from NYTRA_SERVER / NYTRA_USER / NYTRA_PASS for dev.
 /// TODO: persist server + user, store password in the system keyring.
@@ -195,6 +197,8 @@ fn AlbumGrid() -> Element {
 fn AlbumDetail(id: String) -> Element {
     let client = use_client();
     let player = use_player();
+    let now_playing = use_context::<Signal<NowPlaying>>();
+    let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let album = use_resource({
         let client = client.clone();
         move || {
@@ -230,6 +234,7 @@ fn AlbumDetail(id: String) -> Element {
                 table { class: "tracks",
                     for (i, s) in a.song.iter().enumerate() {
                         tr { key: "{s.id}",
+                            class: if playing_id.as_deref() == Some(s.id.as_str()) { "playing" },
                             ondoubleclick: {
                                 let (player, tracks) = (player.clone(), tracks.clone());
                                 move |_| player.send(Command::PlayQueue { tracks: tracks.clone(), start: i })
@@ -258,32 +263,93 @@ fn Cover(client: Client, cover: Option<String>, #[props(default = 200)] size: u3
 
 #[component]
 fn NowPlayingBar() -> Element {
+    let client = use_client();
     let np = use_context::<Signal<NowPlaying>>();
     let player = use_player();
-    let NowPlaying { track, state } = np();
-    let send = move |cmd: Command| {
+    let NowPlaying {
+        track,
+        state,
+        error,
+    } = np();
+    let send = {
         let player = player.clone();
-        move |_| player.send(cmd.clone())
+        move |cmd: Command| {
+            let player = player.clone();
+            move |_| player.send(cmd.clone())
+        }
     };
+    let mut volume = use_signal(|| 1.0_f32);
 
     rsx! {
         footer { class: "now-playing",
             div { class: "np-info",
                 if let Some(t) = &track {
-                    div { class: "title", "{t.song.title}" }
-                    div { class: "muted", {t.song.artist.clone().unwrap_or_default()} }
+                    Cover { client: client.clone(), cover: t.song.cover_art.clone(), size: 96 }
+                    div { class: "np-text",
+                        div { class: "title", "{t.song.title}" }
+                        div { class: "muted", {t.song.artist.clone().unwrap_or_default()} }
+                        if let Some(e) = &error {
+                            div { class: "error", title: "{e}", "{e}" }
+                        }
+                    }
                 } else {
                     div { class: "muted", "Nothing playing" }
                 }
             }
-            div { class: "np-controls",
-                button { onclick: send(Command::Previous), "⏮" }
-                button { onclick: send(Command::TogglePause),
-                    if state == PlaybackState::Playing { "⏸" } else { "▶" }
+            div { class: "np-center",
+                div { class: "np-controls",
+                    button { title: "Previous", onclick: send(Command::Previous), "⏮" }
+                    button { class: "play", title: "Play/Pause", onclick: send(Command::TogglePause),
+                        match state {
+                            PlaybackState::Playing => "⏸",
+                            PlaybackState::Loading => "…",
+                            _ => "▶",
+                        }
+                    }
+                    button { title: "Next", onclick: send(Command::Next), "⏭" }
                 }
-                button { onclick: send(Command::Next), "⏭" }
+                SeekBar { duration: track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) }
             }
-            div {}
+            div { class: "np-volume",
+                span { class: "muted", "🔈" }
+                input {
+                    r#type: "range", min: "0", max: "1", step: "0.01", value: "{volume}",
+                    oninput: move |e| {
+                        if let Ok(v) = e.value().parse::<f32>() {
+                            volume.set(v);
+                            player.send(Command::SetVolume(v));
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Elapsed / slider / total. While dragging, the slider shows the drag position
+/// and ignores playback updates; the seek is sent on release.
+#[component]
+fn SeekBar(duration: u32) -> Element {
+    let Position(position) = use_context::<Position>();
+    let player = use_player();
+    let mut scrub = use_signal(|| None::<f64>);
+    let shown = scrub().unwrap_or_else(|| position().as_secs_f64());
+
+    rsx! {
+        div { class: "seek",
+            span { class: "np-elapsed muted", {fmt_duration(shown as u32)} }
+            input {
+                r#type: "range", min: "0", max: "{duration}", step: "1", value: "{shown}",
+                disabled: duration == 0,
+                oninput: move |e| scrub.set(e.value().parse().ok()),
+                onchange: move |e| {
+                    if let Ok(v) = e.value().parse::<f64>() {
+                        player.send(Command::Seek(Duration::from_secs_f64(v)));
+                    }
+                    scrub.set(None);
+                },
+            }
+            span { class: "muted", {fmt_duration(duration)} }
         }
     }
 }

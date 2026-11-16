@@ -42,7 +42,7 @@ input:focus { outline: none; border-color: var(--accent); }
 .login h1 { margin: 0 0 8px; font-weight: 600; }
 
 .shell { display: grid;
-  grid-template: "side main" 1fr "bar bar" 72px / 200px 1fr; }
+  grid-template: "side main" 1fr "bar bar" 84px / 200px 1fr; }
 .sidebar { grid-area: side; background: var(--panel); padding: 16px; display: flex;
   flex-direction: column; gap: 4px; }
 .sidebar h2 { margin: 0 0 12px; font-size: 18px; }
@@ -66,7 +66,27 @@ input:focus { outline: none; border-color: var(--accent); }
 .tracks td:first-child { width: 40px; text-align: right; }
 .tracks tr { cursor: default; }
 .tracks tr:hover { background: var(--panel); }
+.tracks tr.playing td:not(.muted) { color: var(--accent); }
 
 .now-playing { grid-area: bar; background: var(--panel); border-top: 1px solid var(--raised);
-  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 16px; }
+  display: grid; grid-template-columns: 1fr minmax(320px, 2fr) 1fr; align-items: center;
+  gap: 16px; padding: 0 16px; }
+.np-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.np-info .cover { width: 48px; flex: none; border-radius: 4px; }
+.np-text { min-width: 0; }
+.np-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-text .title { font-weight: 500; }
+.np-text .error { font-size: 12px; }
+.np-center { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .np-controls { display: flex; gap: 8px; }
+.np-controls button { background: transparent; width: 32px; height: 32px; padding: 0; }
+.np-controls button:hover { background: var(--raised); }
+.np-controls .play { background: var(--text); color: var(--bg); border-radius: 50%; }
+.np-controls .play:hover { background: var(--text); filter: brightness(0.85); }
+.seek { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 12px;
+  font-variant-numeric: tabular-nums; }
+.seek span { min-width: 36px; text-align: center; }
+.seek input { flex: 1; }
+.np-volume { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.np-volume input { width: 110px; }
+input[type=range] { accent-color: var(--accent); padding: 0; border: 0; background: none; }

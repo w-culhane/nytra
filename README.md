@@ -7,13 +7,14 @@ A desktop [Navidrome](https://www.navidrome.org/) client built with [Dioxus](htt
 | Path | What |
 |---|---|
 | `crates/subsonic` | Async Subsonic/OpenSubsonic API client (reqwest + serde) |
-| `crates/player` | Queue + audio engine on its own thread; `Command` in, `Event` out |
+| `crates/player` | Queue + GStreamer (`playbin3`) engine on its own thread; `Command` in, `Event` out |
 | `app` | Dioxus desktop UI |
 
 ## Setup (Fedora)
 
 ```sh
-sudo dnf install webkit2gtk4.1-devel libsoup3-devel libxdo-devel alsa-lib-devel
+sudo dnf install webkit2gtk4.1-devel libsoup3-devel libxdo-devel gstreamer1-devel \
+  gstreamer1-plugins-base gstreamer1-plugins-good   # playback (+ -bad/-libav for more codecs)
 cargo install dioxus-cli   # optional: `dx serve` for hot reload
 ```
 
@@ -25,12 +26,13 @@ export NYTRA_SERVER=https://music.example.com NYTRA_USER=me NYTRA_PASS=secret
 cargo run            # or: dx serve --package nytra
 ```
 
-Live API test: `cargo test -p subsonic -- --ignored` (uses the same env vars).
+Live tests (use the same env vars; playback runs silently):
+`cargo test --workspace -- --ignored`
 
 ## Offscreen UI smoke run
 
 Renders the real UI (same WebKitGTK engine) without ever showing a window, steps
-through login → albums → album, and writes PNGs. Exits non-zero on failure.
+through login → albums → album → playback (silent), and writes PNGs. Exits non-zero on failure.
 
 ```sh
 cargo build
@@ -43,5 +45,5 @@ Without `NYTRA_SERVER` it stops after the login screen. See `app/src/smoke.rs`.
 ## Status
 
 - [x] Login (salted-token auth), album grid, album detail, now-playing bar
-- [ ] Audio output: `player` currently tracks queue state but doesn't play sound
+- [x] Audio via GStreamer: any codec it has (Opus, FLAC, MP3, AAC…), streaming, seek, gapless, volume
 - [ ] MPRIS, scrobbling, artists/playlists/search, virtualized grid, keyring
