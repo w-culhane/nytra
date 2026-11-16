@@ -59,5 +59,7 @@ after the login screen. See `app/src/smoke.rs`.
       the server; already-Opus and small lossy files are kept as they are)
 - [x] Offline cover art: downloaded albums keep theirs; other covers shown are cached
       in `~/.cache/nytra/` (up to 300 MB)
+- [x] Downloaded albums are marked in the grid and can be shown alone; offline, songs
+      that aren't downloaded are dimmed
 - [ ] Whole-library sync, bitrate setting
 - [ ] MPRIS, scrobbling, artists/playlists, virtualized grid

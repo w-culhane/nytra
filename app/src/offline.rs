@@ -107,6 +107,30 @@ pub async fn watch_reconnect(
 #[derive(Clone, Copy)]
 pub struct Downloads(pub Signal<HashMap<String, (usize, usize)>>);
 
+/// Albums with downloaded songs: album id → (songs downloaded, songs).
+/// Refreshed by [`Downloaded::refresh`] whenever downloads change.
+#[derive(Clone, Copy)]
+pub struct Downloaded(pub Signal<Arc<HashMap<String, (usize, usize)>>>);
+
+impl Downloaded {
+    pub fn refresh(mut self, offline: &Offline) {
+        let Some(store) = offline.store() else {
+            return;
+        };
+        match store.download_counts() {
+            Ok(counts) => self.0.set(Arc::new(counts)),
+            Err(e) => tracing::warn!("downloaded albums: {e}"),
+        }
+    }
+
+    /// Whether every song of the album is downloaded.
+    pub fn complete(counts: &HashMap<String, (usize, usize)>, album_id: &str) -> bool {
+        counts
+            .get(album_id)
+            .is_some_and(|&(done, total)| done == total)
+    }
+}
+
 pub fn use_offline() -> Offline {
     use_context::<Offline>()
 }
@@ -191,6 +215,7 @@ pub async fn download(
     client: Client,
     offline: Offline,
     Downloads(mut downloads): Downloads,
+    downloaded: Downloaded,
     popups: Popups,
     album: AlbumWithSongs,
 ) {
@@ -217,6 +242,7 @@ pub async fn download(
             downloads.write().insert(id.clone(), (done, total));
         })
         .await;
+    downloaded.refresh(&offline);
     downloads.write().remove(&id);
     let name = &album.album.name;
     match result {

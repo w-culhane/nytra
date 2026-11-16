@@ -455,6 +455,23 @@ impl Store {
         Ok((done as usize, total as usize))
     }
 
+    /// Every album with downloaded songs: album id → (songs downloaded, songs).
+    pub fn download_counts(&self) -> Result<std::collections::HashMap<String, (usize, usize)>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT song.album_id, count(file.song_id), count(*) FROM song
+             LEFT JOIN file ON file.song_id = song.id
+             GROUP BY song.album_id HAVING count(file.song_id) > 0",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)? as usize, r.get::<_, i64>(2)? as usize),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Deletes the album's downloaded files (its metadata stays).
     pub fn remove_downloads(&self, album_id: &str) -> Result<()> {
         let names: Vec<String> = {
@@ -732,6 +749,11 @@ mod tests {
         store.save_album(&b).unwrap();
         fake_file(&store, "a1");
         assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
+        let counts = store.download_counts().unwrap();
+        assert_eq!(
+            counts.into_iter().collect::<Vec<_>>(),
+            [("a".to_string(), (1, 2))]
+        );
         assert!(store.local_uri("a1").unwrap().starts_with("file:///"));
         assert_eq!(store.local_uri("a2"), None);
 

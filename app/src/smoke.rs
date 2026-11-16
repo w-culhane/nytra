@@ -631,7 +631,26 @@ async fn offline() -> Result<(), String> {
 
     click("button.back").await?;
     wait_for("Offline badge", "document.querySelector('.offline-badge')").await?;
-    shot("08b-offline-library").await
+    wait_for(
+        "downloaded album marked",
+        "document.querySelector('.grid .card.album .downloaded-mark')",
+    )
+    .await?;
+    shot("08b-offline-library").await?;
+    click("button.toggle[title^='Show only downloaded']").await?;
+    wait_for(
+        "only downloaded albums",
+        "(() => { const cards = [...document.querySelectorAll('.grid .card.album')]; \
+            return cards.length > 0 && cards.every(c => c.querySelector('.downloaded-mark')); })()",
+    )
+    .await?;
+    shot("08c-downloaded-only").await?;
+    click("button.toggle[title^='Show only downloaded']").await?;
+    wait_for(
+        "all albums again",
+        "[...document.querySelectorAll('.grid .card.album')].some(c => !c.querySelector('.downloaded-mark'))",
+    )
+    .await
 }
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.
