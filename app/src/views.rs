@@ -564,7 +564,7 @@ fn OfflineSettings() -> Element {
                     onclick: move |_| {
                         spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog, true));
                     },
-                    if started { "Sync now" } else { "Start syncing" }
+                    if started { "Sync now" } else { "Sync" }
                 }
             }
         }

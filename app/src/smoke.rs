@@ -485,7 +485,7 @@ async fn sync_and_play() -> Result<(), String> {
     click("button[title=Settings]").await?;
     wait_for(
         "offline library settings, not synced yet",
-        "document.querySelector('.offline-settings .sync-now')?.textContent === 'Start syncing'",
+        "document.querySelector('.offline-settings .sync-now')?.textContent === 'Sync'",
     )
     .await?;
     shot("05a-offline-settings").await?;
