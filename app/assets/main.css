@@ -5,8 +5,10 @@
   --panel: #323539;
   --tile: #43474e;
   --chip: #404347;
-  --control: #595c61;   /* icon buttons */
-  --button: #888a90;    /* secondary text buttons */
+  --control: #595c61;   /* flat icon buttons on hover */
+  --button: #888a90;    /* secondary.base: secondary text buttons */
+  --button-text: #1d1e1f; /* secondary.base text (iced picks dark on this gray) */
+  --button-hover: #979ba4; /* secondary.strong */
   --text: #e6e6e6;
   --muted: #a3a5aa;
   /* --accent / --on-accent come from the desktop (look.rs). */
@@ -32,6 +34,8 @@
   --chip: #e8e8e8;      /* background.weaker */
   --control: #c5c5c5;   /* background.stronger */
   --button: #969696;    /* secondary.base */
+  --button-text: #000000;
+  --button-hover: #7d7d7d; /* secondary.strong: darker in light mode */
   --text: #000000;
   --muted: #595959;
   --focus: #b38600;
@@ -51,15 +55,19 @@ h1, h2 { font-weight: 500; margin: 0; }
 .icon { width: 16px; height: 16px; flex: none; }
 
 /* ---- Controls ---------------------------------------------------------- */
-button { font: inherit; color: var(--text); background: var(--button); border: 0;
+button { font: inherit; color: var(--button-text); background: var(--button); border: 0;
   border-radius: var(--r-control); height: var(--control-h); padding: 0 14px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-button:hover:not(:disabled) { filter: brightness(1.12); }
+/* iced button::secondary: hover swaps in secondary.strong (only buttons painted
+   with --button change); accent and danger buttons brighten. */
+button:hover:not(:disabled) { --button: var(--button-hover); }
+:is(.primary, .danger, .play-overlay):hover:not(:disabled) { filter: brightness(1.12); }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); }
 /* iced button::danger (palette.danger), for actions that undo something. */
 button.danger { background: #c3423f; color: #ffffff; }
-.icon-button { width: var(--control-h); padding: 0; background: var(--control); }
+/* Icon buttons are secondary buttons too, as in soltra: dark glyph on gray. */
+.icon-button { width: var(--control-h); padding: 0; }
 .icon-button.flat { background: transparent; color: var(--muted); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
