@@ -589,6 +589,9 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
             && !document.querySelector('.sync-pill')",
     )
     .await?;
+    let buttons_at = "return String(document.querySelector('.offline-settings .actions')\
+        .getBoundingClientRect().top);";
+    let idle_at = eval::<String>(buttons_at).await?;
     click(".offline-settings .sync-now").await?;
     wait_for(
         "sync indicator in the toolbar",
@@ -599,6 +602,13 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     )
     .await?;
     shot("05a2-syncing").await?;
+    // Status text appearing mustn't push the panel around.
+    let syncing_at = eval::<String>(buttons_at).await?;
+    if syncing_at != idle_at {
+        return Err(format!(
+            "Settings moved during a sync: buttons at {syncing_at}px, {idle_at}px before"
+        ));
+    }
     // Leaving Settings mustn't stop it (it once did, leaving the pill stuck).
     click("button.back").await?;
     let start = std::time::Instant::now();

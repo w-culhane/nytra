@@ -507,22 +507,33 @@ fn OfflineSettings() -> Element {
         ),
         _ => None,
     };
-    let status = sync_status(&state, (server.refreshing)(), (sync.listed)()).or_else(|| {
-        usage
-            .as_ref()
-            .filter(|u| u.metadata_synced && u.songs > 0 && u.offline == u.songs)
-            .map(|_| "Up to date".to_owned())
-    });
+    // One line, always there (so nothing below moves): what's syncing, else
+    // what the last sync skipped, else whether everything is offline.
+    let status = sync_status(&state, (server.refreshing)(), (sync.listed)())
+        .or_else(|| {
+            (sync.skipped)().map(|(n, why)| match n {
+                1 => format!("1 song skipped: {why}"),
+                _ => format!("{} songs skipped, e.g. {why}", count(n)),
+            })
+        })
+        .or_else(|| {
+            usage
+                .as_ref()
+                .filter(|u| u.metadata_synced && u.songs > 0 && u.offline == u.songs)
+                .map(|_| "Up to date".to_owned())
+        })
+        .unwrap_or_default();
     // During downloads, from the bytes the sync reports (no disk walk).
     let local = match state {
         SyncState::Downloading { bytes, .. } => Some(bytes),
         _ => usage.as_ref().map(|u| u.bytes),
     };
+    // Shown empty until both sizes are known, so it doesn't pop in.
     let pct = match (local, synced) {
         (Some(local), Some(synced)) if synced > 0 => {
-            Some((local as f64 / synced as f64 * 100.0).min(100.0))
+            (local as f64 / synced as f64 * 100.0).min(100.0)
         }
-        _ => None,
+        _ => 0.0,
     };
     rsx! {
         section { class: "panel settings offline-settings",
@@ -536,21 +547,11 @@ fn OfflineSettings() -> Element {
                     }
                 }
             }
-            if let Some(pct) = pct {
-                div { class: "progress", role: "progressbar",
-                    aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
-                    div { class: "bar", style: "width: {pct}%" }
-                }
+            div { class: "progress", role: "progressbar",
+                aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
+                div { class: "bar", style: "width: {pct}%" }
             }
-            if let Some(status) = status {
-                p { class: "sync-status muted", "{status}" }
-            }
-            if let Some((n, why)) = (sync.skipped)() {
-                p { class: "muted",
-                    if n == 1 { "1 song skipped: {why}" }
-                    else { "{count(n)} songs skipped, e.g. {why}" }
-                }
-            }
+            p { class: "sync-status muted", title: "{status}", "{status}" }
             div { class: "actions",
                 button { class: "primary sync-now",
                     disabled: state.running() || (server.refreshing)(),
