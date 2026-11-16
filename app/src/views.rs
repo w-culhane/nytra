@@ -44,7 +44,7 @@ fn Toolbar(
             },
             ondoubleclick: move |_| w_dbl.toggle_maximized(),
             if logo {
-                span { class: "logo", Svg { icon: Icon::Logo } }
+                Logo {}
             }
             // Interactive children must not start a window drag.
             div { class: "tools", class: if grow { "grow" },
@@ -82,6 +82,31 @@ fn WindowControls() -> Element {
                 onclick: move |_| w_close.close(), Svg { icon: Icon::Close } }
         }
     }
+}
+
+/// The app icon (app/assets/nytra.svg). Shown as an image rather than inline SVG,
+/// so several on screen at once (e.g. behind a popup) can't clash over SVG ids.
+#[component]
+fn Logo() -> Element {
+    static URL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let svg = include_str!("../assets/nytra.svg");
+        let mut url = String::from("data:image/svg+xml,");
+        for c in svg.chars() {
+            match c {
+                '%' => url.push_str("%25"),
+                '#' => url.push_str("%23"),
+                '<' => url.push_str("%3C"),
+                '>' => url.push_str("%3E"),
+                '"' => url.push('\''),
+                '\n' | '\r' => url.push(' '),
+                c => url.push(c),
+            }
+        }
+        url
+    });
+    // Not draggable as an image, so pressing it still moves the window.
+    let src: &str = &URL;
+    rsx! { img { class: "logo", src, alt: "", draggable: "false" } }
 }
 
 /// Invisible strips along the window edges/corners that hand off to the window
@@ -236,7 +261,7 @@ pub fn Login() -> Element {
         Toolbar {}
         main { class: "page login",
             form { class: "panel", onsubmit: submit,
-                h1 { span { class: "logo", Svg { icon: Icon::Logo } } "Nytra" }
+                h1 { Logo {} "Nytra" }
                 if let Some(note) = note {
                     p { class: "note", "{note}" }
                 }

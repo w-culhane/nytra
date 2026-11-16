@@ -11,7 +11,6 @@ use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Logo,
     Back,
     ChevronDown,
     Refresh,
@@ -32,10 +31,6 @@ impl Icon {
     /// SVG body for a 24×24 viewBox, stroked with `currentColor`.
     fn body(self) -> &'static str {
         match self {
-            // disc-3
-            Self::Logo => {
-                r#"<circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/>"#
-            }
             Self::Back => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
             Self::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
             Self::Settings => {

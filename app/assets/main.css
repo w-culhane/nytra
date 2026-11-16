@@ -137,8 +137,7 @@ input:focus-visible { outline: none; }
 .toolbar .drag-space { flex: 1 0 48px; align-self: stretch; }
 .toolbar .tools.grow + .drag-space { display: none; }
 .toolbar .tools.actions { flex: none; }
-.logo { color: var(--accent); display: inline-flex; padding: 0 4px; }
-.logo .icon { width: 22px; height: 22px; }
+.logo { width: 26px; height: 26px; flex: none; margin: 0 2px; user-select: none; }
 .window-controls { display: flex; gap: 2px; }
 .window-controls .icon { width: 14px; height: 14px; }
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
@@ -162,7 +161,8 @@ input:focus-visible { outline: none; }
 /* ---- Login ------------------------------------------------------------- */
 .login { justify-content: center; align-items: center; }
 .login form { width: 340px; display: flex; flex-direction: column; gap: 10px; padding: 20px; }
-.login h1 { display: flex; align-items: center; gap: 6px; font-size: 22px; margin-bottom: 4px; }
+.login h1 { display: flex; align-items: center; gap: 8px; font-size: 22px; margin-bottom: 4px; }
+.login h1 .logo { width: 34px; height: 34px; }
 .login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .login button { margin-top: 6px; }
 .login .note { margin: 0; font-size: 13px; color: var(--muted); }

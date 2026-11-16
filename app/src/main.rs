@@ -18,7 +18,17 @@ const CSS: &str = include_str!("../assets/main.css");
 /// (and the native background) already match it.
 static INITIAL_LOOK: std::sync::OnceLock<look::Look> = std::sync::OnceLock::new();
 
+/// Desktop application ID (matches soltra's `com.soltra.desktop`). GNOME on
+/// Wayland finds the window's icon and launcher through it; it must equal the
+/// installed `.desktop` file's name (packaging, later).
+pub const APP_ID: &str = "com.nytra.desktop";
+
 fn main() {
+    // GTK3 takes the Wayland app_id (and X11 WM_CLASS) from the program name.
+    // tao's own app-id setting isn't reachable through Dioxus, so set it here,
+    // before GTK starts.
+    #[cfg(target_os = "linux")]
+    gtk::glib::set_prgname(Some(APP_ID));
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -35,6 +45,11 @@ fn main() {
             dioxus::desktop::Config::new()
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
+                // X11 shows this; Wayland uses the installed icon for APP_ID.
+                .with_icon(
+                    dioxus::desktop::icon_from_memory(include_bytes!("../assets/nytra.png"))
+                        .expect("bundled icon decodes"),
+                )
                 .with_background_color(bg)
                 .with_window(
                     dioxus::desktop::WindowBuilder::new()

@@ -220,6 +220,11 @@ async fn toolbar_controls() -> Result<(), String> {
 
 /// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums, an album, and playback.
 async fn scenario() -> Result<(), String> {
+    // GNOME matches the window to its launcher and icon by this name.
+    let prgname = gtk::glib::prgname();
+    if prgname.as_deref() != Some(crate::APP_ID) {
+        return Err(format!("program name is {prgname:?}, not {}", crate::APP_ID));
+    }
     wait_for("login form", "document.querySelector('.login form')").await?;
     shot("01-login").await?;
 
