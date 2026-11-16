@@ -74,11 +74,19 @@ fn reparent_offscreen() {
 }
 
 /// Evaluates `js` (which must `return` a value) in the page.
+///
+/// Dioxus 0.8.0-alpha.3 sometimes drops an eval's handle when the page closes
+/// it, before the result is read (`EvalError::Finished`): the script ran, but
+/// its value is lost. Smoke evals that only read are simply run again; see
+/// [`click`] for the one that acts.
 async fn eval<T: serde::de::DeserializeOwned>(js: &str) -> Result<T, String> {
-    dioxus::document::eval(js)
-        .join()
-        .await
-        .map_err(|e| format!("eval: {e}"))
+    let mut tries = 0;
+    loop {
+        match dioxus::document::eval(js).join().await {
+            Err(dioxus::document::EvalError::Finished) if tries < 5 => tries += 1,
+            result => return result.map_err(|e| format!("eval: {e}")),
+        }
+    }
 }
 
 /// Polls `cond` (a JS boolean expression) until true.
@@ -102,10 +110,11 @@ async fn click(selector: &str) -> Result<(), String> {
     let js = format!(
         "const el = document.querySelector({selector:?}); if (el) el.click(); return !!el;"
     );
-    if eval::<bool>(&js).await? {
-        Ok(())
-    } else {
-        Err(format!("no element {selector}"))
+    // Not retried (that would click twice); a lost result means it ran.
+    match dioxus::document::eval(&js).join::<bool>().await {
+        Ok(true) | Err(dioxus::document::EvalError::Finished) => Ok(()),
+        Ok(false) => Err(format!("no element {selector}")),
+        Err(e) => Err(format!("eval: {e}")),
     }
 }
 
