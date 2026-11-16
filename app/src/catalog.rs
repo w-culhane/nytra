@@ -8,7 +8,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use subsonic::{Album, AlbumListType, Client};
 
-use crate::{Popup, Popups, show_popup};
+use crate::{Form, Popup, Popups, Session, show_popup};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Catalog {
@@ -51,6 +51,18 @@ pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) 
     .await;
     match result {
         Ok(albums) => catalog.set(Catalog::Ready(Arc::new(albums))),
+        Err(e) if e.is_auth() => {
+            // A saved login that stopped working (e.g. the password changed).
+            let contexts = (
+                try_consume_context::<Session>(),
+                try_consume_context::<Form>(),
+                try_consume_context::<player::PlayerHandle>(),
+            );
+            if let (Some(session), Some(form), Some(player)) = contexts {
+                let note = format!("{} Sign in again.", e.describe());
+                crate::sign_out(session, form, player, Some(note)).await;
+            }
+        }
         Err(e) => {
             catalog.set(Catalog::Failed);
             show_popup(popups, Popup::load("Couldn't load the library", &e));

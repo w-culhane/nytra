@@ -1,3 +1,4 @@
+mod account;
 mod catalog;
 mod icons;
 mod look;
@@ -8,7 +9,7 @@ mod widgets;
 use dioxus::prelude::*;
 use std::time::Duration;
 
-use player::{Event, Output, PlaybackState, PlayerHandle, Track};
+use player::{Command, Event, Output, PlaybackState, PlayerHandle, Track};
 use subsonic::{AlbumListType, Client};
 
 const CSS: &str = include_str!("../assets/main.css");
@@ -55,6 +56,7 @@ fn main() {
 pub enum View {
     Albums,
     Album(String),
+    Settings,
 }
 
 /// What the album grid shows. Kept outside the grid so it survives visiting an album.
@@ -122,6 +124,37 @@ pub struct Position(pub Signal<Duration>);
 /// Set once login succeeds. `None` → show the login screen.
 pub type Session = Signal<Option<Client>>;
 
+/// What the login form starts with: the last server and user, and why it's shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoginForm {
+    pub server: String,
+    pub username: String,
+    pub note: Option<String>,
+}
+
+pub type Form = Signal<LoginForm>;
+
+/// Ends the session: stops playback, forgets the saved login, and returns to the
+/// login form with the server and user still filled in.
+pub async fn sign_out(
+    mut session: Session,
+    mut form: Form,
+    player: PlayerHandle,
+    note: Option<String>,
+) {
+    let Some(client) = session.peek().clone() else {
+        return;
+    };
+    player.send(Command::Stop);
+    account::forget(client.login()).await;
+    form.set(LoginForm {
+        server: client.login().server.clone(),
+        username: client.login().username.clone(),
+        note,
+    });
+    session.set(None);
+}
+
 /// Panics if called outside the logged-in tree.
 pub fn use_client() -> Client {
     use_context::<Session>()
@@ -132,7 +165,32 @@ pub fn use_client() -> Client {
 
 #[component]
 fn App() -> Element {
-    let session: Session = use_context_provider(|| Signal::new(None));
+    let mut session: Session = use_context_provider(|| Signal::new(None));
+    // NYTRA_SERVER / NYTRA_USER prefill the form for development.
+    let mut form: Form = use_context_provider(|| {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        Signal::new(LoginForm {
+            server: env("NYTRA_SERVER"),
+            username: env("NYTRA_USER"),
+            note: None,
+        })
+    });
+    // Until the saved login has been looked up, show neither form nor library.
+    let mut restoring = use_signal(|| true);
+    use_hook(|| {
+        spawn(async move {
+            match account::restore().await {
+                account::Restored::Client(c) => session.set(Some(c)),
+                account::Restored::Partial { server, username } => form.set(LoginForm {
+                    server,
+                    username,
+                    note: Some("Sign in again: your saved password isn't available.".into()),
+                }),
+                account::Restored::Nothing => {}
+            }
+            restoring.set(false);
+        })
+    });
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
     let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
     let popups: Popups = use_context_provider(|| Signal::new(None));
@@ -220,7 +278,9 @@ fn App() -> Element {
         style { {look().css()} }
         div { class: if look().dark { "app" } else { "app light" },
             views::ResizeHandles {}
-            if session.read().is_some() {
+            if restoring() {
+                views::Blank {}
+            } else if session.read().is_some() {
                 views::Shell {}
             } else {
                 views::Login {}

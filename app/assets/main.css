@@ -57,6 +57,8 @@ button { font: inherit; color: var(--text); background: var(--button); border: 0
 button:hover:not(:disabled) { filter: brightness(1.12); }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); }
+/* iced button::danger (palette.danger), for actions that undo something. */
+button.danger { background: #c3423f; color: #ffffff; }
 .icon-button { width: var(--control-h); padding: 0; background: var(--control); }
 .icon-button.flat { background: transparent; color: var(--muted); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
@@ -156,6 +158,14 @@ input:focus-visible { outline: none; }
 .login h1 { display: flex; align-items: center; gap: 6px; font-size: 22px; margin-bottom: 4px; }
 .login label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .login button { margin-top: 6px; }
+.login .note { margin: 0; font-size: 13px; color: var(--muted); }
+
+.settings { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.settings h2 { margin-bottom: 0; }
+.settings dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.settings dt { color: var(--muted); }
+.settings dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.settings p { margin: 0; font-size: 13px; }
 
 /* ---- Album grid -------------------------------------------------------- */
 .grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }

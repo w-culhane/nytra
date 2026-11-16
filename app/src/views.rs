@@ -13,8 +13,8 @@ use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
-    Library, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration, show_popup,
-    use_client, use_player,
+    Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
+    show_popup, sign_out, use_client, use_player,
 };
 
 // ---- Window chrome ---------------------------------------------------------
@@ -157,10 +157,14 @@ pub fn PopupLayer() -> Element {
 #[component]
 pub fn Login() -> Element {
     let mut session = use_context::<Session>();
-    let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let mut server = use_signal(|| env("NYTRA_SERVER"));
-    let mut username = use_signal(|| env("NYTRA_USER"));
-    let mut password = use_signal(|| env("NYTRA_PASS"));
+    let mut view = use_context::<Signal<View>>();
+    let popups = use_context::<Popups>();
+    let form = use_context::<Form>();
+    let LoginForm { note, .. } = form();
+    let mut server = use_signal(|| form.peek().server.clone());
+    let mut username = use_signal(|| form.peek().username.clone());
+    // NYTRA_PASS prefills for development; it is never saved.
+    let mut password = use_signal(|| std::env::var("NYTRA_PASS").unwrap_or_default());
     let mut error = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
 
@@ -182,7 +186,27 @@ pub fn Login() -> Element {
             .await;
             busy.set(false);
             match result {
-                Ok(c) => session.set(Some(c)),
+                Ok(c) => {
+                    // Saving must outlive this form, which logging in removes
+                    // (and with it any task it spawned).
+                    let saved = c.clone();
+                    dioxus::dioxus_core::spawn_forever(async move {
+                        if let Err(e) = crate::account::save(&saved).await {
+                            show_popup(
+                                popups,
+                                Popup {
+                                    title: "Couldn't save your login".into(),
+                                    detail: format!(
+                                        "You'll need to sign in again next time. ({e})"
+                                    ),
+                                    playback: false,
+                                },
+                            );
+                        }
+                    });
+                    view.set(View::Albums);
+                    session.set(Some(c));
+                }
                 Err(e) => error.set(Some(e.describe())),
             }
         });
@@ -193,6 +217,9 @@ pub fn Login() -> Element {
         main { class: "page login",
             form { class: "panel", onsubmit: submit,
                 h1 { span { class: "logo", Svg { icon: Icon::Logo } } "Nytra" }
+                if let Some(note) = note {
+                    p { class: "note", "{note}" }
+                }
                 label { "Server"
                     input { placeholder: "https://music.example.com", value: "{server}",
                         oninput: move |e| server.set(e.value()) }
@@ -215,6 +242,15 @@ pub fn Login() -> Element {
     }
 }
 
+/// While the saved login is looked up (a moment): just the window chrome.
+#[component]
+pub fn Blank() -> Element {
+    rsx! {
+        Toolbar { span { class: "logo", Svg { icon: Icon::Logo } } }
+        main { class: "page" }
+    }
+}
+
 // ---- Logged-in shell -------------------------------------------------------
 
 #[component]
@@ -232,12 +268,13 @@ pub fn Shell() -> Element {
     rsx! {
         match view() {
             View::Albums => rsx! { LibraryToolbar {} },
-            View::Album(_) => rsx! { BackToolbar {} },
+            View::Album(_) | View::Settings => rsx! { BackToolbar {} },
         }
         main { class: "page",
             match view() {
                 View::Albums => rsx! { AlbumGrid {} },
                 View::Album(id) => rsx! { AlbumDetail { id } },
+                View::Settings => rsx! { Settings {} },
             }
         }
         NowPlayingBar {}
@@ -256,6 +293,7 @@ const SORTS: [(AlbumListType, &str); 6] = [
 #[component]
 fn LibraryToolbar() -> Element {
     let mut library = use_context::<Signal<Library>>();
+    let mut view = use_context::<Signal<View>>();
     let catalog = use_context::<Signal<Catalog>>();
     let client = use_client();
     let popups = use_context::<Popups>();
@@ -288,6 +326,10 @@ fn LibraryToolbar() -> Element {
                 },
                 Svg { icon: Icon::Refresh }
             }
+            button { class: "icon-button", title: "Settings",
+                onclick: move |_| view.set(View::Settings),
+                Svg { icon: Icon::Settings }
+            }
         }
     }
 }
@@ -299,6 +341,40 @@ fn BackToolbar() -> Element {
         Toolbar {
             button { class: "back", onclick: move |_| view.set(View::Albums),
                 Svg { icon: Icon::Back } "Albums"
+            }
+        }
+    }
+}
+
+// ---- Settings --------------------------------------------------------------
+
+/// soltra-style panels; for now just the account.
+#[component]
+fn Settings() -> Element {
+    let client = use_client();
+    let session = use_context::<Session>();
+    let form = use_context::<Form>();
+    let player = use_player();
+    let login = client.login();
+    rsx! {
+        section { class: "panel settings",
+            h2 { "Account" }
+            dl {
+                dt { "Server" }
+                dd { "{login.server}" }
+                dt { "User" }
+                dd { "{login.username}" }
+            }
+            p { class: "muted",
+                "Your password isn't stored: Nytra keeps a login token in the system keyring."
+            }
+            div { class: "actions",
+                button { class: "danger",
+                    onclick: move |_| {
+                        spawn(sign_out(session, form, player.clone(), None));
+                    },
+                    "Sign out"
+                }
             }
         }
     }

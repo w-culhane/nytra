@@ -39,6 +39,12 @@ impl From<reqwest::Error> for Error {
 }
 
 impl Error {
+    /// The server refused who we are (wrong or outdated credentials, or a login
+    /// method it doesn't accept): asking again won't help, logging in will.
+    pub fn is_auth(&self) -> bool {
+        matches!(self, Self::Api { code: 40..=44, .. })
+    }
+
     /// A sentence for the person using the app (`Display` is for logs).
     pub fn describe(&self) -> String {
         match self {
@@ -97,11 +103,33 @@ pub struct Credentials {
     pub password: String,
 }
 
+/// A login that can be kept and restored without the password: Subsonic's
+/// salted token `t = md5(password + salt)`. Equivalent to the password for this
+/// server (keep it secret), but it doesn't reveal the password itself.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedLogin {
+    pub server: String,
+    pub username: String,
+    pub salt: String,
+    pub token: String,
+}
+
+/// Never prints the token.
+impl std::fmt::Debug for SavedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedLogin")
+            .field("server", &self.server)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Cheap to clone; shares the underlying connection pool.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: Url,
+    login: SavedLogin,
     /// Auth query params, computed once so media URLs are stable (and thus cacheable
     /// by the webview). Navidrome accepts a reused salt.
     auth: Vec<(&'static str, String)>,
@@ -115,19 +143,39 @@ impl PartialEq for Client {
     }
 }
 
+/// Never prints the token.
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Client {
+    /// Logs in with a password. Only its salted token is kept; the password
+    /// itself is neither stored nor sent.
     pub fn new(creds: Credentials) -> Result<Self> {
-        let mut base = Url::parse(creds.server.trim_end_matches('/'))?;
+        let salt = Alphanumeric.sample_string(&mut rand::rng(), 12);
+        let token = format!("{:x}", md5::compute(format!("{}{salt}", creds.password)));
+        Self::from_login(SavedLogin {
+            server: creds.server.trim().trim_end_matches('/').to_owned(),
+            username: creds.username,
+            salt,
+            token,
+        })
+    }
+
+    /// Restores a client from a [`SavedLogin`] (no request is made).
+    pub fn from_login(login: SavedLogin) -> Result<Self> {
+        let mut base = Url::parse(&login.server)?;
         base.path_segments_mut()
             .map_err(|_| Error::Url(url::ParseError::RelativeUrlWithCannotBeABaseBase))?
             .push("rest");
-        // Salted-token auth: t = md5(password + salt). The password itself is never sent.
-        let salt = Alphanumeric.sample_string(&mut rand::rng(), 12);
-        let token = format!("{:x}", md5::compute(format!("{}{salt}", creds.password)));
         let auth = vec![
-            ("u", creds.username),
-            ("t", token),
-            ("s", salt),
+            ("u", login.username.clone()),
+            ("t", login.token.clone()),
+            ("s", login.salt.clone()),
             ("v", API_VERSION.into()),
             ("c", CLIENT_NAME.into()),
             ("f", "json".into()),
@@ -135,8 +183,14 @@ impl Client {
         Ok(Self {
             http: reqwest::Client::new(),
             base,
+            login,
             auth,
         })
+    }
+
+    /// What to keep to restore this client later.
+    pub fn login(&self) -> &SavedLogin {
+        &self.login
     }
 
     /// Builds an authenticated URL. Used directly for media endpoints
@@ -228,8 +282,10 @@ impl Client {
         Ok(list.album)
     }
 
-    /// Number of albums in the library: the sum of every artist's album count
-    /// (each album has one album artist), from a single request.
+    /// Roughly how many albums the library has, from a single request: the sum of
+    /// every artist's album count. Albums credited to several album artists count
+    /// once per artist (Navidrome), so this can run a little high — fine for a
+    /// progress bar, not for exact totals.
     pub async fn album_count(&self) -> Result<usize> {
         Ok(self
             .artists()
@@ -332,6 +388,18 @@ mod tests {
     }
 
     #[test]
+    fn restores_login_without_password() {
+        let original = client();
+        let restored = Client::from_login(original.login().clone()).unwrap();
+        assert_eq!(restored, original);
+        assert_eq!(restored.stream_url("x"), original.stream_url("x"));
+        // The token never shows up in debug output.
+        let shown = format!("{original:?}");
+        assert!(!shown.contains(&original.login().token), "{shown}");
+        assert_eq!(original.login().server, "https://music.example.com");
+    }
+
+    #[test]
     fn reads_failed_envelope() {
         let body = serde_json::json!({"subsonic-response": {"status": "failed",
             "error": {"code": 70, "message": "data not found"}}});
@@ -348,6 +416,45 @@ mod tests {
         assert_eq!(other.describe(), "The server said: Boom");
     }
 
+    /// Timing probe for a real library: how long each step of a full load takes.
+    /// `cargo test -p subsonic load_timings -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn load_timings() {
+        use std::time::Instant;
+        let c = Client::new(Credentials {
+            server: std::env::var("NYTRA_SERVER").unwrap(),
+            username: std::env::var("NYTRA_USER").unwrap(),
+            password: std::env::var("NYTRA_PASS").unwrap(),
+        })
+        .unwrap();
+        let t = Instant::now();
+        c.ping().await.unwrap();
+        println!("ping            {:>7.0?}", t.elapsed());
+        let t = Instant::now();
+        let artists = c.artists().await.unwrap();
+        let total: u32 = artists.iter().map(|a| a.album_count).sum();
+        println!(
+            "getArtists      {:>7.0?}  ({} artists, {total} albums)",
+            t.elapsed(),
+            artists.len()
+        );
+        let t = Instant::now();
+        let mut last = Instant::now();
+        let all = c
+            .all_albums(|n| {
+                println!("  page → {n:>6} {:>7.0?}", last.elapsed());
+                last = Instant::now();
+            })
+            .await
+            .unwrap();
+        println!(
+            "all albums      {:>7.0?}  ({} albums)",
+            t.elapsed(),
+            all.len()
+        );
+    }
+
     /// Runs against a real server when NYTRA_SERVER / NYTRA_USER / NYTRA_PASS are set.
     #[tokio::test]
     #[ignore]
@@ -359,6 +466,12 @@ mod tests {
         })
         .unwrap();
         c.ping().await.unwrap();
+        // A restored login works without the password.
+        Client::from_login(c.login().clone())
+            .unwrap()
+            .ping()
+            .await
+            .unwrap();
         let albums = c.album_list(AlbumListType::Newest, 5, 0).await.unwrap();
         if let Some(a) = albums.first() {
             let full = c.album(&a.id).await.unwrap();
@@ -374,7 +487,7 @@ mod tests {
         // The whole library, and a total that agrees with it.
         let mut reports = Vec::new();
         let all = c.all_albums(|n| reports.push(n)).await.unwrap();
-        assert_eq!(c.album_count().await.unwrap(), all.len());
+        assert!(c.album_count().await.unwrap() >= all.len());
         assert_eq!(reports.last(), Some(&all.len()));
         assert!(all.iter().any(|a| a.created.is_some()));
 

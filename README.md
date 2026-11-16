@@ -49,5 +49,7 @@ after the login screen. See `app/src/smoke.rs`.
 
 - [x] Login (salted-token auth), album grid with search/sort, album page, now-playing bar
 - [x] Follows the desktop light/dark preference and accent color (live)
+- [x] Remembers the login: server and user in `~/.config/nytra/config.toml`, a
+      salted token (never the password) in the system keyring; Settings → Sign out
 - [x] Audio via GStreamer: any codec it has (Opus, FLAC, MP3, AAC…), streaming, seek, gapless, volume
-- [ ] MPRIS, scrobbling, artists/playlists/search, virtualized grid, keyring
+- [ ] MPRIS, scrobbling, artists/playlists, virtualized grid, local library sync

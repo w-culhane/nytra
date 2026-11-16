@@ -84,13 +84,18 @@ async fn plays_and_seeks_opus() {
 #[ignore]
 async fn plays_seeks_and_advances() {
     let client = client();
-    let album = client
-        .album_list(AlbumListType::Newest, 1, 0)
+    // Any library: the first album with 2+ tracks (singles are common).
+    let candidates = client
+        .album_list(AlbumListType::AlphabeticalByName, 50, 0)
         .await
-        .unwrap()
-        .remove(0);
-    let album = client.album(&album.id).await.unwrap();
-    assert!(album.song.len() >= 2, "need an album with 2+ tracks");
+        .unwrap();
+    let id = candidates
+        .iter()
+        .find(|a| a.song_count >= 2)
+        .expect("an album with 2+ tracks")
+        .id
+        .clone();
+    let album = client.album(&id).await.unwrap();
     let tracks: Vec<Track> = album
         .song
         .iter()
@@ -268,6 +273,56 @@ async fn seek_reports_no_stale_positions() {
         assert!(
             bad.is_empty(),
             "seek to {target:?}: stale positions {bad:?} (all: {seen:?})"
+        );
+    }
+}
+
+/// Timing probe: from PlayQueue to audio playing, for a few tracks.
+/// `scripts/with-env.sh cargo test -p player --test live start_latency -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn start_latency() {
+    use std::time::Instant;
+    let client = client();
+    let albums = client
+        .album_list(AlbumListType::Random, 3, 0)
+        .await
+        .unwrap();
+    let (player, mut rx) = player::spawn(Output::Null);
+    for a in albums {
+        let song = client.album(&a.id).await.unwrap().song.remove(0);
+        let info = format!(
+            "{} ({}, {} kbps)",
+            song.title,
+            song.suffix.clone().unwrap_or_default(),
+            song.bit_rate.unwrap_or(0)
+        );
+        let track = Track {
+            stream_url: client.stream_url(&song.id).to_string(),
+            song,
+        };
+        let t = Instant::now();
+        player.send(Command::PlayQueue {
+            tracks: vec![track],
+            start: 0,
+        });
+        wait_for(&mut rx, "playing", |e| {
+            *e == Event::StateChanged(PlaybackState::Playing)
+        })
+        .await;
+        let playing = t.elapsed();
+        // Then the first second of audio, noting any buffering stalls on the way.
+        let mut stalls = 0;
+        wait_for(&mut rx, "1s of audio", |e| {
+            if *e == Event::StateChanged(PlaybackState::Loading) {
+                stalls += 1;
+            }
+            matches!(e, Event::Position(p) if *p >= Duration::from_secs(1))
+        })
+        .await;
+        println!(
+            "playing {playing:>6.0?}, 1s of audio at {:>6.0?}, {stalls} stalls  {info}",
+            t.elapsed()
         );
     }
 }

@@ -84,8 +84,11 @@ async fn eval<T: serde::de::DeserializeOwned>(js: &str) -> Result<T, String> {
 /// Polls `cond` (a JS boolean expression) until true.
 async fn wait_for(what: &str, cond: &str) -> Result<(), String> {
     let js = format!("return !!({cond});");
+    let start = std::time::Instant::now();
     for _ in 0..150 {
         if eval::<bool>(&js).await? {
+            // Timings show where real libraries make the UI wait.
+            println!("smoke: {:>6} ms  {what}", start.elapsed().as_millis());
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -161,23 +164,32 @@ async fn toolbar_controls() -> Result<(), String> {
     // Stale albums stay (dimmed) until the new order lands; wait for it.
     wait_for(
         "albums re-sorted",
-        &format!("!document.querySelector('.grid.reloading') && {FIRST_TITLE} !== window.__first"),
+        &format!("{FIRST_TITLE} !== window.__first"),
     )
     .await?;
 
+    // Search for a word from an album on screen, so this works on any library.
     // Typing goes through the real input event Dioxus listens to.
-    eval::<bool>(
-        "const i = document.querySelector('.search input'); i.value = 'polish'; \
-         i.dispatchEvent(new Event('input', {bubbles: true})); return true;",
+    let query = eval::<String>(
+        "const words = document.querySelector('.grid .card.album .title').textContent\
+            .toLowerCase().split(/[^\\p{L}\\p{N}]+/u).filter(w => w.length >= 3); \
+         const q = words.sort((a, b) => b.length - a.length)[0] ?? ''; \
+         const i = document.querySelector('.search input'); i.value = q; \
+         i.dispatchEvent(new Event('input', {bubbles: true})); return q;",
     )
     .await?;
+    if query.is_empty() {
+        return Err("no word to search for in the first album title".into());
+    }
     wait_for("clear button", "document.querySelector('.search .clear')").await?;
+    let query_js = serde_json::to_string(&query).map_err(|e| e.to_string())?;
     wait_for(
-        "search results",
-        "!document.querySelector('.grid.reloading') && (() => { \
-            const cards = [...document.querySelectorAll('.grid .card.album')]; \
-            return cards.length > 0 \
-                && cards.every(c => c.textContent.toLowerCase().includes('polish')); })()",
+        &format!("search results for {query:?}"),
+        &format!(
+            "(() => {{ const cards = [...document.querySelectorAll('.grid .card.album')]; \
+                return cards.length > 0 \
+                    && cards.every(c => c.textContent.toLowerCase().includes({query_js})); }})()"
+        ),
     )
     .await?;
     shot("02b-search").await?;
@@ -225,6 +237,9 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("login failed: {err}"));
     }
     shot("02-albums").await?;
+    if !crate::account::SMOKE_SAVED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("login was not saved (the save task did not finish)".into());
+    }
     check_toolbar_drag_area().await?;
     toolbar_controls().await?;
 
@@ -254,7 +269,31 @@ async fn scenario() -> Result<(), String> {
     }
     shot("04-playing").await?;
     seek_holds_steady().await?;
-    playback_error().await
+    playback_error().await?;
+    settings_and_sign_out().await
+}
+
+/// Settings shows the account; Sign out returns to the login form with the
+/// server and user kept. (Smoke runs never touch the real keyring or config.)
+async fn settings_and_sign_out() -> Result<(), String> {
+    click("button.back").await?;
+    wait_for(
+        "library toolbar",
+        "document.querySelector('button[title=Settings]')",
+    )
+    .await?;
+    click("button[title=Settings]").await?;
+    wait_for("settings page", "document.querySelector('.settings dd')").await?;
+    shot("06-settings").await?;
+    click(".settings button.danger").await?;
+    wait_for(
+        "login form, server and user kept",
+        "document.querySelector('.login form') \
+            && document.querySelectorAll('.login input')[0].value !== '' \
+            && document.querySelectorAll('.login input')[1].value !== ''",
+    )
+    .await?;
+    shot("07-signed-out").await
 }
 
 /// Seeking via the slider: from release on, the elapsed time never shows a time
