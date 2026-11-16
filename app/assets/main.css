@@ -283,6 +283,13 @@ input:focus-visible { outline: none; }
   .album-tracks { overflow: visible; }
 }
 .actions { display: flex; gap: 6px; }
+/* A third action (Download) spans both halves below Play and Shuffle. */
+.album-info .actions .wide { grid-column: 1 / -1; }
+/* Shown in the toolbar while the server can't be reached. */
+.offline-badge { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 22px;
+  padding: 0 10px; border-radius: 11px; white-space: nowrap; color: var(--muted);
+  background: color-mix(in srgb, var(--text) 10%, transparent); }
+.offline-badge .icon { width: 14px; height: 14px; }
 .actions .icon { width: 15px; height: 15px; }
 .actions .primary .icon { fill: currentColor; }
 

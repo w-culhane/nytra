@@ -8,6 +8,7 @@ use std::time::Duration;
 use dioxus::prelude::*;
 use subsonic::{Album, AlbumListType, Client};
 
+use crate::offline::{Offline, Server};
 use crate::{Form, Popup, Popups, Session, show_popup};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,25 +22,45 @@ pub enum Catalog {
     Failed,
 }
 
-/// (Re)loads the library into `catalog`, reporting progress as pages arrive.
+/// (Re)loads the library into `catalog`. The saved copy (offline library) is
+/// shown at once if there is one, and the server's list replaces it when it
+/// arrives; without a saved copy, progress is shown as pages arrive. If the
+/// server can't be reached, the saved copy stays and the toolbar says so.
 pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) {
-    catalog.set(Catalog::Loading {
-        done: 0,
-        total: None,
-    });
+    let offline = try_consume_context::<Offline>();
+    let store = offline.as_ref().and_then(|o| o.0.clone());
+    let server = try_consume_context::<Server>();
+    if let Some(mut server) = server {
+        if *server.refreshing.peek() {
+            return;
+        }
+        server.refreshing.set(true);
+    }
+
+    let mut showing = matches!(*catalog.peek(), Catalog::Ready(_));
+    if !showing && let Some(store) = store.clone() {
+        match tokio::task::spawn_blocking(move || store.albums()).await {
+            Ok(Ok(saved)) if !saved.is_empty() => {
+                catalog.set(Catalog::Ready(Arc::new(saved)));
+                showing = true;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!("saved library: {e}"),
+            Err(e) => tracing::warn!("saved library: {e}"),
+        }
+    }
+    let mut progress = move |done, total| {
+        if !showing {
+            catalog.set(Catalog::Loading { done, total });
+        }
+    };
+    progress(0, None);
+
     let result = async {
         let total = client.album_count().await?;
-        catalog.set(Catalog::Loading {
-            done: 0,
-            total: Some(total),
-        });
+        progress(0, Some(total));
         let albums = client
-            .all_albums(|done| {
-                catalog.set(Catalog::Loading {
-                    done,
-                    total: Some(total.max(done)),
-                })
-            })
+            .all_albums(|done| progress(done, Some(total.max(done))))
             .await?;
         if crate::smoke::dir().is_some() {
             // Smoke runs only: libraries that load instantly would otherwise
@@ -49,8 +70,26 @@ pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) 
         Ok::<_, subsonic::Error>(albums)
     }
     .await;
+    if let Some(mut server) = server {
+        server.refreshing.set(false);
+        if let Err(e) = &result {
+            server.unreachable.set(e.is_unreachable());
+        } else {
+            server.unreachable.set(false);
+        }
+    }
     match result {
-        Ok(albums) => catalog.set(Catalog::Ready(Arc::new(albums))),
+        Ok(albums) => {
+            let albums = Arc::new(albums);
+            catalog.set(Catalog::Ready(albums.clone()));
+            if let Some(store) = store {
+                match tokio::task::spawn_blocking(move || store.replace_albums(&albums)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("couldn't save the library: {e}"),
+                    Err(e) => tracing::warn!("couldn't save the library: {e}"),
+                }
+            }
+        }
         Err(e) if e.is_auth() => {
             // A saved login that stopped working (e.g. the password changed).
             let contexts = (
@@ -62,6 +101,13 @@ pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) 
                 let note = format!("{} Sign in again.", e.describe());
                 crate::sign_out(session, form, player, Some(note)).await;
             }
+        }
+        // Offline with a saved library: keep showing it (the toolbar says offline).
+        Err(e) if showing && e.is_unreachable() => {
+            tracing::info!("server unreachable, showing the saved library: {e}");
+        }
+        Err(e) if showing => {
+            show_popup(popups, Popup::load("Couldn't refresh the library", &e));
         }
         Err(e) => {
             catalog.set(Catalog::Failed);

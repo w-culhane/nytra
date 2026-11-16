@@ -16,6 +16,9 @@ const API_VERSION: &str = "1.16.1";
 const CLIENT_NAME: &str = "nytra";
 /// Largest page `getAlbumList2` serves.
 const PAGE: u32 = 500;
+/// How long to wait for a connection before treating the server as unreachable.
+/// Without it an unreachable host can hang a request for minutes.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -43,6 +46,12 @@ impl Error {
     /// method it doesn't accept): asking again won't help, logging in will.
     pub fn is_auth(&self) -> bool {
         matches!(self, Self::Api { code: 40..=44, .. })
+    }
+
+    /// The server couldn't be reached at all (offline, DNS, refused, timed out),
+    /// as opposed to answering with an error.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Http(e) if e.status().is_none() && (e.is_connect() || e.is_timeout() || e.is_request()))
     }
 
     /// A sentence for the person using the app (`Display` is for logs).
@@ -181,7 +190,9 @@ impl Client {
             ("f", "json".into()),
         ];
         Ok(Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()?,
             base,
             login,
             auth,
@@ -329,26 +340,25 @@ impl Client {
     /// failure), or `None` if it serves media — then the problem lies elsewhere,
     /// e.g. decoding. Reads nothing of a media body.
     pub async fn check_stream(&self, stream_url: &str) -> Option<Error> {
-        let resp = match self.http.get(stream_url).send().await {
-            Ok(r) => r,
-            Err(e) => return Some(e.into()),
-        };
-        if let Err(e) = resp.error_for_status_ref() {
-            return Some(e.into());
-        }
+        self.media(stream_url).await.err()
+    }
+
+    /// Requests a media URL (`stream`, `download`, `getCoverArt`) and returns
+    /// the response once it is known to carry media: Subsonic reports failures
+    /// as a JSON (or XML) document in place of the body, which becomes an error.
+    pub async fn media(&self, url: &str) -> Result<reqwest::Response> {
+        let resp = self.http.get(url).send().await?.error_for_status()?;
         let content_type = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
-        // Subsonic reports errors as a JSON (or XML) document in place of media.
         if !(content_type.contains("json") || content_type.contains("xml")) {
-            return None;
+            return Ok(resp);
         }
-        match resp.json::<serde_json::Value>().await {
-            Ok(body) => unwrap_envelope(body).err(),
-            Err(e) => Some(e.into()),
-        }
+        let body: serde_json::Value = resp.json().await?;
+        unwrap_envelope(body)?;
+        Err(Error::MissingField("media"))
     }
 
     pub fn stream_url(&self, song_id: &str) -> Url {

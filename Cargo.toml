@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/subsonic", "crates/player", "app"]
+members = ["crates/subsonic", "crates/player", "crates/library", "app"]
 default-members = ["app"]
 
 [workspace.package]
@@ -11,6 +11,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 subsonic = { path = "crates/subsonic" }
 player = { path = "crates/player" }
+library = { path = "crates/library" }
 dioxus = "=0.8.0-alpha.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }

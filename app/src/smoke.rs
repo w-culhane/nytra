@@ -223,7 +223,10 @@ async fn scenario() -> Result<(), String> {
     // GNOME matches the window to its launcher and icon by this name.
     let prgname = gtk::glib::prgname();
     if prgname.as_deref() != Some(crate::APP_ID) {
-        return Err(format!("program name is {prgname:?}, not {}", crate::APP_ID));
+        return Err(format!(
+            "program name is {prgname:?}, not {}",
+            crate::APP_ID
+        ));
     }
     wait_for("login form", "document.querySelector('.login form')").await?;
     shot("01-login").await?;
@@ -297,6 +300,7 @@ async fn scenario() -> Result<(), String> {
     shot("04-playing").await?;
     seek_holds_steady().await?;
     playback_error().await?;
+    download_and_play().await?;
     settings_and_sign_out().await
 }
 
@@ -427,6 +431,77 @@ async fn playback_error() -> Result<(), String> {
         ),
     )
     .await
+}
+
+/// Downloads the open album into the smoke run's own offline library, then
+/// plays it from the files (Opus via `file://`) instead of the server.
+async fn download_and_play() -> Result<(), String> {
+    use dioxus::prelude::*;
+
+    click("button[title^='Keep this album']").await?;
+    wait_for(
+        "download progress",
+        "/Downloading|Downloaded/.test(document.querySelector('.album-info .actions .wide')?.textContent)",
+    )
+    .await?;
+    shot("05b-downloading").await?;
+    let start = std::time::Instant::now();
+    loop {
+        let state = eval::<String>(
+            "return document.querySelector('.popup h1')?.textContent \
+                ?? document.querySelector('.album-info .actions .wide')?.textContent ?? '';",
+        )
+        .await?;
+        if state.contains("Downloaded") {
+            println!(
+                "smoke: {:>6} ms  album downloaded",
+                start.elapsed().as_millis()
+            );
+            break;
+        }
+        if !state.contains("Download") {
+            return Err(format!("download failed: {state}"));
+        }
+        if start.elapsed() > Duration::from_secs(120) {
+            return Err(format!("download still running after 2 min: {state}"));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    shot("05c-downloaded").await?;
+
+    eval::<bool>(
+        "document.querySelector('.tracks tr:not(.disc)')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
+    )
+    .await?;
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let crate::Position(position) =
+        try_consume_context::<crate::Position>().ok_or("no position")?;
+    let start = std::time::Instant::now();
+    loop {
+        let np = now_playing.peek().clone();
+        let from_file = np
+            .track
+            .as_ref()
+            .is_some_and(|t| t.stream_url.starts_with("file:///"));
+        if from_file
+            && np.state == player::PlaybackState::Playing
+            && *position.peek() >= Duration::from_secs(1)
+        {
+            println!(
+                "smoke: {:>6} ms  playing the downloaded file",
+                start.elapsed().as_millis()
+            );
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err(format!(
+                "not playing from the downloaded file (state {:?}, file {from_file})",
+                np.state
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.

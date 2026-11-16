@@ -3,6 +3,7 @@ mod album;
 mod catalog;
 mod icons;
 mod look;
+mod offline;
 mod smoke;
 mod views;
 mod widgets;
@@ -248,6 +249,8 @@ fn App() -> Element {
                             // GStreamer only knows it didn't get audio; the server
                             // can say why (e.g. the song is gone).
                             let detail = match (track, client) {
+                                // A downloaded file: GStreamer's message is all there is.
+                                (Some(t), _) if t.stream_url.starts_with("file:") => detail,
                                 (Some(t), Some(c)) => c
                                     .check_stream(&t.stream_url)
                                     .await

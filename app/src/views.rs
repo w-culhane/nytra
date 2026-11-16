@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use player::{Command, PlaybackState, PlayerHandle, Track};
+use player::{Command, PlaybackState, PlayerHandle};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
 use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
+use crate::offline::{Downloads, Offline, Server, download, load_album, to_tracks, use_offline};
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
     Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
@@ -304,6 +305,15 @@ pub fn Shell() -> Element {
     let view = use_context::<Signal<View>>();
     let client = use_client();
     let popups = use_context::<Popups>();
+    use_context_provider({
+        let client = client.clone();
+        move || Offline::open(&client)
+    });
+    use_context_provider(|| Server {
+        unreachable: Signal::new(false),
+        refreshing: Signal::new(false),
+    });
+    use_context_provider(|| Downloads(Signal::new(Default::default())));
     let catalog = use_context_provider(|| {
         Signal::new(Catalog::Loading {
             done: 0,
@@ -343,9 +353,16 @@ fn LibraryToolbar() -> Element {
     let catalog = use_context::<Signal<Catalog>>();
     let client = use_client();
     let popups = use_context::<Popups>();
+    let server = use_context::<Server>();
     let Library { sort, query, .. } = library();
-    let loading = matches!(catalog(), Catalog::Loading { .. });
+    let loading = matches!(catalog(), Catalog::Loading { .. }) || (server.refreshing)();
     let actions = rsx! {
+        if (server.unreachable)() {
+            span { class: "offline-badge", title: "Can't reach the server: showing the saved library",
+                Svg { icon: Icon::Offline }
+                "Offline"
+            }
+        }
         button { class: "icon-button", title: "Refresh library", disabled: loading,
             onclick: move |_| {
                 spawn(catalog::load(client.clone(), catalog, popups));
@@ -540,11 +557,14 @@ fn AlbumDetail(id: String) -> Element {
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let popups = use_context::<Popups>();
+    let offline = use_offline();
+    let server = use_context::<Server>();
+    let downloads = use_context::<Downloads>();
     let mut loaded = use_resource({
-        let client = client.clone();
+        let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
         move || {
-            let (client, id) = (client.clone(), id.clone());
-            async move { client.album(&id).await }
+            let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
+            async move { load_album(&client, &offline, Some(server), &id).await }
         }
     });
 
@@ -563,11 +583,59 @@ fn AlbumDetail(id: String) -> Element {
         }
         Some(Ok(a)) => a,
     };
-    let tracks = to_tracks(&client, &a.song);
+    // Read so that finished downloads re-render the page (tracks become files).
+    let downloading = downloads.0.read().get(&a.album.id).copied();
+    let tracks = to_tracks(&client, &offline, &a.song);
+    let download_button = offline.store().map(|store| {
+        let saved = store.album_downloads(&a.album.id).unwrap_or_default();
+        let complete = saved.1 > 0 && saved.0 == saved.1 && saved.1 == a.song.len();
+        match downloading {
+            Some((done, total)) => rsx! {
+                button { class: "wide", disabled: true,
+                    Svg { icon: Icon::Download } "Downloading {done} of {total}…"
+                }
+            },
+            None if complete => {
+                let (store, id) = (offline.0.clone(), a.album.id.clone());
+                let Downloads(mut downloads) = downloads;
+                rsx! {
+                    button { class: "wide", title: "Delete the downloaded files",
+                        onclick: move |_| {
+                            if let Some(store) = &store {
+                                if let Err(e) = store.remove_downloads(&id) {
+                                    tracing::warn!("couldn't remove downloads: {e}");
+                                }
+                                // Nothing changes in it; this re-renders the page.
+                                downloads.write();
+                            }
+                        },
+                        Svg { icon: Icon::Downloaded } "Downloaded · Remove"
+                    }
+                }
+            }
+            None => {
+                let (client, offline, album) = (client.clone(), offline.clone(), a.clone());
+                let label = if saved.0 > 0 { "Download the rest" } else { "Download" };
+                rsx! {
+                    button { class: "wide", title: "Keep this album on this computer, as Opus",
+                        onclick: move |_| {
+                            spawn(download(client.clone(), offline.clone(), downloads, popups, album.clone()));
+                        },
+                        Svg { icon: Icon::Download } "{label}"
+                    }
+                }
+            }
+        }
+    });
     let artist_column = album::artist_column(a);
     let play_from = {
         let (player, tracks) = (player.clone(), tracks.clone());
-        move |start: usize| player.send(Command::PlayQueue { tracks: tracks.clone(), start })
+        move |start: usize| {
+            player.send(Command::PlayQueue {
+                tracks: tracks.clone(),
+                start,
+            })
+        }
     };
     let play = {
         let (player, tracks) = (player.clone(), tracks.clone());
@@ -638,6 +706,7 @@ fn AlbumDetail(id: String) -> Element {
                     div { class: "actions",
                         button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
                         button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
+                        {download_button}
                     }
                 }
             }
@@ -709,20 +778,12 @@ fn TrackRow(
     }
 }
 
-fn to_tracks(client: &Client, songs: &[Song]) -> Vec<Track> {
-    songs
-        .iter()
-        .map(|s| Track {
-            song: s.clone(),
-            stream_url: client.stream_url(&s.id).to_string(),
-        })
-        .collect()
-}
-
 async fn play_album(client: Client, player: PlayerHandle, popups: Popups, id: String) {
-    match client.album(&id).await {
+    let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+    let server = try_consume_context::<Server>();
+    match load_album(&client, &offline, server, &id).await {
         Ok(a) => player.send(Command::PlayQueue {
-            tracks: to_tracks(&client, &a.song),
+            tracks: to_tracks(&client, &offline, &a.song),
             start: 0,
         }),
         Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),

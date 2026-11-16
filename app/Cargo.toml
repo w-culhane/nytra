@@ -9,6 +9,7 @@ license.workspace = true
 dioxus = { workspace = true, features = ["desktop"] }
 subsonic.workspace = true
 player.workspace = true
+library.workspace = true
 tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true

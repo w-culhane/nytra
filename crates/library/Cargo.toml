@@ -1,0 +1,19 @@
+[package]
+name = "library"
+description = "The offline library: saved metadata (SQLite) and downloaded audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+subsonic.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+md5.workspace = true
+tokio = { version = "1", features = ["fs", "io-util"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

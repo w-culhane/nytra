@@ -29,7 +29,7 @@ before=$(pgrep -x nytra | sort || true)
 # Hard memory cap: if WebKit or the app misbehaves, it is killed, not the desktop.
 status=0
 systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 -- \
-    timeout 90 "$bin" || status=$?
+    timeout 180 "$bin" || status=$?
 
 leftover=$(comm -13 <(echo "$before") <(pgrep -x nytra | sort || true))
 if [[ -n $leftover ]]; then

@@ -7,6 +7,7 @@ A desktop [Navidrome](https://www.navidrome.org/) client built with [Dioxus](htt
 | Path | What |
 |---|---|
 | `crates/subsonic` | Async Subsonic/OpenSubsonic API client (reqwest + serde) |
+| `crates/library` | Offline library: saved albums/songs (SQLite) and downloaded audio |
 | `crates/player` | Queue + GStreamer (`playbin3`) engine on its own thread; `Command` in, `Event` out |
 | `app` | Dioxus desktop UI |
 
@@ -52,4 +53,9 @@ after the login screen. See `app/src/smoke.rs`.
 - [x] Remembers the login: server and user in `~/.config/nytra/config.toml`, a
       salted token (never the password) in the system keyring; Settings → Sign out
 - [x] Audio via GStreamer: any codec it has (Opus, FLAC, MP3, AAC…), streaming, seek, gapless, volume
-- [ ] MPRIS, scrobbling, artists/playlists, virtualized grid, local library sync
+- [x] Offline library in `~/.local/share/nytra/`: the album list opens instantly from
+      the saved copy (refreshed from the server behind it, kept when offline), opened
+      albums are saved, and Download keeps an album as Opus (128 kbps, transcoded by
+      the server; already-Opus and small lossy files are kept as they are)
+- [ ] Offline cover art, whole-library sync, bitrate setting
+- [ ] MPRIS, scrobbling, artists/playlists, virtualized grid
