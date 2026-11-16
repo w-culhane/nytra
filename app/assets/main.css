@@ -314,18 +314,23 @@ input:focus-visible { outline: none; }
   padding: 0 10px; border-radius: 11px; white-space: nowrap; color: var(--muted);
   background: color-mix(in srgb, var(--text) 10%, transparent); }
 .offline-badge .icon { width: 14px; height: 14px; }
-/* While a sync runs (every toolbar): what it's doing, how far (a fill behind
-   the text), and a stop button. Opens Settings. */
+/* While a sync runs (every toolbar): how far (a progress ring), what it's
+   doing, and a stop button. Opens Settings. */
 .sync-pill { display: flex; align-items: center; height: 22px; border-radius: 11px;
   font-size: 12px; white-space: nowrap; color: var(--text); overflow: hidden;
-  background: linear-gradient(to right,
-    color-mix(in srgb, var(--accent) 35%, transparent) var(--fill, 0%),
-    color-mix(in srgb, var(--text) 10%, transparent) var(--fill, 0%)); }
+  background: color-mix(in srgb, var(--text) 10%, transparent); }
+.progress-ring { flex: none; transform: rotate(-90deg); }
+.progress-ring circle { fill: none; stroke-width: 2.5; }
+.progress-ring .track { stroke: color-mix(in srgb, var(--text) 22%, transparent); }
+.progress-ring .arc { stroke: var(--accent); stroke-linecap: round;
+  transition: stroke-dasharray .3s ease-out; }
+.progress-ring.indeterminate { animation: spin-ring 1s linear infinite; }
+.progress-ring.indeterminate .arc { transition: none; }
+@keyframes spin-ring { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 .sync-pill button { height: 22px; background: transparent; color: inherit; border-radius: 0; }
 .sync-pill-main { gap: 6px; padding: 0 10px; }
 .sync-pill-main:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .sync-pill .icon { width: 13px; height: 13px; }
-.sync-pill.running .sync-pill-main .icon { animation: spin 1.2s linear infinite; }
 .sync-pill-label { font-variant-numeric: tabular-nums; }
 .sync-pill-stop { width: 26px; padding: 0; margin-left: -4px; }
 .sync-pill-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 14%, transparent); }
@@ -336,7 +341,7 @@ input:focus-visible { outline: none; }
 .icon-button.spinning .icon { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .sync-pill.running .sync-pill-main .icon, .icon-button.spinning .icon { animation: none; }
+  .progress-ring.indeterminate, .icon-button.spinning .icon { animation: none; }
 }
 .actions .icon { width: 15px; height: 15px; }
 .actions .primary .icon { fill: currentColor; }

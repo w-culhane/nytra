@@ -13,8 +13,8 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Background, LibrarySync, Offline, Server, SyncState, load_album, to_tracks, tracks_from,
-    use_offline,
+    self, Background, LibrarySync, MetadataStep, Offline, Server, SyncState, load_album, to_tracks,
+    tracks_from, use_offline,
 };
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -509,7 +509,7 @@ fn OfflineSettings() -> Element {
     };
     // One line, always there (so nothing below moves): what's syncing, else
     // what the last sync skipped, else whether everything is offline.
-    let status = sync_status(&state, (server.refreshing)(), (sync.listed)())
+    let status = sync_status(&state, (server.refreshing)(), (sync.metadata)())
         .or_else(|| {
             (sync.skipped)().map(|(n, why)| match n {
                 1 => format!("1 song skipped: {why}"),
@@ -570,7 +570,7 @@ fn OfflineSettings() -> Element {
 
 /// What's syncing, in a few words: a metadata sync (`refreshing`, with songs
 /// listed so far) or the file sync's state. `None` when nothing is.
-fn sync_status(state: &SyncState, refreshing: bool, listed: usize) -> Option<String> {
+fn sync_status(state: &SyncState, refreshing: bool, metadata: MetadataStep) -> Option<String> {
     match state {
         SyncState::Downloading { done, total, .. } => Some(format!(
             "Downloading {} of {}…",
@@ -578,10 +578,14 @@ fn sync_status(state: &SyncState, refreshing: bool, listed: usize) -> Option<Str
             count(*total)
         )),
         SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
-        _ if refreshing || *state == SyncState::Listing => Some(if listed > 0 {
-            format!("Updating the library… {} songs", count(listed))
-        } else {
-            "Updating the library…".to_owned()
+        _ if refreshing || *state == SyncState::Listing => Some(match metadata {
+            MetadataStep::Starting => "Updating the library…".to_owned(),
+            MetadataStep::Songs { done, total } => format!(
+                "Updating the library… {} of {} songs",
+                count(done),
+                count(total)
+            ),
+            MetadataStep::Saving => "Saving the library…".to_owned(),
         }),
         _ => None,
     }
@@ -598,18 +602,35 @@ fn SyncIndicator() -> Element {
     let mut view = use_context::<Signal<View>>();
     let state = (sync.state)();
     let refreshing = (server.refreshing)();
-    let detail = sync_status(&state, refreshing, (sync.listed)()).unwrap_or_default();
-    let (label, fill, icon, failed) = match &state {
+    let metadata = (sync.metadata)();
+    let detail = sync_status(&state, refreshing, metadata).unwrap_or_default();
+    // The label, and how far along (`None`: under way, amount unknown).
+    let (label, progress) = match &state {
         SyncState::Downloading { done, total, .. } => (
             format!("Syncing {} / {}", count(*done), count(*total)),
-            (*total > 0).then(|| *done as f64 / *total as f64 * 100.0),
-            Icon::Refresh,
-            false,
+            (*total > 0).then(|| (*done as f64 / *total as f64).min(1.0)),
         ),
-        SyncState::Failed(_) => ("Sync stopped".to_owned(), None, Icon::Warning, true),
-        _ if refreshing || state == SyncState::Listing => {
-            ("Updating library…".to_owned(), None, Icon::Refresh, false)
+        SyncState::Failed(_) => {
+            return rsx! {
+                div { class: "sync-pill failed", role: "status",
+                    onmousedown: |e| e.stop_propagation(),
+                    ondoubleclick: |e| e.stop_propagation(),
+                    button { class: "sync-pill-main", title: "{detail}",
+                        onclick: move |_| view.set(View::Settings),
+                        Svg { icon: Icon::Warning }
+                        span { class: "sync-pill-label", "Sync stopped" }
+                    }
+                }
+            };
         }
+        _ if refreshing || state == SyncState::Listing => match metadata {
+            MetadataStep::Songs { done, total } => (
+                format!("Updating {} / {}", count(done), count(total)),
+                metadata.fraction(),
+            ),
+            MetadataStep::Saving => ("Saving library…".to_owned(), None),
+            MetadataStep::Starting => ("Updating library…".to_owned(), None),
+        },
         // Nothing syncing: the same space says whether the server is reachable.
         _ if (server.unreachable)() => {
             return rsx! {
@@ -623,22 +644,39 @@ fn SyncIndicator() -> Element {
         _ => return rsx! {},
     };
     rsx! {
-        div { class: "sync-pill", class: if failed { "failed" } else { "running" },
-            role: "status",
+        div { class: "sync-pill running", role: "status",
             // A control, not part of the titlebar's drag area.
             onmousedown: |e| e.stop_propagation(),
             ondoubleclick: |e| e.stop_propagation(),
-            style: fill.map(|f| format!("--fill: {f:.1}%")),
             button { class: "sync-pill-main", title: "{detail}",
                 onclick: move |_| view.set(View::Settings),
-                Svg { icon }
+                ProgressRing { progress }
                 span { class: "sync-pill-label", "{label}" }
             }
-            if state.running() || refreshing {
-                button { class: "sync-pill-stop", title: "Stop syncing",
-                    onclick: move |_| sync.stop(),
-                    Svg { icon: Icon::Stop }
-                }
+            button { class: "sync-pill-stop", title: "Stop syncing",
+                onclick: move |_| sync.stop(),
+                Svg { icon: Icon::Stop }
+            }
+        }
+    }
+}
+
+/// A small circle that fills clockwise with `progress` (0 to 1); `None`
+/// turns a short arc instead: under way, amount unknown.
+#[component]
+fn ProgressRing(progress: Option<f64>) -> Element {
+    // r = 6 in a 16 × 16 box.
+    const CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * 6.0;
+    let arc = progress.map_or(CIRCUMFERENCE / 4.0, |p| p.clamp(0.0, 1.0) * CIRCUMFERENCE);
+    rsx! {
+        svg { class: "progress-ring", class: if progress.is_none() { "indeterminate" },
+            view_box: "0 0 16 16", width: "14", height: "14",
+            role: "progressbar",
+            "aria-valuemin": "0", "aria-valuemax": "100",
+            "aria-valuenow": progress.map(|p| format!("{:.0}", p * 100.0)),
+            circle { class: "track", cx: "8", cy: "8", r: "6" }
+            circle { class: "arc", cx: "8", cy: "8", r: "6",
+                stroke_dasharray: "{arc:.2} {CIRCUMFERENCE:.2}",
             }
         }
     }
@@ -1158,16 +1196,24 @@ mod tests {
 
     #[test]
     fn describes_what_is_syncing() {
-        use crate::offline::SyncState;
+        use crate::offline::{MetadataStep, SyncState};
         let status = super::sync_status;
-        assert_eq!(status(&SyncState::Idle, false, 0), None);
+        let songs = MetadataStep::Songs {
+            done: 3500,
+            total: 5784,
+        };
+        assert_eq!(status(&SyncState::Idle, false, songs), None);
         assert_eq!(
-            status(&SyncState::Idle, true, 3500).as_deref(),
-            Some("Updating the library… 3,500 songs")
+            status(&SyncState::Idle, true, songs).as_deref(),
+            Some("Updating the library… 3,500 of 5,784 songs")
         );
         assert_eq!(
-            status(&SyncState::Listing, false, 0).as_deref(),
+            status(&SyncState::Listing, false, MetadataStep::Starting).as_deref(),
             Some("Updating the library…")
+        );
+        assert_eq!(
+            status(&SyncState::Idle, true, MetadataStep::Saving).as_deref(),
+            Some("Saving the library…")
         );
         let downloading = SyncState::Downloading {
             done: 1234,
@@ -1176,13 +1222,19 @@ mod tests {
         };
         // Downloading wins over a Refresh running alongside.
         assert_eq!(
-            status(&downloading, true, 10).as_deref(),
+            status(&downloading, true, songs).as_deref(),
             Some("Downloading 1,234 of 5,784…")
         );
         assert_eq!(
-            status(&SyncState::Failed("Disk full.".into()), false, 0).as_deref(),
+            status(&SyncState::Failed("Disk full.".into()), false, songs).as_deref(),
             Some("Sync stopped: Disk full.")
         );
+        // Progress is capped when more songs turn up than expected.
+        assert_eq!(
+            MetadataStep::Songs { done: 10, total: 8 }.fraction(),
+            Some(1.0)
+        );
+        assert_eq!(MetadataStep::Saving.fraction(), None);
     }
 
     #[test]

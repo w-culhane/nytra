@@ -529,10 +529,21 @@ async fn refresh_in_background() -> Result<(), String> {
     click("button[title='Refresh library']").await?;
     wait_for(
         "refresh under way",
-        "document.querySelector('.toolbar .sync-pill-label')?.textContent === 'Updating library…' \
+        "/^Updating/.test(document.querySelector('.toolbar .sync-pill-label')?.textContent) \
             && document.querySelector('button.spinning[title^=Updating]')",
     )
     .await?;
+    // Progress, not just a spinner: songs listed of the total, and a ring
+    // that fills (on to Saving, which has no measure, if the server is quick).
+    wait_for(
+        "refresh progress in the toolbar",
+        "(/^Updating [\\d,]+ \\/ [\\d,]+$/.test(\
+                document.querySelector('.toolbar .sync-pill-label')?.textContent) \
+            && document.querySelector('.toolbar .progress-ring:not(.indeterminate)[aria-valuenow]')) \
+            || document.querySelector('.toolbar .sync-pill-label')?.textContent === 'Saving library…'",
+    )
+    .await?;
+    shot("04b-refresh-progress").await?;
     click(".grid .card.album").await?;
     wait_for(
         "album page, refresh still shown",
@@ -595,7 +606,7 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     click(".offline-settings .sync-now").await?;
     wait_for(
         "sync indicator in the toolbar",
-        "/^(Updating library…|Syncing [\\d,]+ \\/ [\\d,]+)$/.test(\
+        "/^(Updating library…|Saving library…|(Updating|Syncing) [\\d,]+ \\/ [\\d,]+)$/.test(\
             document.querySelector('.toolbar .sync-pill.running .sync-pill-label')?.textContent) \
             && document.querySelector('.offline-settings .sync-now').disabled \
             && document.querySelector('.offline-settings .stop-sync')",

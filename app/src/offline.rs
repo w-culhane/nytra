@@ -90,7 +90,7 @@ impl Background {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncState {
     Idle,
-    /// Bringing the metadata up to date first (see [`LibrarySync::listed`]).
+    /// Bringing the metadata up to date first (see [`LibrarySync::metadata`]).
     Listing,
     Downloading {
         done: usize,
@@ -108,14 +108,35 @@ impl SyncState {
     }
 }
 
+/// How far a metadata sync has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataStep {
+    /// Checking the server and listing albums (a moment; no measure of it).
+    Starting,
+    /// Listing songs: `done` of `total` (`done` can pass it).
+    Songs { done: usize, total: usize },
+    /// Saving the listing.
+    Saving,
+}
+
+impl MetadataStep {
+    /// How far along, from 0 to 1, if that can be measured.
+    pub fn fraction(self) -> Option<f64> {
+        match self {
+            Self::Songs { done, total } if total > 0 => Some((done as f64 / total as f64).min(1.0)),
+            _ => None,
+        }
+    }
+}
+
 /// What's syncing and how far along, for the toolbar's indicator and
 /// Settings, and the offline library's size.
 #[derive(Clone, Copy)]
 pub struct LibrarySync {
     pub state: Signal<SyncState>,
-    /// Songs listed so far by the metadata sync under way (Refresh's or the
-    /// file sync's own; see [`Server::refreshing`]).
-    pub listed: Signal<usize>,
+    /// How far the metadata sync under way has got (Refresh's or the file
+    /// sync's own; see [`Server::refreshing`]).
+    pub metadata: Signal<MetadataStep>,
     /// Asked to stop the file sync under way.
     stop: Signal<bool>,
     /// `None` until first measured.
@@ -128,7 +149,7 @@ impl LibrarySync {
     pub fn new() -> Self {
         Self {
             state: Signal::new(SyncState::Idle),
-            listed: Signal::new(0),
+            metadata: Signal::new(MetadataStep::Starting),
             stop: Signal::new(false),
             usage: Signal::new(None),
             skipped: Signal::new(None),
@@ -218,7 +239,7 @@ where
 /// Metadata sync (see `library::sync`): makes the saved albums and songs match
 /// the server's. The album list goes on screen as soon as it arrives (with a
 /// loading screen's progress before, if nothing is shown yet), and
-/// [`LibrarySync::listed`] counts the songs. Records whether the server could
+/// [`LibrarySync::metadata`] follows it. Records whether the server could
 /// be reached. The caller makes sure only one runs at a time and sets
 /// [`Server::refreshing`]. Returns `None` if `stop` stopped it.
 pub async fn sync_metadata(
@@ -231,8 +252,8 @@ pub async fn sync_metadata(
 ) -> Option<library::Result<library::MetadataReport>> {
     use crate::catalog::Catalog;
     let showing = matches!(*catalog.peek(), Catalog::Ready(_));
-    let mut listed = sync.listed;
-    listed.set(0);
+    let mut step = sync.metadata;
+    step.set(MetadataStep::Starting);
     let client = client.clone();
     let result = on_worker(
         move |tx| async move {
@@ -257,7 +278,10 @@ pub async fn sync_metadata(
                 }
                 catalog.set(Catalog::Ready(Arc::new(albums)));
             }
-            library::SyncProgress::Songs { done } => listed.set(done),
+            library::SyncProgress::Songs { done, total } => {
+                step.set(MetadataStep::Songs { done, total })
+            }
+            library::SyncProgress::Saving => step.set(MetadataStep::Saving),
             _ => {}
         },
         stop,

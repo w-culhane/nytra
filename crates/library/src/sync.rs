@@ -57,8 +57,11 @@ pub enum SyncProgress {
     Albums { done: usize, total: usize },
     /// The server's album list, before it's checked and saved (to show at once).
     AlbumsListed(Vec<Album>),
-    /// Listing the server's songs: how many so far.
-    Songs { done: usize },
+    /// Listing the server's songs: how many so far, of `total` (what the
+    /// albums hold; the count can pass it if songs were added meanwhile).
+    Songs { done: usize, total: usize },
+    /// Saving the listing (one transaction; a while for a big library).
+    Saving,
     /// Downloading: songs done (downloaded or skipped) of `total`, and bytes so far.
     Downloading {
         done: usize,
@@ -169,10 +172,19 @@ impl Store {
             })
             .await?;
         progress(SyncProgress::AlbumsListed(albums.clone()));
-        let songs = client
-            .all_songs(|done| progress(SyncProgress::Songs { done }))
-            .await?;
         let expected = albums.iter().map(|a| a.song_count as usize).sum();
+        progress(SyncProgress::Songs {
+            done: 0,
+            total: expected,
+        });
+        let songs = client
+            .all_songs(|done| {
+                progress(SyncProgress::Songs {
+                    done,
+                    total: expected,
+                })
+            })
+            .await?;
         if songs.len() < expected {
             return Err(Error::Incomplete {
                 got: songs.len(),
@@ -183,6 +195,7 @@ impl Store {
         if client.scan_status().await?.scanning {
             return Err(Error::Scanning);
         }
+        progress(SyncProgress::Saving);
         let changes = self.apply_listing(&albums, songs)?;
         tracing::info!(?changes, "library metadata synced");
         Ok(MetadataReport { changes, albums })
@@ -667,16 +680,21 @@ mod tests {
             limit: Some(2),
             parallel: 2,
         };
-        let mut listed = None;
+        let (mut listed, mut songs, mut saving) = (None, None, false);
         let meta = store
-            .sync_metadata(&client, |p| {
-                if let SyncProgress::AlbumsListed(albums) = p {
-                    listed = Some(albums.len());
-                }
+            .sync_metadata(&client, |p| match p {
+                SyncProgress::AlbumsListed(albums) => listed = Some(albums.len()),
+                SyncProgress::Songs { done, total } => songs = Some((done, total)),
+                SyncProgress::Saving => saving = true,
+                _ => {}
             })
             .await
             .unwrap();
         assert_eq!(listed, Some(meta.albums.len()));
+        // The songs' progress ends at its total, and saving is announced.
+        let (done, total) = songs.unwrap();
+        assert!(done >= total && total > 0, "{done} of {total}");
+        assert!(saving);
         // Metadata alone downloads nothing.
         let usage = store.usage(128).unwrap();
         println!("{:?}\n{usage:?}", meta.changes);
