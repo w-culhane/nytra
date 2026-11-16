@@ -149,13 +149,13 @@ async fn toolbar_controls() -> Result<(), String> {
     shot("02a-sort-menu").await?;
     eval::<bool>(
         "const o = [...document.querySelectorAll('.sort .option')]\
-            .find(o => o.textContent === 'Name'); o.click(); return !!o;",
+            .find(o => o.textContent === 'Recently added'); o.click(); return !!o;",
     )
     .await?;
     wait_for(
-        "sort set to Name",
+        "sort set to Recently added",
         "!document.querySelector('.sort .dropdown-menu') \
-            && document.querySelector('.sort .dropdown-label').textContent === 'Name'",
+            && document.querySelector('.sort .dropdown-label').textContent === 'Recently added'",
     )
     .await?;
     // Stale albums stay (dimmed) until the new order lands; wait for it.

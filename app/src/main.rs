@@ -136,7 +136,7 @@ fn App() -> Element {
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {
         Signal::new(Library {
-            sort: AlbumListType::Newest,
+            sort: AlbumListType::AlphabeticalByName,
             query: String::new(),
         })
     });
