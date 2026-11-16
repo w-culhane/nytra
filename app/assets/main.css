@@ -13,6 +13,7 @@
   --focus: #fef993;
   --danger: #e5534b;
   --scroll: #5d626d;
+  --border: #50545d;    /* iced background.strong: field borders */
 
   --edge: 12px;         /* window padding */
   --section: 10px;      /* between page sections */
@@ -23,20 +24,20 @@
   color-scheme: dark;
 }
 
-/* Light: iced's light palette, with tokens mixed from background toward text in
-   the same proportions as the dark ones. */
 :root:has(.app.light) {
+  /* iced's light palette (Extended::generate of Palette::LIGHT). */
   --bg: #ffffff;        /* keep in sync with Look::background in look.rs */
-  --panel: #f2f2f2;
-  --tile: #d9d9d9;
-  --chip: #e3e3e3;
-  --control: #bfbfbf;
-  --button: #808080;
+  --panel: #f5f5f5;     /* background.weakest */
+  --tile: #dedede;      /* background.weak */
+  --chip: #e8e8e8;      /* background.weaker */
+  --control: #c5c5c5;   /* background.stronger */
+  --button: #969696;    /* secondary.base */
   --text: #000000;
   --muted: #595959;
   --focus: #b38600;
   --danger: #c3423f;
-  --scroll: #bababa;
+  --scroll: #bebebe;    /* background.strongest */
+  --border: #cecece;    /* background.strong */
   color-scheme: light;
 }
 
@@ -60,15 +61,32 @@ button.primary { background: var(--accent); color: var(--on-accent); }
 .icon-button.flat { background: transparent; color: var(--muted); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
-input, select { font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--control); border-radius: var(--r-control);
+/* iced text_input: base background, strong border; text-colored border on
+   hover, accent when focused. */
+input { font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--r-control);
   height: var(--control-h); padding: 0 10px; }
-input:focus, select:focus { outline: none; border-color: var(--muted); }
-select { padding-right: 8px; }
-select:disabled { opacity: 0.45; }
+input::placeholder { color: var(--muted); }
+input:hover { border-color: var(--text); }
+input:focus { outline: none; border-color: var(--accent); }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-input:focus-visible, select:focus-visible { outline: none; border-color: var(--focus); }
+input:focus-visible { outline: none; }
+
+/* iced pick_list: weak background, strong border, accent border on hover/open;
+   menu flush below with the highlighted option in the accent. */
+.dropdown { position: relative; }
+.dropdown-field { width: 100%; justify-content: space-between; gap: 6px; padding: 0 8px 0 10px;
+  background: var(--tile); color: var(--text); border: 1px solid var(--border); }
+.dropdown-field:hover:not(:disabled), .dropdown.open .dropdown-field { border-color: var(--accent);
+  filter: none; }
+.dropdown-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-field .icon { width: 14px; height: 14px; color: var(--muted); }
+.dropdown-backdrop { position: fixed; inset: 0; z-index: 50; }
+.dropdown-menu { position: absolute; top: calc(100% - 1px); left: 0; right: 0; z-index: 51;
+  background: var(--tile); border: 1px solid var(--border); }
+.option { padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+.option.highlighted { background: var(--accent); color: var(--on-accent); }
 
 .chip { background: var(--chip); color: var(--muted); border-radius: 9px; padding: 0 8px;
   font-size: 12px; line-height: 18px; white-space: nowrap; }
@@ -115,8 +133,16 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--f
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
 
 .search { position: relative; width: 420px; flex: 0 1 auto; min-width: 140px; display: flex; align-items: center; }
-.search .icon { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
-.search input { width: 100%; padding-left: 32px; }
+.search input { width: 100%; }
+/* Typed text stops short of the clear button. */
+.search.searching input { padding-right: 30px; }
+/* soltra's clear: × in the text color on a faint backing of the same color. */
+.search .clear { position: absolute; right: 4px; width: 18px; height: 18px; padding: 2px;
+  border-radius: 4px; color: var(--text); background: color-mix(in srgb, var(--text) 12%, transparent); }
+.search .clear:hover { background: color-mix(in srgb, var(--text) 25%, transparent); filter: none; }
+.search .clear:active { background: color-mix(in srgb, var(--text) 35%, transparent); }
+.search .clear .icon { width: 14px; height: 14px; }
+/* Wide enough for the longest order name, so the toolbar holds still. */
 .sort { width: 160px; }
 
 .page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
@@ -131,6 +157,8 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--f
 
 /* ---- Album grid -------------------------------------------------------- */
 .grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.grid { transition: opacity .15s; }
+.grid.reloading { opacity: .45; pointer-events: none; }
 .card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;

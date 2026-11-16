@@ -136,6 +136,65 @@ async fn check_toolbar_drag_area() -> Result<(), String> {
     }
 }
 
+/// Sort dropdown and search field: open/pick, type/clear.
+async fn toolbar_controls() -> Result<(), String> {
+    const FIRST_TITLE: &str = "document.querySelector('.grid .card.album .title')?.textContent";
+    eval::<bool>(&format!("window.__first = {FIRST_TITLE}; return true;")).await?;
+    click(".sort .dropdown-field").await?;
+    wait_for(
+        "sort menu",
+        "document.querySelector('.sort .dropdown-menu')",
+    )
+    .await?;
+    shot("02a-sort-menu").await?;
+    eval::<bool>(
+        "const o = [...document.querySelectorAll('.sort .option')]\
+            .find(o => o.textContent === 'Name'); o.click(); return !!o;",
+    )
+    .await?;
+    wait_for(
+        "sort set to Name",
+        "!document.querySelector('.sort .dropdown-menu') \
+            && document.querySelector('.sort .dropdown-label').textContent === 'Name'",
+    )
+    .await?;
+    // Stale albums stay (dimmed) until the new order lands; wait for it.
+    wait_for(
+        "albums re-sorted",
+        &format!("!document.querySelector('.grid.reloading') && {FIRST_TITLE} !== window.__first"),
+    )
+    .await?;
+
+    // Typing goes through the real input event Dioxus listens to.
+    eval::<bool>(
+        "const i = document.querySelector('.search input'); i.value = 'polish'; \
+         i.dispatchEvent(new Event('input', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for("clear button", "document.querySelector('.search .clear')").await?;
+    wait_for(
+        "search results",
+        "!document.querySelector('.grid.reloading') && (() => { \
+            const cards = [...document.querySelectorAll('.grid .card.album')]; \
+            return cards.length > 0 \
+                && cards.every(c => c.textContent.toLowerCase().includes('polish')); })()",
+    )
+    .await?;
+    shot("02b-search").await?;
+    eval::<bool>(
+        "document.querySelector('.search input').dispatchEvent(\
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "search cleared by Escape",
+        "document.querySelector('.search input').value === '' \
+            && !document.querySelector('.search .clear')",
+    )
+    .await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await
+}
+
 /// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums, an album, and playback.
 async fn scenario() -> Result<(), String> {
     wait_for("login form", "document.querySelector('.login form')").await?;
@@ -160,6 +219,7 @@ async fn scenario() -> Result<(), String> {
     }
     shot("02-albums").await?;
     check_toolbar_drag_area().await?;
+    toolbar_controls().await?;
 
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;

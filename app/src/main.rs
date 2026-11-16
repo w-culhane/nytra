@@ -2,6 +2,7 @@ mod icons;
 mod look;
 mod smoke;
 mod views;
+mod widgets;
 
 use dioxus::prelude::*;
 use std::time::Duration;

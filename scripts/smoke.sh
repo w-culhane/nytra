@@ -24,13 +24,16 @@ mkdir -p "$out"
 find "$out" -maxdepth 1 -type f -name '*.png' -delete
 
 export NYTRA_SMOKE="$out"
+# Instances already running (e.g. the developer's own) are not ours to report.
+before=$(pgrep -x nytra | sort || true)
 # Hard memory cap: if WebKit or the app misbehaves, it is killed, not the desktop.
 status=0
 systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 -- \
     timeout 90 "$bin" || status=$?
 
-if pgrep -x nytra >/dev/null; then
-    echo "smoke.sh: warning: a nytra process is still running" >&2
+leftover=$(comm -13 <(echo "$before") <(pgrep -x nytra | sort || true))
+if [[ -n $leftover ]]; then
+    echo "smoke.sh: warning: smoke instance still running: $leftover" >&2
 fi
 echo "smoke.sh: screenshots in $out (exit $status)"
 exit "$status"

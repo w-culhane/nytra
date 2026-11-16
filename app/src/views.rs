@@ -10,6 +10,7 @@ use player::{Command, PlaybackState, PlayerHandle, Track};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
 use crate::icons::{Icon, Svg};
+use crate::widgets::{Dropdown, SearchField};
 use crate::{Library, NowPlaying, Position, Session, View, fmt_duration, use_client, use_player};
 
 // ---- Window chrome ---------------------------------------------------------
@@ -195,23 +196,19 @@ fn LibraryToolbar() -> Element {
     rsx! {
         Toolbar {
             span { class: "logo", Svg { icon: Icon::Logo } }
-            div { class: "search",
-                Svg { icon: Icon::Search }
-                input { r#type: "search", placeholder: "Search albums…", value: "{query}",
-                    oninput: move |e| library.write().query = e.value() }
+            SearchField {
+                value: query.clone(),
+                placeholder: "Search albums…",
+                on_input: move |q| library.write().query = q,
             }
-            select {
+            Dropdown {
                 class: "sort",
-                title: "Sort",
+                title: "Sort albums",
+                options: SORTS.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+                selected: SORTS.iter().position(|(s, _)| *s == sort).unwrap_or(0),
+                on_select: move |i: usize| library.write().sort = SORTS[i].0,
+                // Search results come back in relevance order.
                 disabled: !query.trim().is_empty(),
-                onchange: move |e| {
-                    if let Some((s, _)) = SORTS.iter().find(|(_, l)| *l == e.value()) {
-                        library.write().sort = *s;
-                    }
-                },
-                for (s, label) in SORTS {
-                    option { selected: s == sort, "{label}" }
-                }
             }
         }
     }
@@ -256,6 +253,10 @@ fn AlbumGrid() -> Element {
         }
     });
 
+    // A new sort/search keeps showing the previous albums until it lands; dim them
+    // meanwhile so stale results don't read as the answer.
+    let reloading = matches!(*albums.state().read(), UseResourceState::Pending);
+
     match &*albums.read() {
         None => rsx! {
             div { class: "grid",
@@ -275,7 +276,7 @@ fn AlbumGrid() -> Element {
             rsx! { p { class: "empty muted", "No albums found." } }
         }
         Some(Ok(list)) => rsx! {
-            div { class: "grid",
+            div { class: "grid", class: if reloading { "reloading" },
                 for album in list.iter() {
                     div { key: "{album.id}", class: "card album", tabindex: "0",
                         onclick: {
