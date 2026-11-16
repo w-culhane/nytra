@@ -166,15 +166,41 @@ pub async fn download(
         })
         .await;
     downloads.write().remove(&id);
-    if let Err(e) = result {
-        tracing::error!(album = %album.album.name, "download failed: {e}");
-        show_popup(
-            popups,
-            Popup {
-                title: format!("Couldn't download {}", album.album.name),
-                detail: e.describe(),
-                playback: false,
-            },
-        );
+    let name = &album.album.name;
+    match result {
+        Ok(skipped) if skipped.is_empty() => {}
+        Ok(skipped) => {
+            let (song, e) = &skipped[0];
+            let detail = if skipped.len() == 1 {
+                format!("{}: {}", song.title, e.describe())
+            } else {
+                format!(
+                    "{} of {} songs, including {}: {} The rest are downloaded.",
+                    skipped.len(),
+                    album.song.len(),
+                    song.title,
+                    e.describe()
+                )
+            };
+            show_popup(
+                popups,
+                Popup {
+                    title: format!("Couldn't download all of {name}"),
+                    detail,
+                    playback: false,
+                },
+            );
+        }
+        Err(e) => {
+            tracing::error!(album = %name, "download failed: {e}");
+            show_popup(
+                popups,
+                Popup {
+                    title: format!("Couldn't download {name}"),
+                    detail: e.describe(),
+                    playback: false,
+                },
+            );
+        }
     }
 }

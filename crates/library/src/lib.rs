@@ -46,6 +46,16 @@ impl Error {
     }
 }
 
+impl Error {
+    /// Whether every other download would fail the same way.
+    fn stops_downloads(&self) -> bool {
+        match self {
+            Self::Server(e) => e.is_unreachable() || e.is_auth(),
+            Self::Io(_) | Self::Db(_) | Self::Json(_) => true,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// `$XDG_DATA_HOME/nytra/accounts/<key>`, else under `~/.local/share`: one
@@ -414,29 +424,40 @@ impl Store {
     /// (downloaded, total) at the start and after each song. Each file is
     /// written under a temporary name and renamed when complete, so an
     /// interrupted download leaves nothing half-written behind.
+    ///
+    /// A song the server fails to serve is skipped, and the rest still
+    /// download; the skipped ones are returned with why. Failures that would
+    /// fail every song (the disk, the server unreachable, the login refused)
+    /// stop the download and are the error.
     pub async fn download_album(
         &self,
         client: &Client,
         album: &AlbumWithSongs,
         kbps: u32,
         mut progress: impl FnMut(usize, usize),
-    ) -> Result<()> {
+    ) -> Result<Vec<(Song, Error)>> {
         self.save_album(album)?;
         self.forget_missing(&album.album.id)?;
         let total = album.song.len();
         let mut done = 0;
+        let mut skipped = Vec::new();
         for song in &album.song {
             if self.has_file(&song.id)? {
                 done += 1;
                 continue;
             }
             progress(done, total);
-            self.download_song(client, &album.album.id, song, kbps)
-                .await?;
-            done += 1;
+            match self.download_song(client, &album.album.id, song, kbps).await {
+                Ok(()) => done += 1,
+                Err(e) if e.stops_downloads() => return Err(e),
+                Err(e) => {
+                    tracing::warn!(song = %song.title, "download skipped: {e}");
+                    skipped.push((song.clone(), e));
+                }
+            }
         }
         progress(done, total);
-        Ok(())
+        Ok(skipped)
     }
 
     async fn download_song(
@@ -650,10 +671,11 @@ mod tests {
         a.song.truncate(1);
         let (store, dir) = temp_store("live");
         let mut reports = Vec::new();
-        store
+        let skipped = store
             .download_album(&client, &a, 128, |d, t| reports.push((d, t)))
             .await
             .unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
         assert_eq!(reports, [(0, 1), (1, 1)]);
         let uri = store.local_uri(&a.song[0].id).unwrap();
         let path = url::Url::parse(&uri).unwrap().to_file_path().unwrap();
@@ -669,6 +691,20 @@ mod tests {
             assert!(bytes.starts_with(b"OggS"));
         }
         assert_eq!(store.album_downloads(&a.album.id).unwrap(), (1, 1));
+
+        // A song the server doesn't have is skipped; the others still download.
+        let mut b = client.album(&newest[0].id).await.unwrap();
+        b.song.truncate(2);
+        let mut missing = b.song[0].clone();
+        missing.id = "nytra-test-missing-song".into();
+        b.song.insert(0, missing);
+        let skipped = store.download_album(&client, &b, 128, |_, _| {}).await.unwrap();
+        let skipped: Vec<_> = skipped.iter().map(|(s, _)| s.id.as_str()).collect();
+        assert_eq!(skipped, ["nytra-test-missing-song"]);
+        assert_eq!(
+            store.album_downloads(&b.album.id).unwrap(),
+            (b.song.len() - 1, b.song.len())
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
