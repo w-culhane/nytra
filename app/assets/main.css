@@ -216,11 +216,13 @@ input:focus-visible { outline: none; }
 .actions .primary .icon { fill: currentColor; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
-.tracks { width: 100%; border-collapse: collapse; }
-.tracks td { padding: 0 8px; height: 32px; white-space: nowrap; }
-.tracks td.title { width: 60%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tracks td.artist { max-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tracks td.dur { width: 1%; text-align: right; font-variant-numeric: tabular-nums; }
+/* Fixed layout: number and duration have set widths, the artist column (only
+   on compilations) 40%, and the title takes the rest, however many tracks. */
+.tracks { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.tracks td { padding: 0 8px; height: 32px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.tracks td.artist { width: 40%; }
+.tracks td.dur { width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
 .tracks td.num { width: 40px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tracks tr { border-radius: var(--r-control); }
 .tracks tr:hover { background: var(--tile); }

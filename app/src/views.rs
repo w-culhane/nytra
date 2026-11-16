@@ -569,7 +569,9 @@ fn AlbumDetail(id: String) -> Element {
                 div { class: "chips",
                     if let Some(y) = a.album.year { span { class: "chip", "{y}" } }
                     if let Some(g) = &a.album.genre { span { class: "chip", "{g}" } }
-                    span { class: "chip", "{a.album.song_count} tracks" }
+                    span { class: "chip",
+                        if a.album.song_count == 1 { "1 track" } else { "{a.album.song_count} tracks" }
+                    }
                     span { class: "chip", {fmt_duration(a.album.duration)} }
                 }
             }

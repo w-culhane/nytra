@@ -257,6 +257,17 @@ async fn scenario() -> Result<(), String> {
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
+    // Number and duration stay narrow on any album (once, a single-track album's
+    // number column stretched across half the row).
+    let widths = eval::<String>(
+        "const w = s => document.querySelector(s).getBoundingClientRect().width; \
+         const num = w('.tracks td.num'), dur = w('.tracks td.dur'), title = w('.tracks td.title'); \
+         return (num > 48 || dur > 90 || title < num + dur) ? `num ${num}, title ${title}, dur ${dur}` : '';",
+    )
+    .await?;
+    if !widths.is_empty() {
+        return Err(format!("track columns misproportioned: {widths}"));
+    }
 
     // Playback runs through the silent null output (see main.rs), so this
     // exercises streaming + decoding without making sound.
