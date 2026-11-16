@@ -1,9 +1,7 @@
 //! App side of the offline library (`crates/library`): which account's store is
 //! open, whether the server is reachable, album loading that falls back to the
-//! store, syncing the whole library, album downloads, and cover art served
-//! from disk.
+//! store, syncing the whole library, and cover art served from disk.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -11,7 +9,7 @@ use library::Store;
 use player::Track;
 use subsonic::{AlbumWithSongs, Client, Song};
 
-use crate::{Popup, Popups, show_popup};
+use crate::Popups;
 
 /// Bitrate of downloaded Opus files.
 pub const OPUS_KBPS: u32 = 128;
@@ -249,9 +247,6 @@ pub async fn run_sync(
             state.set(SyncState::Failed(e.describe()));
         }
     }
-    if let Some(downloaded) = try_consume_context::<Downloaded>() {
-        downloaded.refresh(&offline);
-    }
     sync.refresh_usage(offline).await;
 }
 
@@ -312,34 +307,6 @@ pub async fn watch_reconnect(
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }
-    }
-}
-
-/// Albums being downloaded: album id → (songs done, songs total).
-#[derive(Clone, Copy)]
-pub struct Downloads(pub Signal<HashMap<String, (usize, usize)>>);
-
-/// Albums with downloaded songs: album id → (songs downloaded, songs).
-/// Refreshed by [`Downloaded::refresh`] whenever downloads change.
-#[derive(Clone, Copy)]
-pub struct Downloaded(pub Signal<Arc<HashMap<String, (usize, usize)>>>);
-
-impl Downloaded {
-    pub fn refresh(mut self, offline: &Offline) {
-        let Some(store) = offline.store() else {
-            return;
-        };
-        match store.download_counts() {
-            Ok(counts) => self.0.set(Arc::new(counts)),
-            Err(e) => tracing::warn!("downloaded albums: {e}"),
-        }
-    }
-
-    /// Whether every song of the album is downloaded.
-    pub fn complete(counts: &HashMap<String, (usize, usize)>, album_id: &str) -> bool {
-        counts
-            .get(album_id)
-            .is_some_and(|&(done, total)| done == total)
     }
 }
 
@@ -421,80 +388,6 @@ pub async fn load_album(
     }
 }
 
-/// Downloads every song of the album that isn't downloaded yet, reporting
-/// progress in `downloads`.
-pub async fn download(
-    client: Client,
-    offline: Offline,
-    Downloads(mut downloads): Downloads,
-    downloaded: Downloaded,
-    popups: Popups,
-    album: AlbumWithSongs,
-) {
-    let Some(store) = offline.0.clone() else {
-        return;
-    };
-    let id = album.album.id.clone();
-    if downloads.peek().contains_key(&id) {
-        return;
-    }
-    downloads.write().insert(id.clone(), (0, album.song.len()));
-    // Fresh song list first, so the files match what the server has now.
-    let album = match client.album(&id).await {
-        Ok(fresh) => fresh,
-        Err(e) if e.is_unreachable() => {
-            downloads.write().remove(&id);
-            show_popup(popups, Popup::load("Couldn't download this album", &e));
-            return;
-        }
-        Err(_) => album,
-    };
-    let result = store
-        .download_album(&client, &album, OPUS_KBPS, |done, total| {
-            downloads.write().insert(id.clone(), (done, total));
-        })
-        .await;
-    downloaded.refresh(&offline);
-    downloads.write().remove(&id);
-    let name = &album.album.name;
-    match result {
-        Ok(skipped) if skipped.is_empty() => {}
-        Ok(skipped) => {
-            let (song, e) = &skipped[0];
-            let detail = if skipped.len() == 1 {
-                format!("{}: {}", song.title, e.describe())
-            } else {
-                format!(
-                    "{} of {} songs, including {}: {} The rest are downloaded.",
-                    skipped.len(),
-                    album.song.len(),
-                    song.title,
-                    e.describe()
-                )
-            };
-            show_popup(
-                popups,
-                Popup {
-                    title: format!("Couldn't download all of {name}"),
-                    detail,
-                    playback: false,
-                },
-            );
-        }
-        Err(e) => {
-            tracing::error!(album = %name, "download failed: {e}");
-            show_popup(
-                popups,
-                Popup {
-                    title: format!("Couldn't download {name}"),
-                    detail: e.describe(),
-                    playback: false,
-                },
-            );
-        }
-    }
-}
-
 /// Where the webview loads a cover from: [`use_cover_handler`], which serves
 /// it from disk when it can. `album_id` names an album whose cover can stand
 /// in (a song's own cover may not be saved, its album's is).
@@ -553,6 +446,12 @@ async fn serve_cover(
         };
     };
     if let Some(path) = store.cover(&id, size) {
+        return file(&path).await;
+    }
+    // A synced cover stands in for every smaller size, without asking the server.
+    if size <= library::PINNED_COVER_SIZE
+        && let Some(path) = store.cover(&id, library::PINNED_COVER_SIZE)
+    {
         return file(&path).await;
     }
     if !*server.unreachable.peek() {

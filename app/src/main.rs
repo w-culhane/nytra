@@ -84,8 +84,6 @@ pub struct Library {
     pub query: String,
     /// Fixes the Random order until Random is chosen again.
     pub seed: u64,
-    /// Only albums downloaded in full.
-    pub downloaded_only: bool,
 }
 
 /// UI-side mirror of player state, fed by player events.
@@ -219,7 +217,6 @@ fn App() -> Element {
             sort: AlbumListType::AlphabeticalByName,
             query: String::new(),
             seed: 1,
-            downloaded_only: false,
         })
     });
 

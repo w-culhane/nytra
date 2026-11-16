@@ -2,20 +2,20 @@
 //!
 //! One [`Store`] per account, in its own directory:
 //!
-//! - `library.db` (SQLite): the album list, the songs of every album that has
-//!   been opened or downloaded, and which songs have a downloaded file.
-//!   Albums and songs are kept as the server's JSON, so new fields need no
-//!   migration.
-//! - `tracks/<song id>.<ext>`: downloaded audio, Opus unless converting would
+//! - `library.db` (SQLite): albums, songs, and which songs have a file.
+//!   Albums and songs are kept as JSON, so new fields need no migration.
+//! - `tracks/<song id>.<ext>`: synced audio, Opus unless converting would
 //!   only lose quality (see [`encoding`]).
-//! - `covers/<cover id>-<size>`: cover art of downloaded albums, kept with them.
+//! - `covers/<cover id>-<size>`: each synced album's cover.
 //!
-//! Cover art of everything else that has been shown is cached in a second
-//! directory (under `$XDG_CACHE_HOME`), trimmed to a size limit; see
-//! [`Store::cover`] and [`Store::fetch_cover`].
+//! [`Store::sync`] makes all of it match the server (see [`sync`]). Before the
+//! first sync, the album list and the albums opened are saved as they're
+//! shown, and covers that have been shown are cached in a second directory
+//! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`]
+//! and [`Store::fetch_cover`].
 //!
 //! All calls are synchronous and quick (one SQLite connection behind a mutex),
-//! except [`Store::download_album`], which streams files from the server.
+//! except [`Store::sync`], which streams files from the server.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -71,9 +71,11 @@ impl Error {
     fn stops_downloads(&self) -> bool {
         match self {
             Self::Server(e) => e.is_unreachable() || e.is_auth(),
-            Self::Io(_) | Self::Db(_) | Self::Json(_) | Self::Scanning | Self::Incomplete { .. } => {
-                true
-            }
+            Self::Io(_)
+            | Self::Db(_)
+            | Self::Json(_)
+            | Self::Scanning
+            | Self::Incomplete { .. } => true,
         }
     }
 }
@@ -100,8 +102,8 @@ pub fn default_dirs(server: &str, username: &str) -> Option<(PathBuf, PathBuf)> 
     ))
 }
 
-/// The cover size kept with downloaded albums: the largest the app shows, and
-/// a stand-in for the smaller ones when offline.
+/// The cover size synced for each album: the largest the app shows, and a
+/// stand-in for the smaller ones.
 pub const PINNED_COVER_SIZE: u32 = 600;
 
 /// How to download a song: the server-side `format` to ask for (`"raw"` keeps
@@ -311,8 +313,8 @@ impl Store {
     }
 
     /// Replaces the album list with the server's. Albums no longer on the server
-    /// are forgotten, unless they have downloaded songs: those stay until their
-    /// downloads are removed, so a bad server response can never wipe them.
+    /// are forgotten, unless they have synced songs: only a sync, which checks
+    /// that the server's listing is complete, deletes those.
     pub fn replace_albums(&self, albums: &[Album]) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -450,85 +452,6 @@ impl Store {
         url::Url::from_file_path(path).ok().map(String::from)
     }
 
-    /// Forgets downloads of the album whose files are gone (deleted by hand),
-    /// so they count as missing and can be downloaded again.
-    fn forget_missing(&self, album_id: &str) -> Result<()> {
-        let files: Vec<(String, String)> = {
-            let db = self.db();
-            let mut stmt = db.prepare(
-                "SELECT file.song_id, file.name FROM file JOIN song ON song.id = file.song_id
-                 WHERE song.album_id = ?1",
-            )?;
-            stmt.query_map([album_id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for (song_id, name) in files {
-            if !self.tracks.join(&name).is_file() {
-                tracing::info!("{name} is gone; forgetting the download");
-                self.db()
-                    .execute("DELETE FROM file WHERE song_id = ?1", [&song_id])?;
-            }
-        }
-        Ok(())
-    }
-
-    /// How many of the album's saved songs are downloaded, and how many it has.
-    pub fn album_downloads(&self, album_id: &str) -> Result<(usize, usize)> {
-        self.forget_missing(album_id)?;
-        let (done, total): (i64, i64) = self.db().query_row(
-            "SELECT count(file.song_id), count(*) FROM song
-             LEFT JOIN file ON file.song_id = song.id WHERE song.album_id = ?1",
-            [album_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok((done as usize, total as usize))
-    }
-
-    /// Every album with downloaded songs: album id → (songs downloaded, songs).
-    pub fn download_counts(&self) -> Result<std::collections::HashMap<String, (usize, usize)>> {
-        let db = self.db();
-        let mut stmt = db.prepare(
-            "SELECT song.album_id, count(file.song_id), count(*) FROM song
-             LEFT JOIN file ON file.song_id = song.id
-             GROUP BY song.album_id HAVING count(file.song_id) > 0",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                (r.get::<_, i64>(1)? as usize, r.get::<_, i64>(2)? as usize),
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Deletes the album's downloaded files (its metadata stays).
-    pub fn remove_downloads(&self, album_id: &str) -> Result<()> {
-        let names: Vec<String> = {
-            let db = self.db();
-            let mut stmt = db.prepare(
-                "DELETE FROM file WHERE song_id IN (SELECT id FROM song WHERE album_id = ?1)
-                 RETURNING name",
-            )?;
-            stmt.query_map([album_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for name in names {
-            self.remove_file(&name);
-        }
-        // The cover goes back to the cache: still useful, no longer kept.
-        if let Some(cover) = self.album_cover(album_id) {
-            let name = Self::cover_name(&cover, PINNED_COVER_SIZE);
-            let pinned = self.covers.join(&name);
-            if pinned.is_file()
-                && let Err(e) = std::fs::rename(&pinned, self.cover_cache.join(&name))
-            {
-                tracing::warn!("couldn't move {name} to the cache: {e}");
-                let _ = std::fs::remove_file(&pinned);
-            }
-        }
-        Ok(())
-    }
-
     fn cover_name(cover_id: &str, size: u32) -> String {
         format!("{}-{size}", file_stem(cover_id))
     }
@@ -561,7 +484,8 @@ impl Store {
         Ok(path)
     }
 
-    /// Keeps the album's cover with its downloads (fetching it if it isn't cached).
+    /// Keeps the album's cover with the synced library (taken from the cache
+    /// if it's there).
     async fn pin_cover(&self, client: &Client, cover_id: &str) -> Result<()> {
         let name = Self::cover_name(cover_id, PINNED_COVER_SIZE);
         let pinned = self.covers.join(&name);
@@ -620,69 +544,6 @@ impl Store {
         }
         tracing::info!(removed, "trimmed the cover cache");
         Ok(())
-    }
-
-    fn has_file(&self, song_id: &str) -> Result<bool> {
-        Ok(self
-            .db()
-            .query_row("SELECT 1 FROM file WHERE song_id = ?1", [song_id], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some())
-    }
-
-    /// Saves `album` and downloads every song that isn't downloaded yet, one at a
-    /// time, as [`encoding`] says (`kbps` is the Opus bitrate). `progress` gets
-    /// (downloaded, total) at the start and after each song. Each file is
-    /// written under a temporary name and renamed when complete, so an
-    /// interrupted download leaves nothing half-written behind.
-    ///
-    /// A song the server fails to serve is skipped, and the rest still
-    /// download; the skipped ones are returned with why. Failures that would
-    /// fail every song (the disk, the server unreachable, the login refused)
-    /// stop the download and are the error.
-    pub async fn download_album(
-        &self,
-        client: &Client,
-        album: &AlbumWithSongs,
-        kbps: u32,
-        mut progress: impl FnMut(usize, usize),
-    ) -> Result<Vec<(Song, Error)>> {
-        self.save_album(album)?;
-        self.forget_missing(&album.album.id)?;
-        if let Some(cover) = &album.album.cover_art
-            && let Err(e) = self.pin_cover(client, cover).await
-        {
-            // The music matters more; the cover is fetched again next time.
-            if e.stops_downloads() {
-                return Err(e);
-            }
-            tracing::warn!(album = %album.album.name, "couldn't keep the cover: {e}");
-        }
-        let total = album.song.len();
-        let mut done = 0;
-        let mut skipped = Vec::new();
-        for song in &album.song {
-            if self.has_file(&song.id)? {
-                done += 1;
-                continue;
-            }
-            progress(done, total);
-            match self
-                .download_song(client, &album.album.id, song, kbps)
-                .await
-            {
-                Ok(_) => done += 1,
-                Err(e) if e.stops_downloads() => return Err(e),
-                Err(e) => {
-                    tracing::warn!(song = %song.title, "download skipped: {e}");
-                    skipped.push((song.clone(), e));
-                }
-            }
-        }
-        progress(done, total);
-        Ok(skipped)
     }
 
     async fn download_song(
@@ -778,8 +639,21 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// How many of the album's songs have a file.
+    pub(crate) fn offline_count(store: &Store, album_id: &str) -> usize {
+        store
+            .db()
+            .query_row(
+                "SELECT count(*) FROM file JOIN song ON song.id = file.song_id
+                 WHERE song.album_id = ?1",
+                [album_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap() as usize
+    }
+
     #[test]
-    fn downloads_survive_the_album_leaving_the_server() {
+    fn synced_albums_survive_a_shorter_album_list() {
         let (store, dir) = temp_store("prune");
         let (a, b) = (album("a", &["a1", "a2"]), album("b", &["b1"]));
         store
@@ -788,25 +662,16 @@ mod tests {
         store.save_album(&a).unwrap();
         store.save_album(&b).unwrap();
         fake_file(&store, "a1");
-        assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
-        let counts = store.download_counts().unwrap();
-        assert_eq!(
-            counts.into_iter().collect::<Vec<_>>(),
-            [("a".to_string(), (1, 2))]
-        );
         assert!(store.local_uri("a1").unwrap().starts_with("file:///"));
         assert_eq!(store.local_uri("a2"), None);
 
-        // Neither is on the server anymore: only the downloaded one stays.
+        // Neither is in the list anymore: only the one with a file stays (a
+        // sync, which checks the listing is complete, removes it).
         store.replace_albums(&[]).unwrap();
         let ids: Vec<_> = store.albums().unwrap().into_iter().map(|a| a.id).collect();
         assert_eq!(ids, ["a"]);
         assert_eq!(store.album("b").unwrap(), None);
-
-        // Removing the download deletes the file.
-        store.remove_downloads("a").unwrap();
-        assert_eq!(store.album_downloads("a").unwrap(), (0, 2));
-        assert!(!store.tracks.join("a1.opus").exists());
+        assert_eq!(offline_count(&store, "a"), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -817,26 +682,12 @@ mod tests {
         fake_file(&store, "a1");
         fake_file(&store, "a2");
         store.save_album(&album("a", &["a2"])).unwrap();
-        assert_eq!(store.album_downloads("a").unwrap(), (1, 1));
+        assert_eq!(offline_count(&store, "a"), 1);
         assert!(!store.tracks.join("a1.opus").exists());
         // A file deleted by hand is noticed.
         std::fs::remove_file(store.tracks.join("a2.opus")).unwrap();
         assert_eq!(store.local_uri("a2"), None);
-        assert_eq!(store.album_downloads("a").unwrap(), (0, 1));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn files_deleted_by_hand_count_as_missing() {
-        let (store, dir) = temp_store("missing");
-        store.save_album(&album("a", &["a1", "a2"])).unwrap();
-        fake_file(&store, "a1");
-        fake_file(&store, "a2");
-        std::fs::remove_file(store.tracks.join("a1.opus")).unwrap();
-        // Without the song being looked up first.
-        assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
-        assert!(!store.has_file("a1").unwrap());
-        assert!(store.has_file("a2").unwrap());
+        assert_eq!(offline_count(&store, "a"), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -878,23 +729,6 @@ mod tests {
             Some(store.cover_cache.join("c-300"))
         );
         assert_eq!(store.cover("c", 600), Some(store.covers.join("c-600")));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn removing_downloads_moves_the_cover_to_the_cache() {
-        let (store, dir) = temp_store("unpin");
-        let mut a = album("a", &["a1"]);
-        a.album.cover_art = Some("al-a".into());
-        store.save_album(&a).unwrap();
-        fake_file(&store, "a1");
-        std::fs::write(store.covers.join("al-a-600"), b"x").unwrap();
-        assert_eq!(store.album_cover("a").as_deref(), Some("al-a"));
-        store.remove_downloads("a").unwrap();
-        assert_eq!(
-            store.cover("al-a", 600),
-            Some(store.cover_cache.join("al-a-600"))
-        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -942,70 +776,5 @@ mod tests {
         assert_eq!(enc(&song("m4a", 1000)), ("opus", "opus".into()));
         assert_eq!(file_stem("abc-123_X"), "abc-123_X");
         assert_eq!(file_stem("../etc").len(), 32);
-    }
-
-    /// Downloads the newest album's first song from a real server and checks
-    /// it is stored as Ogg Opus and resolves to a local file.
-    /// `scripts/with-env.sh cargo test -p library live_download -- --ignored`
-    #[tokio::test]
-    #[ignore]
-    async fn live_download() {
-        let client = Client::new(subsonic::Credentials {
-            server: std::env::var("NYTRA_SERVER").unwrap(),
-            username: std::env::var("NYTRA_USER").unwrap(),
-            password: std::env::var("NYTRA_PASS").unwrap(),
-        })
-        .unwrap();
-        let newest = client
-            .album_list(subsonic::AlbumListType::Newest, 1, 0)
-            .await
-            .unwrap();
-        let mut a = client.album(&newest[0].id).await.unwrap();
-        a.song.truncate(1);
-        let (store, dir) = temp_store("live");
-        let mut reports = Vec::new();
-        let skipped = store
-            .download_album(&client, &a, 128, |d, t| reports.push((d, t)))
-            .await
-            .unwrap();
-        assert!(skipped.is_empty(), "{skipped:?}");
-        assert_eq!(reports, [(0, 1), (1, 1)]);
-        let uri = store.local_uri(&a.song[0].id).unwrap();
-        let path = url::Url::parse(&uri).unwrap().to_file_path().unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        let enc = encoding(&a.song[0], 128);
-        println!(
-            "{} → {} ({} KiB)",
-            a.song[0].suffix.as_deref().unwrap_or("?"),
-            enc.ext,
-            bytes.len() / 1024
-        );
-        if enc.format == "opus" {
-            assert!(bytes.starts_with(b"OggS"));
-        }
-        assert_eq!(store.album_downloads(&a.album.id).unwrap(), (1, 1));
-        if let Some(cover) = &a.album.cover_art {
-            let path = store.cover(cover, PINNED_COVER_SIZE).unwrap();
-            assert!(path.starts_with(&store.covers));
-            assert!(std::fs::metadata(&path).unwrap().len() > 1000);
-        }
-
-        // A song the server doesn't have is skipped; the others still download.
-        let mut b = client.album(&newest[0].id).await.unwrap();
-        b.song.truncate(2);
-        let mut missing = b.song[0].clone();
-        missing.id = "nytra-test-missing-song".into();
-        b.song.insert(0, missing);
-        let skipped = store
-            .download_album(&client, &b, 128, |_, _| {})
-            .await
-            .unwrap();
-        let skipped: Vec<_> = skipped.iter().map(|(s, _)| s.id.as_str()).collect();
-        assert_eq!(skipped, ["nytra-test-missing-song"]);
-        assert_eq!(
-            store.album_downloads(&b.album.id).unwrap(),
-            (b.song.len() - 1, b.song.len())
-        );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

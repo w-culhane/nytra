@@ -86,8 +86,6 @@ button.danger { background: #c3423f; color: #ffffff; }
 /* Icon buttons are secondary buttons too, as in soltra: dark glyph on gray. */
 .icon-button { width: var(--control-h); padding: 0; }
 .icon-button.flat { background: transparent; color: var(--muted); }
-/* A filter that is on. */
-.icon-button.toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
 /* iced text_input: base background, strong border; text-colored border on
@@ -217,10 +215,6 @@ input:focus-visible { outline: none; }
   box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
 .play-overlay .icon { width: 16px; height: 16px; fill: currentColor; margin-left: 2px; }
 .card:hover .play-overlay, .play-overlay:focus-visible { opacity: 1; transform: none; }
-/* Downloaded in full: a small check on the cover's corner. */
-.downloaded-mark { position: absolute; left: 6px; bottom: 6px; display: flex; padding: 3px;
-  border-radius: 50%; color: #ffffff; background: rgb(0 0 0 / .55); pointer-events: none; }
-.downloaded-mark .icon { width: 14px; height: 14px; }
 
 /* soltra's loading screen: centered, max 480px wide, 12px apart. */
 .library-loading { flex: 1; display: flex; flex-direction: column; align-items: center;
@@ -291,8 +285,6 @@ input:focus-visible { outline: none; }
   .album-tracks { overflow: visible; }
 }
 .actions { display: flex; gap: 6px; }
-/* A third action (Download) spans both halves below Play and Shuffle. */
-.album-info .actions .wide { grid-column: 1 / -1; }
 /* Shown in the toolbar while the server can't be reached. */
 .offline-badge { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 22px;
   padding: 0 10px; border-radius: 11px; white-space: nowrap; color: var(--muted);

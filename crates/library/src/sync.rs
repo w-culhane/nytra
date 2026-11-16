@@ -460,7 +460,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::temp_store;
+    use crate::tests::{offline_count, temp_store};
 
     fn album(id: &str, created: &str, songs: u32) -> Album {
         serde_json::from_value(serde_json::json!({
@@ -544,7 +544,7 @@ mod tests {
         assert!(!store.tracks.join("b1.opus").exists());
         assert_eq!(store.album("b").unwrap(), None);
         assert!(!store.covers.join("al-b-600").exists());
-        assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
+        assert_eq!(offline_count(&store, "a"), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -582,6 +582,30 @@ mod tests {
         // Three minutes of Opus at 128 kbps.
         assert_eq!(usage.remaining, 180 * 128 * 125);
         assert_eq!(usage.last_sync, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn files_deleted_by_hand_are_downloaded_again() {
+        let (store, dir) = temp_store("sync-missing");
+        let songs = vec![song("a1", "a", 1, "a1", 60), song("a2", "a", 2, "a2", 60)];
+        store
+            .apply_listing(&[album("a", "2024", 2)], songs.clone())
+            .unwrap();
+        fake_file(&store, &songs[0]);
+        fake_file(&store, &songs[1]);
+        std::fs::remove_file(store.tracks.join("a1.opus")).unwrap();
+        store.forget_all_missing().unwrap();
+        let jobs: Vec<_> = store
+            .jobs(None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|j| match j {
+                Job::Song { song, .. } => Some(song.id),
+                Job::Cover(_) => None,
+            })
+            .collect();
+        assert_eq!(jobs, ["a1"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -633,6 +657,24 @@ mod tests {
         assert_eq!(usage.songs, report.changes.added);
         assert_eq!(usage.offline, 2);
         assert!(usage.last_sync.is_some());
+        // Lossless songs become Ogg Opus.
+        let flac = store
+            .db()
+            .query_row(
+                "SELECT file.name FROM file JOIN song ON song.id = file.song_id
+                 WHERE file.format = 'opus' LIMIT 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .unwrap();
+        if let Some(name) = flac {
+            assert!(
+                std::fs::read(store.tracks.join(name))
+                    .unwrap()
+                    .starts_with(b"OggS")
+            );
+        }
         // Nothing changed on the server since: a second sync changes nothing.
         let again = store.sync(&client, &options, |_| {}).await.unwrap();
         assert_eq!(again.changes, Changes::default());

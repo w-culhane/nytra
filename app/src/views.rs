@@ -13,8 +13,7 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Downloaded, Downloads, LibrarySync, Offline, Server, SyncState, download, load_album,
-    to_tracks, tracks_from, use_offline,
+    self, LibrarySync, Offline, Server, SyncState, load_album, to_tracks, tracks_from, use_offline,
 };
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -316,12 +315,6 @@ pub fn Shell() -> Element {
         unreachable: Signal::new(false),
         refreshing: Signal::new(false),
     });
-    use_context_provider(|| Downloads(Signal::new(Default::default())));
-    let downloaded = use_context_provider(|| Downloaded(Signal::new(Default::default())));
-    use_hook({
-        let offline = offline.clone();
-        move || downloaded.refresh(&offline)
-    });
     offline::use_cover_handler(client.clone(), offline.clone(), server);
     let catalog = use_context_provider(|| {
         Signal::new(Catalog::Loading {
@@ -380,29 +373,13 @@ fn LibraryToolbar() -> Element {
     let client = use_client();
     let popups = use_context::<Popups>();
     let server = use_context::<Server>();
-    let Library {
-        sort,
-        query,
-        downloaded_only,
-        ..
-    } = library();
-    let has_downloads = use_offline().store().is_some();
+    let Library { sort, query, .. } = library();
     let loading = matches!(catalog(), Catalog::Loading { .. }) || (server.refreshing)();
     let actions = rsx! {
         if (server.unreachable)() {
             span { class: "offline-badge", title: "Can't reach the server: showing the saved library",
                 Svg { icon: Icon::Offline }
                 "Offline"
-            }
-        }
-        if has_downloads {
-            button { class: "icon-button toggle", title: "Show only downloaded albums",
-                aria_pressed: "{downloaded_only}",
-                onclick: move |_| {
-                    let mut l = library.write();
-                    l.downloaded_only = !l.downloaded_only;
-                },
-                Svg { icon: Icon::Downloaded }
             }
         }
         button { class: "icon-button", title: "Refresh library", disabled: loading,
@@ -637,20 +614,13 @@ fn AlbumGrid() -> Element {
     let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
     let catalog = use_context::<Signal<Catalog>>();
-    let Downloaded(downloaded) = use_context::<Downloaded>();
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
-            let mut order = catalog::arrange(albums, l.sort, &l.query, l.seed);
-            if l.downloaded_only {
-                let downloaded = downloaded.read();
-                order.retain(|&i| Downloaded::complete(&downloaded, &albums[i].id));
-            }
-            order
+            catalog::arrange(albums, l.sort, &l.query, l.seed)
         }
         _ => Vec::new(),
     });
-    let downloaded = downloaded.read();
 
     let albums = match catalog() {
         Catalog::Loading { done, total } => return rsx! { LibraryLoading { done, total } },
@@ -667,12 +637,7 @@ fn AlbumGrid() -> Element {
         Catalog::Ready(albums) => albums,
     };
     if order.read().is_empty() {
-        let none = if library.read().downloaded_only && library.read().query.is_empty() {
-            "No downloaded albums yet."
-        } else {
-            "No albums found."
-        };
-        return rsx! { p { class: "empty muted", "{none}" } };
+        return rsx! { p { class: "empty muted", "No albums found." } };
     }
 
     rsx! {
@@ -685,11 +650,6 @@ fn AlbumGrid() -> Element {
                     },
                     div { class: "art",
                         Cover { cover: album.cover_art.clone() }
-                        if Downloaded::complete(&downloaded, &album.id) {
-                            span { class: "downloaded-mark", title: "Downloaded",
-                                Svg { icon: Icon::Downloaded }
-                            }
-                        }
                         button { class: "play-overlay", title: "Play",
                             onclick: {
                                 let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
@@ -757,8 +717,6 @@ fn AlbumDetail(id: String) -> Element {
     let popups = use_context::<Popups>();
     let offline = use_offline();
     let server = use_context::<Server>();
-    let downloads = use_context::<Downloads>();
-    let downloaded = use_context::<Downloaded>();
     let sync = use_context::<LibrarySync>();
     let mut loaded = use_resource({
         let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
@@ -774,20 +732,20 @@ fn AlbumDetail(id: String) -> Element {
         }
     });
 
-    // What's downloaded, looked up (SQLite, and a check that each file is
-    // there) only when the album loads or a download starts, progresses or ends.
-    let saved = use_memo({
+    // Which songs are synced, looked up (SQLite, and a check that each file
+    // is there) only when the album loads or the sync makes progress.
+    let files = use_memo({
         let offline = offline.clone();
         move || {
-            let _ = (downloads.0.read(), downloaded.0.read(), (sync.state)());
+            let _ = (sync.state)();
             let binding = loaded.read();
             let Some(Ok(a)) = &*binding else {
-                return None;
+                return Vec::new();
             };
-            let store = offline.store()?;
-            let files: Vec<_> = a.song.iter().map(|s| store.local_uri(&s.id)).collect();
-            let counts = store.album_downloads(&a.album.id).unwrap_or_default();
-            Some((files, counts))
+            a.song
+                .iter()
+                .map(|s| offline.store().and_then(|store| store.local_uri(&s.id)))
+                .collect::<Vec<_>>()
         }
     });
 
@@ -800,51 +758,10 @@ fn AlbumDetail(id: String) -> Element {
         }
         Some(Ok(a)) => a,
     };
-    let downloading = downloads.0.read().get(&a.album.id).copied();
-    let saved = saved.read();
-    let no_files = vec![None; a.song.len()];
-    let files = saved.as_ref().map_or(&no_files, |(files, _)| files);
-    let tracks = tracks_from(&client, &a.song, files);
-    // Songs that aren't downloaded can't play while the server is unreachable.
+    let files = files.read();
+    let tracks = tracks_from(&client, &a.song, &files);
+    // Songs not synced yet can't play while the server is unreachable.
     let offline_now = (server.unreachable)();
-    let download_button = saved.as_ref().map(|&(_, saved)| {
-        let complete = saved.1 > 0 && saved.0 == saved.1 && saved.1 == a.song.len();
-        match downloading {
-            Some((done, total)) => rsx! {
-                button { class: "wide", disabled: true,
-                    Svg { icon: Icon::Download } "Downloading {done} of {total}…"
-                }
-            },
-            None if complete => {
-                let (offline, id) = (offline.clone(), a.album.id.clone());
-                rsx! {
-                    button { class: "wide", title: "Delete the downloaded files",
-                        onclick: move |_| {
-                            if let Some(store) = offline.store() {
-                                if let Err(e) = store.remove_downloads(&id) {
-                                    tracing::warn!("couldn't remove downloads: {e}");
-                                }
-                                downloaded.refresh(&offline);
-                            }
-                        },
-                        Svg { icon: Icon::Downloaded } "Downloaded · Remove"
-                    }
-                }
-            }
-            None => {
-                let (client, offline, album) = (client.clone(), offline.clone(), a.clone());
-                let label = if saved.0 > 0 { "Download the rest" } else { "Download" };
-                rsx! {
-                    button { class: "wide", title: "Keep this album on this computer, as Opus",
-                        onclick: move |_| {
-                            spawn(download(client.clone(), offline.clone(), downloads, downloaded, popups, album.clone()));
-                        },
-                        Svg { icon: Icon::Download } "{label}"
-                    }
-                }
-            }
-        }
-    });
     let artist_column = album::artist_column(a);
     let play_from = {
         let (player, tracks) = (player.clone(), tracks.clone());
@@ -924,7 +841,6 @@ fn AlbumDetail(id: String) -> Element {
                     div { class: "actions",
                         button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
                         button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
-                        {download_button}
                     }
                 }
             }
@@ -950,7 +866,7 @@ fn AlbumDetail(id: String) -> Element {
                                 guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
                                 artist_column,
                                 playing: playing_id.as_deref() == Some(s.id.as_str()),
-                                unavailable: offline_now && files[i].is_none(),
+                                unavailable: offline_now && files.get(i).is_none_or(Option::is_none),
                                 on_play: {
                                     let play_from = play_from.clone();
                                     move |_| play_from(i)
@@ -972,13 +888,13 @@ fn TrackRow(
     guest: Option<String>,
     artist_column: bool,
     playing: bool,
-    /// Not downloaded, and the server can't be reached.
+    /// Not synced yet, and the server can't be reached.
     unavailable: bool,
     on_play: EventHandler<()>,
 ) -> Element {
     rsx! {
         tr { class: if playing { "playing" }, class: if unavailable { "unavailable" },
-            title: if unavailable { "Not downloaded: can't play while offline" },
+            title: if unavailable { "Not synced yet: can't play while offline" },
             ondoubleclick: move |_| on_play.call(()),
             td { class: "num",
                 span { class: "n", {song.track.map(|t| t.to_string()).unwrap_or_default()} }
