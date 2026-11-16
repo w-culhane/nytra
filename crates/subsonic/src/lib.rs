@@ -355,6 +355,21 @@ impl Client {
         self.url("stream", &[("id", song_id)])
     }
 
+    /// A stream of `song_id` transcoded by the server to `format` (one of its
+    /// configured transcodings, e.g. `"opus"`, `"mp3"`; `"raw"` for the original
+    /// file) at no more than `max_kbps`. Transcoded responses carry no
+    /// Content-Length and can't be seeked; they are meant for downloading.
+    pub fn transcoded_url(&self, song_id: &str, format: &str, max_kbps: u32) -> Url {
+        self.url(
+            "stream",
+            &[
+                ("id", song_id),
+                ("format", format),
+                ("maxBitRate", &max_kbps.to_string()),
+            ],
+        )
+    }
+
     pub fn cover_art_url(&self, cover_id: &str, size: u32) -> Url {
         self.url(
             "getCoverArt",
@@ -385,6 +400,63 @@ mod tests {
         assert_eq!(q["u"], "alice");
         let expected = format!("{:x}", md5::compute(format!("sesame{}", q["s"])));
         assert_eq!(q["t"], expected);
+    }
+
+    #[test]
+    fn builds_transcoded_url() {
+        let url = client().transcoded_url("abc", "opus", 128);
+        assert_eq!(url.path(), "/rest/stream");
+        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(q["id"], "abc");
+        assert_eq!(q["format"], "opus");
+        assert_eq!(q["maxBitRate"], "128");
+        assert!(q.contains_key("t"));
+    }
+
+    /// The server transcodes to Ogg Opus: checks the container and codec headers
+    /// at the start of the body (Ogg page, then an `OpusHead` packet).
+    /// `scripts/with-env.sh cargo test -p subsonic live_opus -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_opus_transcode() {
+        let c = Client::new(Credentials {
+            server: std::env::var("NYTRA_SERVER").unwrap(),
+            username: std::env::var("NYTRA_USER").unwrap(),
+            password: std::env::var("NYTRA_PASS").unwrap(),
+        })
+        .unwrap();
+        let albums = c.album_list(AlbumListType::Newest, 1, 0).await.unwrap();
+        let full = c.album(&albums[0].id).await.unwrap();
+        let song = &full.song[0];
+        println!(
+            "source: {:?} {:?} kbps",
+            song.suffix.as_deref(),
+            song.bit_rate
+        );
+        let mut resp = c
+            .http
+            .get(c.transcoded_url(&song.id, "opus", 128))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        println!("content-type: {:?}", resp.headers().get("content-type"));
+        let mut head = Vec::new();
+        while head.len() < 64
+            && let Some(chunk) = resp.chunk().await.unwrap()
+        {
+            head.extend_from_slice(&chunk);
+        }
+        assert!(
+            head.starts_with(b"OggS"),
+            "not Ogg: {:?}",
+            &head[..head.len().min(16)]
+        );
+        assert!(
+            head.windows(8).any(|w| w == b"OpusHead"),
+            "Ogg but not Opus"
+        );
     }
 
     #[test]
