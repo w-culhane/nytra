@@ -125,18 +125,25 @@ input:focus-visible { outline: none; }
 .resize-nw { top: 0; left: 0; cursor: nwse-resize; } .resize-se { bottom: 0; right: 0; cursor: nwse-resize; }
 
 /* The toolbar is also the titlebar: empty space drags the window. */
-.toolbar { flex: none; display: flex; align-items: center; gap: 6px; }
-/* .tools blocks drags for its controls, so it must only be as wide as they are;
-   .drag-space takes the rest. */
+/* Reaches up over the window's top padding, so that strip drags the window too. */
+.toolbar { flex: none; display: flex; align-items: center; gap: 6px;
+  margin: calc(-1 * var(--edge)) calc(-1 * var(--edge)) 0;
+  padding: var(--edge) var(--edge) 0; }
+/* .tools blocks drags for its controls, so it is only as wide as they are and
+   .drag-space takes the rest. A growing group (search fills the width, as in
+   soltra) leaves a fixed gap to drag by; actions sit right, by the controls. */
 .toolbar .tools { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
-.toolbar .drag-space { flex: 1; align-self: stretch; min-width: 48px; }
+.toolbar .tools.grow { flex: 1 1 auto; }
+.toolbar .drag-space { flex: 1 0 48px; align-self: stretch; }
+.toolbar .tools.grow + .drag-space { display: none; }
+.toolbar .tools.actions { flex: none; }
 .logo { color: var(--accent); display: inline-flex; padding: 0 4px; }
 .logo .icon { width: 22px; height: 22px; }
 .window-controls { display: flex; gap: 2px; }
 .window-controls .icon { width: 14px; height: 14px; }
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
 
-.search { position: relative; width: 420px; flex: 0 1 auto; min-width: 140px; display: flex; align-items: center; }
+.search { position: relative; flex: 1 1 auto; min-width: 140px; display: flex; align-items: center; }
 .search input { width: 100%; }
 /* Typed text stops short of the clear button. */
 .search.searching input { padding-right: 30px; }

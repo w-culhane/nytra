@@ -19,10 +19,20 @@ use crate::{
 
 // ---- Window chrome ---------------------------------------------------------
 
-/// Top row of every screen: `children` on the left, then a drag area (double-click
-/// maximizes), then the window controls.
+/// Top row of every screen, and the window's titlebar: the logo, `children`, a
+/// drag area, `actions` right-aligned, then the window controls. Everything that
+/// isn't a control drags the window (double-click maximizes): the logo, the
+/// gaps, the strip along the top window edge, and any free space.
+///
+/// With `grow`, `children` take the free width (a search field that resizes with
+/// the window, as in soltra), so there is no free space left to drag by.
 #[component]
-fn Toolbar(children: Element) -> Element {
+fn Toolbar(
+    children: Element,
+    actions: Option<Element>,
+    #[props(default)] grow: bool,
+    #[props(default = true)] logo: bool,
+) -> Element {
     let window = dioxus::desktop::use_window();
     let (w_drag, w_dbl) = (window.clone(), window);
     rsx! {
@@ -33,14 +43,24 @@ fn Toolbar(children: Element) -> Element {
                 }
             },
             ondoubleclick: move |_| w_dbl.toggle_maximized(),
+            if logo {
+                span { class: "logo", Svg { icon: Icon::Logo } }
+            }
             // Interactive children must not start a window drag.
-            div { class: "tools",
+            div { class: "tools", class: if grow { "grow" },
                 onmousedown: |e| e.stop_propagation(),
                 ondoubleclick: |e| e.stop_propagation(),
                 {children}
             }
             // Empty space: presses here bubble to the header and move the window.
             div { class: "drag-space" }
+            if let Some(actions) = actions {
+                div { class: "tools actions",
+                    onmousedown: |e| e.stop_propagation(),
+                    ondoubleclick: |e| e.stop_propagation(),
+                    {actions}
+                }
+            }
             WindowControls {}
         }
     }
@@ -123,7 +143,7 @@ pub fn PopupLayer() -> Element {
                 }
             },
             // Keeps the window movable and closable while the popup is up.
-            Toolbar { span { class: "logo", Svg { icon: Icon::Logo } } }
+            Toolbar {}
             div { class: "popup-center",
                 div { class: "popup", role: "alertdialog", aria_labelledby: "popup-title",
                     h1 { id: "popup-title", "{popup.title}" }
@@ -213,7 +233,7 @@ pub fn Login() -> Element {
     };
 
     rsx! {
-        Toolbar { span { class: "logo", Svg { icon: Icon::Logo } } }
+        Toolbar {}
         main { class: "page login",
             form { class: "panel", onsubmit: submit,
                 h1 { span { class: "logo", Svg { icon: Icon::Logo } } "Nytra" }
@@ -246,7 +266,7 @@ pub fn Login() -> Element {
 #[component]
 pub fn Blank() -> Element {
     rsx! {
-        Toolbar { span { class: "logo", Svg { icon: Icon::Logo } } }
+        Toolbar {}
         main { class: "page" }
     }
 }
@@ -299,9 +319,20 @@ fn LibraryToolbar() -> Element {
     let popups = use_context::<Popups>();
     let Library { sort, query, .. } = library();
     let loading = matches!(catalog(), Catalog::Loading { .. });
+    let actions = rsx! {
+        button { class: "icon-button", title: "Refresh library", disabled: loading,
+            onclick: move |_| {
+                spawn(catalog::load(client.clone(), catalog, popups));
+            },
+            Svg { icon: Icon::Refresh }
+        }
+        button { class: "icon-button", title: "Settings",
+            onclick: move |_| view.set(View::Settings),
+            Svg { icon: Icon::Settings }
+        }
+    };
     rsx! {
-        Toolbar {
-            span { class: "logo", Svg { icon: Icon::Logo } }
+        Toolbar { grow: true, actions,
             SearchField {
                 value: query.clone(),
                 placeholder: "Search albums…",
@@ -320,16 +351,6 @@ fn LibraryToolbar() -> Element {
                     }
                 },
             }
-            button { class: "icon-button", title: "Refresh library", disabled: loading,
-                onclick: move |_| {
-                    spawn(catalog::load(client.clone(), catalog, popups));
-                },
-                Svg { icon: Icon::Refresh }
-            }
-            button { class: "icon-button", title: "Settings",
-                onclick: move |_| view.set(View::Settings),
-                Svg { icon: Icon::Settings }
-            }
         }
     }
 }
@@ -338,7 +359,7 @@ fn LibraryToolbar() -> Element {
 fn BackToolbar() -> Element {
     let mut view = use_context::<Signal<View>>();
     rsx! {
-        Toolbar {
+        Toolbar { logo: false,
             button { class: "back", onclick: move |_| view.set(View::Albums),
                 Svg { icon: Icon::Back } "Albums"
             }

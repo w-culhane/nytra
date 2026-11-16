@@ -125,17 +125,28 @@ async fn shot(name: &str) -> Result<(), String> {
 /// The toolbar is the window's titlebar: empty space in it must reach the header's
 /// drag handler, not land inside a control group that swallows presses.
 async fn check_toolbar_drag_area() -> Result<(), String> {
-    let ok = eval::<bool>(
-        "const bar = document.querySelector('.toolbar').getBoundingClientRect(); \
-         const controls = document.querySelector('.window-controls').getBoundingClientRect(); \
-         const el = document.elementFromPoint(controls.left - 30, bar.top + bar.height / 2); \
-         return !!el && !!el.closest('.toolbar') && !el.closest('.tools, .window-controls');",
+    // Also checks soltra's layout: search grows, actions follow the sort menu
+    // directly and sit by the window controls.
+    let problem = eval::<String>(
+        "const r = s => document.querySelector(s).getBoundingClientRect(); \
+         const drags = (x, y) => { const el = document.elementFromPoint(x, y); \
+             return !!el && !!el.closest('.toolbar') && !el.closest('.tools, .window-controls'); }; \
+         const bar = r('.toolbar'), logo = r('.toolbar > .logo'); \
+         if (!drags(bar.left + bar.width / 2, bar.top + 8)) \
+             return 'the strip along the top edge does not drag the window'; \
+         if (!drags(logo.left + logo.width / 2, logo.top + logo.height / 2)) \
+             return 'the logo does not drag the window'; \
+         const sort = r('.sort'), actions = r('.tools.actions'), controls = r('.window-controls'); \
+         if (actions.left - sort.right > 8) return `gap of ${actions.left - sort.right}px after the sort menu`; \
+         if (controls.left - actions.right > 12) return 'actions are not right-aligned'; \
+         if (r('.search').width < 300) return `search did not grow (${r('.search').width}px)`; \
+         return '';",
     )
     .await?;
-    if ok {
+    if problem.is_empty() {
         Ok(())
     } else {
-        Err("toolbar has no draggable empty space".into())
+        Err(format!("toolbar: {problem}"))
     }
 }
 
