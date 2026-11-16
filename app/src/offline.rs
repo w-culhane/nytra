@@ -1,6 +1,6 @@
 //! App side of the offline library (`crates/library`): which account's store is
 //! open, whether the server is reachable, album loading that falls back to the
-//! store, and album downloads.
+//! store, album downloads, and cover art served from disk.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +15,13 @@ use crate::{Popup, Popups, show_popup};
 /// Bitrate of downloaded Opus files.
 pub const OPUS_KBPS: u32 = 128;
 
+/// The sizes the app shows covers at (album page, grid, now playing).
+pub const COVER_SIZES: [u32; 3] = [600, 300, 96];
+
+/// Covers of albums that aren't downloaded are cached up to this size
+/// (about 10,000 at grid size); the oldest go first.
+const COVER_CACHE_MAX: u64 = 300 * 1024 * 1024;
+
 /// The signed-in account's offline library (for smoke runs, a fresh one in
 /// their output directory). `None` if it couldn't be opened; everything still
 /// works online then.
@@ -27,19 +34,26 @@ impl Offline {
             // Smoke runs get a fresh library of their own, never the real one.
             let dir = smoke.join("library");
             let _ = std::fs::remove_dir_all(&dir);
-            dir
+            (dir.clone(), dir.join("cache"))
         } else {
             let login = client.login();
-            let Some(dir) = library::default_dir(&login.server, &login.username) else {
+            let Some(dirs) = library::default_dirs(&login.server, &login.username) else {
                 tracing::warn!("no home directory: offline library disabled");
                 return Self(None);
             };
-            dir
+            dirs
         };
-        match Store::open(&dir) {
+        match Store::open(&dir.0, &dir.1) {
             Ok(store) => {
-                tracing::info!(dir = %dir.display(), "offline library");
-                Self(Some(Arc::new(store)))
+                tracing::info!(dir = %dir.0.display(), cache = %dir.1.display(), "offline library");
+                let store = Arc::new(store);
+                let trim = store.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = trim.trim_cover_cache(COVER_CACHE_MAX) {
+                        tracing::warn!("couldn't trim the cover cache: {e}");
+                    }
+                });
+                Self(Some(store))
             }
             Err(e) => {
                 tracing::warn!("offline library unavailable: {e}");
@@ -229,5 +243,138 @@ pub async fn download(
                 },
             );
         }
+    }
+}
+
+/// Where the webview loads a cover from: [`use_cover_handler`], which serves
+/// it from disk when it can. `album_id` names an album whose cover can stand
+/// in (a song's own cover may not be saved, its album's is).
+pub fn cover_src(cover_id: &str, size: u32, album_id: Option<&str>) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair("id", cover_id)
+        .append_pair("size", &size.to_string());
+    if let Some(album) = album_id {
+        q.append_pair("album", album);
+    }
+    format!("/cover/?{}", q.finish())
+}
+
+/// Serves `/cover/` requests ([`cover_src`]): the saved cover if there is one;
+/// else the server's, cached; else, when the server can't be reached, the
+/// nearest saved size or the album's cover.
+pub fn use_cover_handler(client: Client, offline: Offline, server: Server) {
+    dioxus::desktop::use_asset_handler("cover", move |request, responder| {
+        let (client, offline) = (client.clone(), offline.clone());
+        let query = request.uri().query().unwrap_or_default().to_owned();
+        spawn(async move {
+            responder.respond(serve_cover(&client, &offline, server, &query).await);
+        });
+    });
+}
+
+type HttpResponse = dioxus::desktop::wry::http::Response<Vec<u8>>;
+
+async fn serve_cover(
+    client: &Client,
+    offline: &Offline,
+    server: Server,
+    query: &str,
+) -> HttpResponse {
+    let (mut id, mut size, mut album) = (None, 300, None);
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match &*k {
+            "id" => id = Some(v.into_owned()),
+            "size" => size = v.parse().unwrap_or(size),
+            "album" => album = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    let Some(id) = id else {
+        return not_found();
+    };
+    let Some(store) = offline.store() else {
+        // No offline library: pass the server's through.
+        let url = client.cover_art_url(&id, size);
+        return match client.media(url.as_str()).await {
+            Ok(resp) => match resp.bytes().await {
+                Ok(bytes) => image(bytes.to_vec()),
+                Err(_) => not_found(),
+            },
+            Err(_) => not_found(),
+        };
+    };
+    if let Some(path) = store.cover(&id, size) {
+        return file(&path).await;
+    }
+    if !*server.unreachable.peek() {
+        match store.fetch_cover(client, &id, size).await {
+            Ok(path) => return file(&path).await,
+            Err(e) => tracing::debug!(cover = %id, "couldn't fetch the cover: {e}"),
+        }
+    }
+    let stand_in = store.nearest_cover(&id, size, &COVER_SIZES).or_else(|| {
+        let other = store.album_cover(album.as_deref()?)?;
+        (other != id).then(|| store.nearest_cover(&other, size, &COVER_SIZES))?
+    });
+    match stand_in {
+        Some(path) => file(&path).await,
+        None => not_found(),
+    }
+}
+
+async fn file(path: &std::path::Path) -> HttpResponse {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => image(bytes),
+        Err(e) => {
+            tracing::warn!("couldn't read {}: {e}", path.display());
+            not_found()
+        }
+    }
+}
+
+/// Covers are saved without an extension; the bytes say what they are.
+fn image_type(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if b.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        "image/webp"
+    } else if b.starts_with(b"GIF8") {
+        "image/gif"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn image(bytes: Vec<u8>) -> HttpResponse {
+    dioxus::desktop::wry::http::Response::builder()
+        .header("Content-Type", image_type(&bytes))
+        .header("Cache-Control", "max-age=3600")
+        .body(bytes)
+        .expect("valid response")
+}
+
+fn not_found() -> HttpResponse {
+    dioxus::desktop::wry::http::Response::builder()
+        .status(404)
+        .body(Vec::new())
+        .expect("valid response")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_urls_round_trip() {
+        let src = cover_src("al-1 &x", 300, Some("a/1"));
+        assert_eq!(src, "/cover/?id=al-1+%26x&size=300&album=a%2F1");
+        let q: Vec<_> = url::form_urlencoded::parse(src.split_once('?').unwrap().1.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(q[0], ("id".into(), "al-1 &x".into()));
+        assert_eq!(image_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
     }
 }

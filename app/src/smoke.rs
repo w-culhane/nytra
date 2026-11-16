@@ -310,13 +310,16 @@ async fn scenario() -> Result<(), String> {
     seek_holds_steady().await?;
     playback_error().await?;
     download_and_play().await?;
+    offline().await?;
     settings_and_sign_out().await
 }
 
 /// Settings shows the account; Sign out returns to the login form with the
 /// server and user kept. (Smoke runs never touch the real keyring or config.)
 async fn settings_and_sign_out() -> Result<(), String> {
-    click("button.back").await?;
+    if eval::<bool>("return !!document.querySelector('button.back');").await? {
+        click("button.back").await?;
+    }
     wait_for(
         "library toolbar",
         "document.querySelector('button[title=Settings]')",
@@ -511,6 +514,124 @@ async fn download_and_play() -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Fetches a cover through the page as the webview would, bypassing its cache:
+/// "<content type> <bytes>", or "<status>" when it fails.
+async fn fetch_cover(id: &str, size: u32, album: Option<&str>) -> Result<String, String> {
+    let src = format!(
+        "{}&nocache={}",
+        crate::offline::cover_src(id, size, album),
+        crate::catalog::seed()
+    );
+    let src = serde_json::to_string(&src).map_err(|e| e.to_string())?;
+    eval::<String>(&format!(
+        "const r = await fetch({src}, {{cache: 'no-store'}}); \
+         if (!r.ok) return String(r.status); \
+         const b = await r.blob(); return `${{b.type}} ${{b.size}}`;"
+    ))
+    .await
+}
+
+/// The server goes away (the session's client now points at a closed port):
+/// the downloaded album still opens, shows its cover from disk at every size
+/// (the cover cache emptied first, so only covers kept with downloads remain),
+/// plays from its files, and the library says Offline.
+async fn offline() -> Result<(), String> {
+    use dioxus::prelude::*;
+
+    let mut session = try_consume_context::<crate::Session>().ok_or("no session")?;
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let song = now_playing
+        .peek()
+        .track
+        .clone()
+        .ok_or("nothing playing")?
+        .song;
+    let album_id = song.album_id.clone().ok_or("song without an album")?;
+    // The app's store is provided below this scope; open the same library.
+    let lib = dir().ok_or("no smoke dir")?.join("library");
+    let store = library::Store::open(&lib, &lib.join("cache")).map_err(|e| e.to_string())?;
+    let cover = store
+        .album_cover(&album_id)
+        .ok_or("album without a cover")?;
+    if store.cover(&cover, library::PINNED_COVER_SIZE).is_none() {
+        return Err("the downloaded album's cover wasn't kept".into());
+    }
+
+    let mut login = session.peek().as_ref().ok_or("signed out")?.login().clone();
+    login.server = "http://127.0.0.1:9".into();
+    let dead = subsonic::Client::from_login(login).map_err(|e| e.to_string())?;
+    session.set(Some(dead));
+    let cache = lib.join("cache/covers");
+    for entry in std::fs::read_dir(&cache)
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+    }
+
+    click("button.back").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    click(".grid .card.album").await?;
+    wait_for("saved album page", "document.querySelector('.tracks tr')").await?;
+    for size in crate::offline::COVER_SIZES {
+        let got = fetch_cover(&cover, size, None).await?;
+        if !got.starts_with("image/") {
+            return Err(format!("offline cover at {size}px: {got}"));
+        }
+    }
+    // A song's own cover isn't kept, but its album's stands in.
+    if let Some(song_cover) = song.cover_art.as_deref().filter(|c| *c != cover) {
+        let got = fetch_cover(song_cover, 96, Some(&album_id)).await?;
+        if !got.starts_with("image/") {
+            return Err(format!("offline song cover: {got}"));
+        }
+    }
+    wait_for(
+        "album cover shown",
+        "document.querySelector('.album-side img.cover')?.naturalWidth > 0",
+    )
+    .await?;
+    shot("08-offline-album").await?;
+
+    // From a standstill, so it's this album's file that plays.
+    let player = try_consume_context::<player::PlayerHandle>().ok_or("no player")?;
+    player.send(player::Command::Stop);
+    let start = std::time::Instant::now();
+    while now_playing.peek().state != player::PlaybackState::Stopped {
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("playback didn't stop".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eval::<bool>(
+        "document.querySelector('.tracks tr:not(.disc)')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
+    )
+    .await?;
+    let crate::Position(position) =
+        try_consume_context::<crate::Position>().ok_or("no position")?;
+    let start = std::time::Instant::now();
+    loop {
+        let np = now_playing.peek().clone();
+        if np.state == player::PlaybackState::Playing && *position.peek() >= Duration::from_secs(1)
+        {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err(format!("offline playback: state {:?}", np.state));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!(
+        "smoke: {:>6} ms  playing offline",
+        start.elapsed().as_millis()
+    );
+
+    click("button.back").await?;
+    wait_for("Offline badge", "document.querySelector('.offline-badge')").await?;
+    shot("08b-offline-library").await
 }
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.

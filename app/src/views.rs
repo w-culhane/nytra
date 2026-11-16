@@ -12,7 +12,9 @@ use subsonic::{AlbumListType, Client, Credentials, Song};
 use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
-use crate::offline::{self, Downloads, Offline, Server, download, load_album, to_tracks, use_offline};
+use crate::offline::{
+    self, Downloads, Offline, Server, download, load_album, to_tracks, use_offline,
+};
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
     Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
@@ -305,7 +307,7 @@ pub fn Shell() -> Element {
     let view = use_context::<Signal<View>>();
     let client = use_client();
     let popups = use_context::<Popups>();
-    use_context_provider({
+    let offline = use_context_provider({
         let client = client.clone();
         move || Offline::open(&client)
     });
@@ -314,6 +316,7 @@ pub fn Shell() -> Element {
         refreshing: Signal::new(false),
     });
     use_context_provider(|| Downloads(Signal::new(Default::default())));
+    offline::use_cover_handler(client.clone(), offline, server);
     let catalog = use_context_provider(|| {
         Signal::new(Catalog::Loading {
             done: 0,
@@ -495,7 +498,7 @@ fn AlbumGrid() -> Element {
                         move |_| view.set(View::Album(id.clone()))
                     },
                     div { class: "art",
-                        Cover { client: client.clone(), cover: album.cover_art.clone() }
+                        Cover { cover: album.cover_art.clone() }
                         button { class: "play-overlay", title: "Play",
                             onclick: {
                                 let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
@@ -675,11 +678,11 @@ fn AlbumDetail(id: String) -> Element {
             // The cover, blurred into a wash of its colours behind the page.
             if let Some(cover) = &a.album.cover_art {
                 div { class: "album-backdrop",
-                    img { src: "{client.cover_art_url(cover, 600)}", draggable: "false" }
+                    img { src: offline::cover_src(cover, 600, None), draggable: "false" }
                 }
             }
             div { class: "album-side",
-                Cover { client: client.clone(), cover: a.album.cover_art.clone(), size: 600 }
+                Cover { cover: a.album.cover_art.clone(), size: 600 }
                 div { class: "album-info",
                     div { class: "album-heading",
                         if release.is_some() || year.is_some() {
@@ -805,12 +808,17 @@ fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
     }
 }
 
+/// `album` names an album whose cover may stand in when offline.
 #[component]
-fn Cover(client: Client, cover: Option<String>, #[props(default = 300)] size: u32) -> Element {
+fn Cover(
+    cover: Option<String>,
+    #[props(default = 300)] size: u32,
+    #[props(default)] album: Option<String>,
+) -> Element {
     match cover {
         Some(id) => rsx! {
             img { class: "cover", loading: "lazy", draggable: "false",
-                src: "{client.cover_art_url(&id, size)}",
+                src: offline::cover_src(&id, size, album.as_deref()),
             }
         },
         None => rsx! { div { class: "cover placeholder" } },
@@ -821,7 +829,6 @@ fn Cover(client: Client, cover: Option<String>, #[props(default = 300)] size: u3
 
 #[component]
 fn NowPlayingBar() -> Element {
-    let client = use_client();
     let np = use_context::<Signal<NowPlaying>>();
     let player = use_player();
     let NowPlaying { track, state, .. } = np();
@@ -840,7 +847,7 @@ fn NowPlayingBar() -> Element {
         footer { class: "now-playing panel", class: if idle { "idle" },
             div { class: "np-info",
                 if let Some(t) = &track {
-                    Cover { client: client.clone(), cover: t.song.cover_art.clone(), size: 96 }
+                    Cover { cover: t.song.cover_art.clone(), size: 96, album: t.song.album_id.clone() }
                     div { class: "np-text",
                         div { class: "title", title: "{t.song.title}", "{t.song.title}" }
                         div { class: "muted",

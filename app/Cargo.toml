@@ -21,7 +21,8 @@ oo7 = { version = "0.6", default-features = false, features = ["async-std", "nat
 toml = "1"
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color"] }
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "fs"] }
+url.workspace = true
 
 # Offscreen UI snapshots (see src/smoke.rs). Versions must match what wry links.
 [target.'cfg(target_os = "linux")'.dependencies]

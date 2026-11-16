@@ -6,6 +6,7 @@
 
 mod types;
 
+pub use reqwest::Response;
 pub use types::*;
 
 use rand::distr::{Alphanumeric, SampleString};
@@ -346,7 +347,7 @@ impl Client {
     /// Requests a media URL (`stream`, `download`, `getCoverArt`) and returns
     /// the response once it is known to carry media: Subsonic reports failures
     /// as a JSON (or XML) document in place of the body, which becomes an error.
-    pub async fn media(&self, url: &str) -> Result<reqwest::Response> {
+    pub async fn media(&self, url: &str) -> Result<Response> {
         let resp = self.http.get(url).send().await?.error_for_status()?;
         let content_type = resp
             .headers()

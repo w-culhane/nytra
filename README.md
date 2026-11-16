@@ -57,5 +57,7 @@ after the login screen. See `app/src/smoke.rs`.
       the saved copy (refreshed from the server behind it, kept when offline), opened
       albums are saved, and Download keeps an album as Opus (128 kbps, transcoded by
       the server; already-Opus and small lossy files are kept as they are)
-- [ ] Offline cover art, whole-library sync, bitrate setting
+- [x] Offline cover art: downloaded albums keep theirs; other covers shown are cached
+      in `~/.cache/nytra/` (up to 300 MB)
+- [ ] Whole-library sync, bitrate setting
 - [ ] MPRIS, scrobbling, artists/playlists, virtualized grid

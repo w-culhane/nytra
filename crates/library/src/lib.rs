@@ -8,6 +8,11 @@
 //!   migration.
 //! - `tracks/<song id>.<ext>`: downloaded audio, Opus unless converting would
 //!   only lose quality (see [`encoding`]).
+//! - `covers/<cover id>-<size>`: cover art of downloaded albums, kept with them.
+//!
+//! Cover art of everything else that has been shown is cached in a second
+//! directory (under `$XDG_CACHE_HOME`), trimmed to a size limit; see
+//! [`Store::cover`] and [`Store::fetch_cover`].
 //!
 //! All calls are synchronous and quick (one SQLite connection behind a mutex),
 //! except [`Store::download_album`], which streams files from the server.
@@ -58,17 +63,29 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// `$XDG_DATA_HOME/nytra/accounts/<key>`, else under `~/.local/share`: one
-/// directory per server and user, so accounts never mix. Not the cache
-/// directory: downloads are expensive to redo and cleaners empty caches.
-pub fn default_dir(server: &str, username: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+/// Where an account's library lives: `$XDG_DATA_HOME/nytra/accounts/<key>`
+/// (else under `~/.local/share`), one directory per server and user so
+/// accounts never mix, and the same under `$XDG_CACHE_HOME` (`~/.cache`) for
+/// the cover cache. Downloads aren't in the cache directory: they are
+/// expensive to redo and cleaners empty caches.
+pub fn default_dirs(server: &str, username: &str) -> Option<(PathBuf, PathBuf)> {
+    let xdg = |var: &str, fallback: &str| {
+        std::env::var_os(var)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))
+    };
     let key = format!("{:x}", md5::compute(format!("{server}\n{username}")));
-    Some(base.join(APP).join("accounts").join(&key[..16]))
+    let account = |base: PathBuf| base.join(APP).join("accounts").join(&key[..16]);
+    Some((
+        account(xdg("XDG_DATA_HOME", ".local/share")?),
+        account(xdg("XDG_CACHE_HOME", ".cache")?),
+    ))
 }
+
+/// The cover size kept with downloaded albums: the largest the app shows, and
+/// a stand-in for the smaller ones when offline.
+pub const PINNED_COVER_SIZE: u32 = 600;
 
 /// How to download a song: the server-side `format` to ask for (`"raw"` keeps
 /// the original file) and the file extension that results.
@@ -119,12 +136,17 @@ fn file_stem(song_id: &str) -> String {
 pub struct Store {
     conn: Mutex<Connection>,
     tracks: PathBuf,
+    /// Covers of downloaded albums.
+    covers: PathBuf,
+    /// Covers of everything else shown; may be emptied at any time.
+    cover_cache: PathBuf,
 }
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
             .field("tracks", &self.tracks)
+            .field("cover_cache", &self.cover_cache)
             .finish_non_exhaustive()
     }
 }
@@ -163,6 +185,40 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// A temporary name next to `path`, unique so that simultaneous downloads of
+/// the same file (e.g. one cover shown twice) don't write into each other.
+fn part_path(path: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{n}.part"));
+    path.with_file_name(name)
+}
+
+/// Streams a media response into `path`, via a temporary file that is renamed
+/// once complete. Returns the size.
+async fn save_media(mut resp: subsonic::Response, path: &Path) -> Result<u64> {
+    let part = part_path(path);
+    let mut file = tokio::fs::File::create(&part).await?;
+    let mut bytes = 0u64;
+    let written = async {
+        while let Some(chunk) = resp.chunk().await.map_err(subsonic::Error::from)? {
+            file.write_all(&chunk).await?;
+            bytes += chunk.len() as u64;
+        }
+        file.sync_all().await?;
+        Ok::<_, Error>(())
+    }
+    .await;
+    drop(file);
+    if let Err(e) = written {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(e);
+    }
+    tokio::fs::rename(&part, path).await?;
+    Ok(bytes)
+}
+
 /// Deletes `*.part` files: downloads cut short by the app quitting or crashing.
 fn remove_partial(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -186,11 +242,16 @@ fn now() -> i64 {
 }
 
 impl Store {
-    /// Opens (creating if needed) the library in `dir`.
-    pub fn open(dir: &Path) -> Result<Self> {
+    /// Opens (creating if needed) the library in `dir`, caching covers in
+    /// `cache_dir`.
+    pub fn open(dir: &Path, cache_dir: &Path) -> Result<Self> {
         let tracks = dir.join("tracks");
-        std::fs::create_dir_all(&tracks)?;
-        remove_partial(&tracks);
+        let covers = dir.join("covers");
+        let cover_cache = cache_dir.join("covers");
+        for d in [&tracks, &covers, &cover_cache] {
+            std::fs::create_dir_all(d)?;
+            remove_partial(d);
+        }
         let conn = Connection::open(dir.join("library.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -198,6 +259,8 @@ impl Store {
         Ok(Self {
             conn: Mutex::new(conn),
             tracks,
+            covers,
+            cover_cache,
         })
     }
 
@@ -406,6 +469,110 @@ impl Store {
         for name in names {
             self.remove_file(&name);
         }
+        // The cover goes back to the cache: still useful, no longer kept.
+        if let Some(cover) = self.album_cover(album_id) {
+            let name = Self::cover_name(&cover, PINNED_COVER_SIZE);
+            let pinned = self.covers.join(&name);
+            if pinned.is_file()
+                && let Err(e) = std::fs::rename(&pinned, self.cover_cache.join(&name))
+            {
+                tracing::warn!("couldn't move {name} to the cache: {e}");
+                let _ = std::fs::remove_file(&pinned);
+            }
+        }
+        Ok(())
+    }
+
+    fn cover_name(cover_id: &str, size: u32) -> String {
+        format!("{}-{size}", file_stem(cover_id))
+    }
+
+    /// The saved cover at exactly `size`, kept with downloads or cached.
+    pub fn cover(&self, cover_id: &str, size: u32) -> Option<PathBuf> {
+        let name = Self::cover_name(cover_id, size);
+        [&self.covers, &self.cover_cache]
+            .into_iter()
+            .map(|dir| dir.join(&name))
+            .find(|p| p.is_file())
+    }
+
+    /// The best saved stand-in for the cover at `size`, for when the server
+    /// can't be asked: the smallest of `sizes` at least as big, else the biggest.
+    pub fn nearest_cover(&self, cover_id: &str, size: u32, sizes: &[u32]) -> Option<PathBuf> {
+        let mut sizes: Vec<u32> = sizes.iter().copied().chain([PINNED_COVER_SIZE]).collect();
+        sizes.sort_unstable_by_key(|&s| (s < size, if s < size { u32::MAX - s } else { s }));
+        sizes.dedup();
+        sizes.into_iter().find_map(|s| self.cover(cover_id, s))
+    }
+
+    /// Fetches the cover at `size` from the server into the cache.
+    pub async fn fetch_cover(&self, client: &Client, cover_id: &str, size: u32) -> Result<PathBuf> {
+        let path = self.cover_cache.join(Self::cover_name(cover_id, size));
+        let resp = client
+            .media(client.cover_art_url(cover_id, size).as_str())
+            .await?;
+        save_media(resp, &path).await?;
+        Ok(path)
+    }
+
+    /// Keeps the album's cover with its downloads (fetching it if it isn't cached).
+    async fn pin_cover(&self, client: &Client, cover_id: &str) -> Result<()> {
+        let name = Self::cover_name(cover_id, PINNED_COVER_SIZE);
+        let pinned = self.covers.join(&name);
+        if pinned.is_file() {
+            return Ok(());
+        }
+        let cached = self.cover_cache.join(&name);
+        if std::fs::rename(&cached, &pinned).is_ok() {
+            return Ok(());
+        }
+        let resp = client
+            .media(client.cover_art_url(cover_id, PINNED_COVER_SIZE).as_str())
+            .await?;
+        save_media(resp, &pinned).await?;
+        Ok(())
+    }
+
+    /// The cover of a saved album, e.g. to stand in for a song's own cover.
+    pub fn album_cover(&self, album_id: &str) -> Option<String> {
+        let json: String = self
+            .db()
+            .query_row("SELECT json FROM album WHERE id = ?1", [album_id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()??;
+        serde_json::from_str::<Album>(&json).ok()?.cover_art
+    }
+
+    /// Deletes the oldest cached covers until the cache is at most `max_bytes`.
+    /// Slow on a big cache (it lists the directory): call off the UI thread.
+    pub fn trim_cover_cache(&self, max_bytes: u64) -> Result<()> {
+        let mut files = Vec::new();
+        let mut total = 0;
+        for entry in std::fs::read_dir(&self.cover_cache)?.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_file() {
+                total += meta.len();
+                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((modified, meta.len(), entry.path()));
+            }
+        }
+        if total <= max_bytes {
+            return Ok(());
+        }
+        files.sort_unstable();
+        let mut removed = 0;
+        for (_, len, path) in files {
+            if total <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total -= len;
+                removed += 1;
+            }
+        }
+        tracing::info!(removed, "trimmed the cover cache");
         Ok(())
     }
 
@@ -438,6 +605,15 @@ impl Store {
     ) -> Result<Vec<(Song, Error)>> {
         self.save_album(album)?;
         self.forget_missing(&album.album.id)?;
+        if let Some(cover) = &album.album.cover_art
+            && let Err(e) = self.pin_cover(client, cover).await
+        {
+            // The music matters more; the cover is fetched again next time.
+            if e.stops_downloads() {
+                return Err(e);
+            }
+            tracing::warn!(album = %album.album.name, "couldn't keep the cover: {e}");
+        }
         let total = album.song.len();
         let mut done = 0;
         let mut skipped = Vec::new();
@@ -447,7 +623,10 @@ impl Store {
                 continue;
             }
             progress(done, total);
-            match self.download_song(client, &album.album.id, song, kbps).await {
+            match self
+                .download_song(client, &album.album.id, song, kbps)
+                .await
+            {
                 Ok(()) => done += 1,
                 Err(e) if e.stops_downloads() => return Err(e),
                 Err(e) => {
@@ -470,25 +649,8 @@ impl Store {
         let enc = encoding(song, kbps);
         let name = format!("{}.{}", file_stem(&song.id), enc.ext);
         let url = client.transcoded_url(&song.id, enc.format, kbps);
-        let mut resp = client.media(url.as_str()).await?;
-        let part = self.tracks.join(format!("{name}.part"));
-        let mut file = tokio::fs::File::create(&part).await?;
-        let mut bytes = 0u64;
-        let written = async {
-            while let Some(chunk) = resp.chunk().await.map_err(subsonic::Error::from)? {
-                file.write_all(&chunk).await?;
-                bytes += chunk.len() as u64;
-            }
-            file.sync_all().await?;
-            Ok::<_, Error>(())
-        }
-        .await;
-        drop(file);
-        if let Err(e) = written {
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err(e);
-        }
-        tokio::fs::rename(&part, self.tracks.join(&name)).await?;
+        let resp = client.media(url.as_str()).await?;
+        let bytes = save_media(resp, &self.tracks.join(&name)).await?;
         let kept = self.db().execute(
             "INSERT INTO file (song_id, name, format, kbps, bytes, added)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM song WHERE id = ?1 AND album_id = ?7)
@@ -511,7 +673,7 @@ mod tests {
     fn temp_store(name: &str) -> (Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("nytra-library-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        (Store::open(&dir).unwrap(), dir)
+        (Store::open(&dir, &dir.join("cache")).unwrap(), dir)
     }
 
     fn album(id: &str, songs: &[&str]) -> AlbumWithSongs {
@@ -554,7 +716,7 @@ mod tests {
         assert_eq!(store.album("a1").unwrap(), Some(a.clone()));
         // Reopening finds the same data.
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
         assert_eq!(store.album("a1").unwrap(), Some(a));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -622,9 +784,78 @@ mod tests {
         std::fs::write(store.tracks.join("x.opus.part"), b"Ogg").unwrap();
         std::fs::write(store.tracks.join("y.opus"), b"OggS").unwrap();
         drop(store);
-        let store = Store::open(&dir).unwrap();
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
         assert!(!store.tracks.join("x.opus.part").exists());
         assert!(store.tracks.join("y.opus").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn covers_stand_in_for_each_other() {
+        let (store, dir) = temp_store("covers");
+        let put = |d: &Path, size: u32| {
+            std::fs::write(d.join(Store::cover_name("c", size)), b"x").unwrap()
+        };
+        assert_eq!(store.cover("c", 300), None);
+        assert_eq!(store.nearest_cover("c", 300, &[96, 300]), None);
+        put(&store.cover_cache, 96);
+        // Nothing bigger: the biggest there is.
+        assert_eq!(
+            store.nearest_cover("c", 300, &[96, 300]),
+            Some(store.cover_cache.join("c-96"))
+        );
+        put(&store.covers, 600);
+        // Bigger beats smaller.
+        assert_eq!(
+            store.nearest_cover("c", 300, &[96, 300]),
+            Some(store.covers.join("c-600"))
+        );
+        put(&store.cover_cache, 300);
+        assert_eq!(
+            store.nearest_cover("c", 300, &[96, 300]),
+            Some(store.cover_cache.join("c-300"))
+        );
+        assert_eq!(store.cover("c", 600), Some(store.covers.join("c-600")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removing_downloads_moves_the_cover_to_the_cache() {
+        let (store, dir) = temp_store("unpin");
+        let mut a = album("a", &["a1"]);
+        a.album.cover_art = Some("al-a".into());
+        store.save_album(&a).unwrap();
+        fake_file(&store, "a1");
+        std::fs::write(store.covers.join("al-a-600"), b"x").unwrap();
+        assert_eq!(store.album_cover("a").as_deref(), Some("al-a"));
+        store.remove_downloads("a").unwrap();
+        assert_eq!(
+            store.cover("al-a", 600),
+            Some(store.cover_cache.join("al-a-600"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trims_the_oldest_cached_covers() {
+        let (store, dir) = temp_store("trim");
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let path = store.cover_cache.join(name);
+            std::fs::write(&path, [0u8; 100]).unwrap();
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 * (i as u64 + 1));
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        std::fs::write(store.covers.join("kept"), [0u8; 100]).unwrap();
+        store.trim_cover_cache(250).unwrap();
+        assert!(!store.cover_cache.join("old").exists());
+        assert!(store.cover_cache.join("mid").exists());
+        assert!(store.cover_cache.join("new").exists());
+        assert!(store.covers.join("kept").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -691,6 +922,11 @@ mod tests {
             assert!(bytes.starts_with(b"OggS"));
         }
         assert_eq!(store.album_downloads(&a.album.id).unwrap(), (1, 1));
+        if let Some(cover) = &a.album.cover_art {
+            let path = store.cover(cover, PINNED_COVER_SIZE).unwrap();
+            assert!(path.starts_with(&store.covers));
+            assert!(std::fs::metadata(&path).unwrap().len() > 1000);
+        }
 
         // A song the server doesn't have is skipped; the others still download.
         let mut b = client.album(&newest[0].id).await.unwrap();
@@ -698,7 +934,10 @@ mod tests {
         let mut missing = b.song[0].clone();
         missing.id = "nytra-test-missing-song".into();
         b.song.insert(0, missing);
-        let skipped = store.download_album(&client, &b, 128, |_, _| {}).await.unwrap();
+        let skipped = store
+            .download_album(&client, &b, 128, |_, _| {})
+            .await
+            .unwrap();
         let skipped: Vec<_> = skipped.iter().map(|(s, _)| s.id.as_str()).collect();
         assert_eq!(skipped, ["nytra-test-missing-song"]);
         assert_eq!(
