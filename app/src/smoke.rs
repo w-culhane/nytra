@@ -119,6 +119,19 @@ async fn shot(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The toolbar is the window's titlebar: empty space in it must reach the header's
+/// drag handler, not land inside a control group that swallows presses.
+async fn check_toolbar_drag_area() -> Result<(), String> {
+    let ok = eval::<bool>(
+        "const bar = document.querySelector('.toolbar').getBoundingClientRect(); \
+         const controls = document.querySelector('.window-controls').getBoundingClientRect(); \
+         const el = document.elementFromPoint(controls.left - 30, bar.top + bar.height / 2); \
+         return !!el && !!el.closest('.toolbar') && !el.closest('.tools, .window-controls');",
+    )
+    .await?;
+    if ok { Ok(()) } else { Err("toolbar has no draggable empty space".into()) }
+}
+
 /// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums, an album, and playback.
 async fn scenario() -> Result<(), String> {
     wait_for("login form", "document.querySelector('.login form')").await?;
@@ -142,6 +155,7 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("login failed: {err}"));
     }
     shot("02-albums").await?;
+    check_toolbar_drag_area().await?;
 
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;

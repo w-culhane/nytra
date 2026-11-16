@@ -88,15 +88,17 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--f
 
 /* The toolbar is also the titlebar: empty space drags the window. */
 .toolbar { flex: none; display: flex; align-items: center; gap: 6px; }
-.toolbar .tools { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
-.toolbar .tools > :last-child { margin-right: auto; }
+/* .tools blocks drags for its controls, so it must only be as wide as they are;
+   .drag-space takes the rest. */
+.toolbar .tools { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.toolbar .drag-space { flex: 1; align-self: stretch; min-width: 48px; }
 .logo { color: var(--accent); display: inline-flex; padding: 0 4px; }
 .logo .icon { width: 22px; height: 22px; }
 .window-controls { display: flex; gap: 2px; }
 .window-controls .icon { width: 14px; height: 14px; }
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
 
-.search { position: relative; flex: 1; max-width: 420px; display: flex; align-items: center; }
+.search { position: relative; flex: 0 1 420px; min-width: 140px; display: flex; align-items: center; }
 .search .icon { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
 .search input { width: 100%; padding-left: 32px; }
 .sort { width: 160px; }

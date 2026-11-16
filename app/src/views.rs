@@ -34,6 +34,8 @@ fn Toolbar(children: Element) -> Element {
                 ondoubleclick: |e| e.stop_propagation(),
                 {children}
             }
+            // Empty space: presses here bubble to the header and move the window.
+            div { class: "drag-space" }
             WindowControls {}
         }
     }
