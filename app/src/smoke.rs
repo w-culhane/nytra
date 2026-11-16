@@ -129,7 +129,11 @@ async fn check_toolbar_drag_area() -> Result<(), String> {
          return !!el && !!el.closest('.toolbar') && !el.closest('.tools, .window-controls');",
     )
     .await?;
-    if ok { Ok(()) } else { Err("toolbar has no draggable empty space".into()) }
+    if ok {
+        Ok(())
+    } else {
+        Err("toolbar has no draggable empty space".into())
+    }
 }
 
 /// Login screen; then, if NYTRA_SERVER/USER/PASS are set, albums, an album, and playback.

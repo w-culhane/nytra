@@ -11,6 +11,9 @@ subsonic.workspace = true
 player.workspace = true
 tracing.workspace = true
 serde.workspace = true
+futures-util = "0.3"
+# Desktop light/dark preference and accent color (same as soltra).
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["time"] }
 

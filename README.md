@@ -32,18 +32,22 @@ Live tests (use the same env vars; playback runs silently):
 ## Offscreen UI smoke run
 
 Renders the real UI (same WebKitGTK engine) without ever showing a window, steps
-through login → albums → album → playback (silent), and writes PNGs. Exits non-zero on failure.
+through login → albums → album → playback (silent), and writes PNGs. Exits
+non-zero on failure. Memory-capped (2 GB) and time-limited.
 
 ```sh
 cargo build
-NYTRA_SMOKE=target/smoke NYTRA_SERVER=https://demo.navidrome.org NYTRA_USER=demo NYTRA_PASS=demo \
-  ./target/debug/nytra          # NYTRA_SMOKE_SIZE=1600x900 to change the viewport
+NYTRA_SERVER=https://demo.navidrome.org NYTRA_USER=demo NYTRA_PASS=demo \
+  scripts/smoke.sh            # → target/smoke/default/
+NYTRA_LOOK=light NYTRA_ACCENT=#3584e4 … scripts/smoke.sh light
 ```
 
-Without `NYTRA_SERVER` it stops after the login screen. See `app/src/smoke.rs`.
+`NYTRA_SMOKE_SIZE=1600x900` changes the viewport. Without `NYTRA_SERVER` it stops
+after the login screen. See `app/src/smoke.rs`.
 
 ## Status
 
-- [x] Login (salted-token auth), album grid, album detail, now-playing bar
+- [x] Login (salted-token auth), album grid with search/sort, album page, now-playing bar
+- [x] Follows the desktop light/dark preference and accent color (live)
 - [x] Audio via GStreamer: any codec it has (Opus, FLAC, MP3, AAC…), streaming, seek, gapless, volume
 - [ ] MPRIS, scrobbling, artists/playlists/search, virtualized grid, keyring

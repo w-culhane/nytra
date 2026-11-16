@@ -1,7 +1,7 @@
 /* Look follows ../soltra (iced's stock dark palette, flat controls, small radii,
    tight spacing, system accent on the primary action only). */
 :root {
-  --bg: #2b2d31;        /* keep in sync with BG in main.rs */
+  --bg: #2b2d31;        /* keep in sync with Look::background in look.rs */
   --panel: #323539;
   --tile: #43474e;
   --chip: #404347;
@@ -9,8 +9,7 @@
   --button: #888a90;    /* secondary text buttons */
   --text: #e6e6e6;
   --muted: #a3a5aa;
-  --accent: #e62d42;    /* TODO: system accent via the desktop portal */
-  --on-accent: #ffffff;
+  /* --accent / --on-accent come from the desktop (look.rs). */
   --focus: #fef993;
   --danger: #e5534b;
   --scroll: #5d626d;
@@ -22,6 +21,23 @@
   --r-control: 2px;
   --r-panel: 6px;
   color-scheme: dark;
+}
+
+/* Light: iced's light palette, with tokens mixed from background toward text in
+   the same proportions as the dark ones. */
+:root:has(.app.light) {
+  --bg: #ffffff;        /* keep in sync with Look::background in look.rs */
+  --panel: #f2f2f2;
+  --tile: #d9d9d9;
+  --chip: #e3e3e3;
+  --control: #bfbfbf;
+  --button: #808080;
+  --text: #000000;
+  --muted: #595959;
+  --focus: #b38600;
+  --danger: #c3423f;
+  --scroll: #bababa;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -98,7 +114,7 @@ input:focus-visible, select:focus-visible { outline: none; border-color: var(--f
 .window-controls .icon { width: 14px; height: 14px; }
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
 
-.search { position: relative; flex: 0 1 420px; min-width: 140px; display: flex; align-items: center; }
+.search { position: relative; width: 420px; flex: 0 1 auto; min-width: 140px; display: flex; align-items: center; }
 .search .icon { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
 .search input { width: 100%; padding-left: 32px; }
 .sort { width: 160px; }
