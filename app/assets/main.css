@@ -62,8 +62,9 @@
 /* The background sits on html (the canvas) alone: a body background would
    paint over the album page's backdrop, which lies at z-index -1. */
 html { background: var(--bg); }
+/* WebKitGTK requires the prefixed selection property. */
 html, body { margin: 0; height: 100%; color: var(--text);
-  font: 15px/1.35 "Noto Sans", sans-serif; user-select: none; overflow: hidden; }
+  font: 15px/1.35 "Noto Sans", sans-serif; -webkit-user-select: none; user-select: none; overflow: hidden; }
 h1, h2 { font-weight: 500; margin: 0; }
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
@@ -159,7 +160,7 @@ input:focus-visible { outline: none; }
 .toolbar .drag-space { flex: 1 0 48px; align-self: stretch; }
 .toolbar .tools.grow + .drag-space { display: none; }
 .toolbar .tools.actions { flex: none; }
-.logo { width: 26px; height: 26px; flex: none; margin: 0 2px; user-select: none; }
+.logo { width: 26px; height: 26px; flex: none; margin: 0 2px; -webkit-user-select: none; user-select: none; }
 .window-controls { display: flex; gap: 2px; }
 .window-controls .icon { width: 14px; height: 14px; }
 .window-controls .close:hover:not(:disabled) { background: var(--danger); color: #fff; }
@@ -193,7 +194,7 @@ input:focus-visible { outline: none; }
 .settings h2 { margin-bottom: 0; }
 .settings dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 .settings dt { color: var(--muted); }
-.settings dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.settings dd { margin: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings p { margin: 0; font-size: 13px; }
 
 /* ---- Album grid -------------------------------------------------------- */
@@ -339,7 +340,7 @@ input:focus-visible { outline: none; }
 /* iced container::bordered_box: weakest background, weak border, radius 5. */
 .popup { max-width: 760px; width: 100%; padding: 24px; display: flex; flex-direction: column;
   gap: 16px; background: var(--panel); border: 1px solid var(--tile); border-radius: 5px;
-  user-select: text; }
+  -webkit-user-select: text; user-select: text; }
 .popup h1 { font-size: 24px; line-height: 1.25; }
 .popup .detail { margin: 0; overflow-wrap: anywhere; }
 .popup .choices { display: flex; gap: 12px; }
