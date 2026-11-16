@@ -131,7 +131,7 @@ async fn scenario() -> Result<(), String> {
     click(".login button[type=submit]").await?;
     wait_for(
         "album grid",
-        "document.querySelector('.grid .card') || document.querySelector('.error')",
+        "document.querySelector('.grid .card.album') || document.querySelector('.error')",
     )
     .await?;
     if let Some(err) = eval::<Option<String>>(
@@ -143,7 +143,7 @@ async fn scenario() -> Result<(), String> {
     }
     shot("02-albums").await?;
 
-    click(".grid .card").await?;
+    click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
 

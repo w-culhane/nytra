@@ -1,3 +1,4 @@
+mod icons;
 mod smoke;
 mod views;
 
@@ -5,12 +6,12 @@ use dioxus::prelude::*;
 use std::time::Duration;
 
 use player::{Event, Output, PlaybackState, PlayerHandle, Track};
-use subsonic::Client;
+use subsonic::{AlbumListType, Client};
 
 const CSS: &str = include_str!("../assets/main.css");
 /// Must match `--bg` in main.css. Painted by the native window and webview before
 /// the page renders, so resizing doesn't flash white.
-const BG: (u8, u8, u8, u8) = (0x12, 0x12, 0x14, 0xff);
+const BG: (u8, u8, u8, u8) = (0x2b, 0x2d, 0x31, 0xff);
 
 fn main() {
     tracing_subscriber::fmt()
@@ -29,7 +30,7 @@ fn main() {
                 .with_window(
                     dioxus::desktop::WindowBuilder::new()
                         .with_title("Nytra")
-                        // We draw our own titlebar (views::Titlebar).
+                        // The toolbar doubles as the titlebar (views::Toolbar).
                         .with_decorations(false)
                         // Smoke runs render offscreen: never map the window.
                         .with_visible(smoke::dir().is_none())
@@ -46,6 +47,14 @@ fn main() {
 pub enum View {
     Albums,
     Album(String),
+}
+
+/// What the album grid shows. Kept outside the grid so it survives visiting an album.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Library {
+    pub sort: AlbumListType,
+    /// Non-empty → search results instead of the sorted list.
+    pub query: String,
 }
 
 /// UI-side mirror of player state, fed by player events.
@@ -79,6 +88,12 @@ fn App() -> Element {
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
     let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
     use_context_provider(|| Signal::new(View::Albums));
+    use_context_provider(|| {
+        Signal::new(Library {
+            sort: AlbumListType::Newest,
+            query: String::new(),
+        })
+    });
 
     // Start the engine once and pump its events into the NowPlaying signal.
     let player = use_hook(|| {
@@ -121,7 +136,6 @@ fn App() -> Element {
         style { {CSS} }
         div { class: "app",
             views::ResizeHandles {}
-            views::Titlebar {}
             if session.read().is_some() {
                 views::Shell {}
             } else {

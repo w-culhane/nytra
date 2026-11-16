@@ -1,0 +1,80 @@
+//! Inline line icons from Lucide (https://lucide.dev), lucide-static v0.460.0.
+//!
+//! ISC License — Copyright (c) for portions of Lucide are held by Cole Bemis
+//! 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are
+//! held by Lucide Contributors 2022. Permission to use, copy, modify, and/or
+//! distribute this software for any purpose with or without fee is hereby
+//! granted, provided that the above copyright notice and this permission
+//! notice appear in all copies.
+
+use dioxus::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Logo,
+    Back,
+    Search,
+    Play,
+    Pause,
+    SkipBack,
+    SkipForward,
+    Shuffle,
+    Volume,
+    Muted,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl Icon {
+    /// SVG body for a 24×24 viewBox, stroked with `currentColor`.
+    fn body(self) -> &'static str {
+        match self {
+            // disc-3
+            Self::Logo => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="M6 12c0-1.7.7-3.2 1.8-4.2"/><circle cx="12" cy="12" r="2"/><path d="M18 12c0 1.7-.7 3.2-1.8 4.2"/>"#
+            }
+            Self::Back => r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#,
+            Self::Search => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
+            Self::Play => r#"<polygon points="6 3 20 12 6 21 6 3"/>"#,
+            Self::Pause => {
+                r#"<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>"#
+            }
+            Self::SkipBack => {
+                r#"<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>"#
+            }
+            Self::SkipForward => {
+                r#"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>"#
+            }
+            Self::Shuffle => {
+                r#"<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-7.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/>"#
+            }
+            Self::Volume => {
+                r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>"#
+            }
+            Self::Muted => {
+                r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#
+            }
+            // minus / square / x
+            Self::Minimize => r#"<path d="M5 12h14"/>"#,
+            Self::Maximize => r#"<rect width="16" height="16" x="4" y="4" rx="2"/>"#,
+            Self::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
+        }
+    }
+}
+
+#[component]
+pub fn Svg(icon: Icon) -> Element {
+    rsx! {
+        svg {
+            class: "icon",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            dangerous_inner_html: icon.body(),
+        }
+    }
+}
