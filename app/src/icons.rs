@@ -26,6 +26,8 @@ pub enum Icon {
     Maximize,
     Close,
     Offline,
+    Stop,
+    Warning,
 }
 
 impl Icon {
@@ -64,6 +66,12 @@ impl Icon {
             Self::Minimize => r#"<path d="M5 12h14"/>"#,
             Self::Maximize => r#"<rect width="16" height="16" x="4" y="4" rx="2"/>"#,
             Self::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
+            // square (filled by CSS)
+            Self::Stop => r#"<rect x="5" y="5" width="14" height="14" rx="2"/>"#,
+            // triangle-alert
+            Self::Warning => {
+                r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+            }
             Self::Offline => {
                 r#"<path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/>"#
             }

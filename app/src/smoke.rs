@@ -159,8 +159,9 @@ async fn shot(name: &str) -> Result<(), String> {
 /// The toolbar is the window's titlebar: empty space in it must reach the header's
 /// drag handler, not land inside a control group that swallows presses.
 async fn check_toolbar_drag_area() -> Result<(), String> {
-    // Also checks soltra's layout: search grows, actions follow the sort menu
-    // directly and sit by the window controls.
+    // Also checks soltra's layout: search grows, the status slot follows the
+    // sort menu directly, actions sit by the window controls, and the status
+    // slot's empty space drags too.
     let problem = eval::<String>(
         "const r = s => document.querySelector(s).getBoundingClientRect(); \
          const drags = (x, y) => { const el = document.elementFromPoint(x, y); \
@@ -170,8 +171,12 @@ async fn check_toolbar_drag_area() -> Result<(), String> {
              return 'the strip along the top edge does not drag the window'; \
          if (!drags(logo.left + logo.width / 2, logo.top + logo.height / 2)) \
              return 'the logo does not drag the window'; \
-         const sort = r('.sort'), actions = r('.tools.actions'), controls = r('.window-controls'); \
-         if (actions.left - sort.right > 8) return `gap of ${actions.left - sort.right}px after the sort menu`; \
+         const sort = r('.sort'), slot = r('.status-slot'), actions = r('.tools.actions'), \
+             controls = r('.window-controls'); \
+         if (slot.left - sort.right > 8) return `gap of ${slot.left - sort.right}px after the sort menu`; \
+         if (actions.left - slot.right > 8) return `gap of ${actions.left - slot.right}px after the status`; \
+         if (!drags(slot.left + 4, slot.top + slot.height / 2)) \
+             return 'the empty status space does not drag the window'; \
          if (controls.left - actions.right > 12) return 'actions are not right-aligned'; \
          if (r('.search').width < 300) return `search did not grow (${r('.search').width}px)`; \
          return '';",
@@ -181,6 +186,29 @@ async fn check_toolbar_drag_area() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("toolbar: {problem}"))
+    }
+}
+
+/// Where Refresh, Settings and the status slot sit, to compare across views.
+async fn toolbar_places() -> Result<String, String> {
+    eval::<String>(
+        "return ['.status-slot', \"button[title='Refresh library'], button.spinning\", \
+                 'button[title=Settings]'] \
+            .map(s => { const r = document.querySelector('.toolbar ' + s).getBoundingClientRect(); \
+                        return `${r.left},${r.top},${r.width},${r.height}`; }).join(' ');",
+    )
+    .await
+}
+
+/// Refresh, Settings and the status slot are where they are in the library.
+async fn same_toolbar_places(library: &str, view: &str) -> Result<(), String> {
+    let here = toolbar_places().await?;
+    if here == library {
+        Ok(())
+    } else {
+        Err(format!(
+            "toolbar actions moved on the {view}: {here} (library: {library})"
+        ))
     }
 }
 
@@ -290,6 +318,7 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("login failed: {err}"));
     }
     shot("02-albums").await?;
+    let places = toolbar_places().await?;
     if !crate::account::SMOKE_SAVED.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("login was not saved (the save task did not finish)".into());
     }
@@ -299,6 +328,7 @@ async fn scenario() -> Result<(), String> {
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
+    same_toolbar_places(&places, "album page").await?;
     // Number and duration stay narrow on any album (once, a single-track album's
     // number column stretched across half the row).
     let widths = eval::<String>(
@@ -334,7 +364,8 @@ async fn scenario() -> Result<(), String> {
     shot("04-playing").await?;
     seek_holds_steady().await?;
     playback_error().await?;
-    sync_and_play().await?;
+    refresh_in_background().await?;
+    sync_and_play(&places).await?;
     offline().await?;
     settings_and_sign_out().await
 }
@@ -347,7 +378,7 @@ async fn settings_and_sign_out() -> Result<(), String> {
     }
     wait_for(
         "library toolbar",
-        "document.querySelector('button[title=Settings]')",
+        "document.querySelector('.toolbar .search')",
     )
     .await?;
     click("button[title=Settings]").await?;
@@ -470,16 +501,77 @@ async fn playback_error() -> Result<(), String> {
     .await
 }
 
-/// Starts syncing in Settings (smoke runs download only the newest songs, see
-/// `offline::sync_options`), waits for it to finish, then opens the newest
-/// album and plays it from its files (Opus via `file://`), not the server.
-async fn sync_and_play() -> Result<(), String> {
-    use dioxus::prelude::*;
+/// Longest a smoke sync (metadata, then a few songs) may take.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// No sync is running or has failed: no indicator in the toolbar.
+const NO_SYNC: &str = "!document.querySelector('.toolbar .sync-pill')";
+
+/// Like [`wait_for`], for things that take longer than it waits.
+async fn wait_until(what: &str, timeout: Duration, cond: &str) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let js = format!("return !!({cond});");
+    while !eval::<bool>(&js).await? {
+        if start.elapsed() > timeout {
+            return Err(format!("timed out waiting for {what}"));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("smoke: {:>6} ms  {what}", start.elapsed().as_millis());
+    Ok(())
+}
+
+/// Refresh keeps going when its page is left (it once stopped, leaving
+/// "Updating library…" stuck), and can be stopped from the toolbar.
+async fn refresh_in_background() -> Result<(), String> {
+    click("button.back").await?;
+    wait_until("no sync running", SYNC_TIMEOUT, NO_SYNC).await?;
+    click("button[title='Refresh library']").await?;
+    wait_for(
+        "refresh under way",
+        "document.querySelector('.toolbar .sync-pill-label')?.textContent === 'Updating library…' \
+            && document.querySelector('button.spinning[title^=Updating]')",
+    )
+    .await?;
+    click(".grid .card.album").await?;
+    wait_for(
+        "album page, refresh still shown",
+        "document.querySelector('.tracks tr') \
+        && document.querySelector('.toolbar .sync-pill.running')",
+    )
+    .await?;
+    wait_until("refresh finished on another page", SYNC_TIMEOUT, NO_SYNC).await?;
 
     click("button.back").await?;
     wait_for(
         "library toolbar",
-        "document.querySelector('button[title=Settings]')",
+        "document.querySelector(\"button[title='Refresh library']\")",
+    )
+    .await?;
+    click("button[title='Refresh library']").await?;
+    wait_for(
+        "refresh under way",
+        "document.querySelector('.sync-pill-stop')",
+    )
+    .await?;
+    click(".sync-pill-stop").await?;
+    wait_for(
+        "refresh stopped",
+        "!document.querySelector('.toolbar .sync-pill') \
+            && !document.querySelector(\"button[title='Refresh library']\").disabled",
+    )
+    .await
+}
+
+/// Starts syncing in Settings (smoke runs download only the newest songs, see
+/// `offline::sync_options`), waits for it to finish, then opens the newest
+/// album and plays it from its files (Opus via `file://`), not the server.
+async fn sync_and_play(places: &str) -> Result<(), String> {
+    use dioxus::prelude::*;
+
+    wait_for(
+        "library toolbar",
+        "document.querySelector('.toolbar .search')",
     )
     .await?;
     click("button[title=Settings]").await?;
@@ -489,35 +581,33 @@ async fn sync_and_play() -> Result<(), String> {
     )
     .await?;
     shot("05a-offline-settings").await?;
-    click(".offline-settings .sync-now").await?;
+    same_toolbar_places(places, "Settings page").await?;
+    // First launch: the startup metadata sync may still be listing songs.
     wait_for(
-        "sync started",
-        "document.querySelector('.offline-settings .sync-now')?.disabled",
+        "sync button enabled",
+        "!document.querySelector('.offline-settings .sync-now').disabled \
+            && !document.querySelector('.sync-pill')",
     )
     .await?;
+    click(".offline-settings .sync-now").await?;
+    wait_for(
+        "sync indicator in the toolbar",
+        "/^(Updating library…|Syncing [\\d,]+ \\/ [\\d,]+)$/.test(\
+            document.querySelector('.toolbar .sync-pill.running .sync-pill-label')?.textContent) \
+            && document.querySelector('.offline-settings .sync-now').disabled \
+            && document.querySelector('.offline-settings .stop-sync')",
+    )
+    .await?;
+    shot("05a2-syncing").await?;
+    // Leaving Settings mustn't stop it (it once did, leaving the pill stuck).
+    click("button.back").await?;
     let start = std::time::Instant::now();
-    loop {
-        let state = eval::<String>(
-            "const b = document.querySelector('.offline-settings .sync-now'); \
-             const s = document.querySelector('.offline-settings .sync-status')?.textContent ?? ''; \
-             return b.disabled ? 'running ' + s : (s || 'done');",
-        )
-        .await?;
-        if state == "done" {
-            break;
-        }
-        if !state.starts_with("running") {
-            return Err(format!("sync failed: {state}"));
-        }
-        if start.elapsed() > Duration::from_secs(120) {
-            return Err(format!("sync still running after 2 min: {state}"));
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    wait_until("sync finished, from the library", SYNC_TIMEOUT, NO_SYNC).await?;
     println!(
         "smoke: {:>6} ms  library synced",
         start.elapsed().as_millis()
     );
+    click("button[title=Settings]").await?;
     wait_for(
         "local size of the estimated synced size shown",
         "/^\\d[\\d.]* [KM]B of about [\\d.]+ GB$/.test(document.querySelector('.offline-local')?.textContent) \
@@ -526,6 +616,23 @@ async fn sync_and_play() -> Result<(), String> {
     )
     .await?;
     shot("05b-synced").await?;
+
+    // Stopping: from the toolbar, during the metadata sync that comes first.
+    click(".offline-settings .sync-now").await?;
+    wait_for(
+        "stop button in the toolbar",
+        "document.querySelector('.sync-pill-stop')",
+    )
+    .await?;
+    click(".sync-pill-stop").await?;
+    wait_for(
+        "sync stopped, not failed",
+        "!document.querySelector('.sync-pill') \
+            && !document.querySelector('.offline-settings .sync-now').disabled \
+            && !document.querySelector('.offline-settings .stop-sync') \
+            && !/stopped/.test(document.querySelector('.offline-settings .sync-status')?.textContent ?? '')",
+    )
+    .await?;
 
     click("button.back").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;

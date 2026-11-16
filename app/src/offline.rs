@@ -73,31 +73,51 @@ pub struct Server {
     pub refreshing: Signal<bool>,
 }
 
-/// What the library sync is doing.
+/// Where long-running work (syncs) is spawned: the logged-in shell's scope.
+/// Spawned from a page instead, it would be dropped when the page is left,
+/// stopping the sync midway and leaving its state stuck as running.
+#[derive(Clone, Copy)]
+pub struct Background(pub ScopeId);
+
+impl Background {
+    /// Runs `fut` until it ends or the shell goes (sign-out).
+    pub fn spawn(self, fut: impl Future<Output = ()> + 'static) {
+        dioxus::core::Runtime::current().spawn(self.0, fut);
+    }
+}
+
+/// What the file sync (Settings → Sync) is doing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncState {
     Idle,
-    /// Listing the server's library (songs so far).
-    Listing(usize),
+    /// Bringing the metadata up to date first (see [`LibrarySync::listed`]).
+    Listing,
     Downloading {
         done: usize,
         total: usize,
+        /// On disk so far: songs and covers, including this sync's downloads.
         bytes: u64,
     },
-    /// The last sync stopped early, and why (for Settings).
+    /// The last sync stopped with an error, and why.
     Failed(String),
 }
 
 impl SyncState {
     pub fn running(&self) -> bool {
-        matches!(self, Self::Listing(_) | Self::Downloading { .. })
+        matches!(self, Self::Listing | Self::Downloading { .. })
     }
 }
 
-/// The library sync's state, and the offline library's size for Settings.
+/// What's syncing and how far along, for the toolbar's indicator and
+/// Settings, and the offline library's size.
 #[derive(Clone, Copy)]
 pub struct LibrarySync {
     pub state: Signal<SyncState>,
+    /// Songs listed so far by the metadata sync under way (Refresh's or the
+    /// file sync's own; see [`Server::refreshing`]).
+    pub listed: Signal<usize>,
+    /// Asked to stop the file sync under way.
+    stop: Signal<bool>,
     /// `None` until first measured.
     pub usage: Signal<Option<library::Usage>>,
     /// Songs the last sync couldn't download: how many, and the first reason.
@@ -108,9 +128,24 @@ impl LibrarySync {
     pub fn new() -> Self {
         Self {
             state: Signal::new(SyncState::Idle),
+            listed: Signal::new(0),
+            stop: Signal::new(false),
             usage: Signal::new(None),
             skipped: Signal::new(None),
         }
+    }
+
+    /// Stops the sync under way (a Refresh's metadata sync, or Settings'
+    /// sync). Songs already downloaded stay, and the next sync carries on.
+    pub fn stop(mut self) {
+        self.stop.set(true);
+    }
+
+    /// For a sync starting: clears any earlier stop and returns the signal
+    /// that stops this one.
+    pub fn begin(mut self) -> Signal<bool> {
+        self.stop.set(false);
+        self.stop
     }
 
     /// Measures the offline library again (off the UI thread).
@@ -145,42 +180,59 @@ impl Drop for AbortOnDrop {
 }
 
 /// Runs `work` (a sync) on a Tokio worker, passing its progress to `on_progress`
-/// here. The work stops if this task is dropped (e.g. on sign-out).
+/// here. The work stops if this task is dropped (e.g. on sign-out), or, with
+/// `stop`, when that's set: then this returns `None`. Stopping mid-file leaves
+/// only a `.part` file, cleaned up when the library is next opened.
 async fn on_worker<T, F>(
     work: impl FnOnce(tokio::sync::mpsc::UnboundedSender<library::SyncProgress>) -> F,
     mut on_progress: impl AsyncFnMut(library::SyncProgress),
-) -> library::Result<T>
+    stop: Option<Signal<bool>>,
+) -> Option<library::Result<T>>
 where
     T: Send + 'static,
     F: Future<Output = library::Result<T>> + Send + 'static,
 {
+    let stopped = || stop.is_some_and(|s| *s.peek());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(work(tx));
     let _abort = AbortOnDrop(task.abort_handle());
-    while let Some(p) = rx.recv().await {
-        on_progress(p).await;
+    loop {
+        tokio::select! {
+            p = rx.recv() => match p {
+                Some(p) => on_progress(p).await,
+                None => break,
+            },
+            _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if stop.is_some() => {}
+        }
+        if stopped() {
+            return None;
+        }
     }
-    task.await.unwrap_or_else(|e| {
+    Some(task.await.unwrap_or_else(|e| {
         Err(library::Error::Io(std::io::Error::other(format!(
             "the sync stopped unexpectedly ({e})"
         ))))
-    })
+    }))
 }
 
 /// Metadata sync (see `library::sync`): makes the saved albums and songs match
 /// the server's. The album list goes on screen as soon as it arrives (with a
-/// loading screen's progress before, if nothing is shown yet); `on_songs` is
-/// told how many songs have been listed. Records whether the server could be
-/// reached. The caller makes sure only one runs at a time.
+/// loading screen's progress before, if nothing is shown yet), and
+/// [`LibrarySync::listed`] counts the songs. Records whether the server could
+/// be reached. The caller makes sure only one runs at a time and sets
+/// [`Server::refreshing`]. Returns `None` if `stop` stopped it.
 pub async fn sync_metadata(
     client: &Client,
     store: Arc<library::Store>,
     server: Server,
     mut catalog: Signal<crate::catalog::Catalog>,
-    mut on_songs: impl FnMut(usize),
-) -> library::Result<library::MetadataReport> {
+    sync: LibrarySync,
+    stop: Option<Signal<bool>>,
+) -> Option<library::Result<library::MetadataReport>> {
     use crate::catalog::Catalog;
     let showing = matches!(*catalog.peek(), Catalog::Ready(_));
+    let mut listed = sync.listed;
+    listed.set(0);
     let client = client.clone();
     let result = on_worker(
         move |tx| async move {
@@ -205,21 +257,23 @@ pub async fn sync_metadata(
                 }
                 catalog.set(Catalog::Ready(Arc::new(albums)));
             }
-            library::SyncProgress::Songs { done } => on_songs(done),
+            library::SyncProgress::Songs { done } => listed.set(done),
             _ => {}
         },
+        stop,
     )
-    .await;
+    .await?;
     let mut unreachable = server.unreachable;
     unreachable.set(matches!(&result, Err(library::Error::Server(e)) if e.is_unreachable()));
     if let Ok(report) = &result {
         catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
     }
-    result
+    Some(result)
 }
 
 /// Sync in Settings: metadata first, so the files match what the server has
-/// now, then the files (see `library::sync`). Does nothing while one runs.
+/// now, then the files (see `library::sync`). Does nothing while one runs;
+/// [`LibrarySync::stop`] stops it.
 pub async fn run_sync(
     client: Client,
     offline: Offline,
@@ -238,36 +292,51 @@ pub async fn run_sync(
     if state.peek().running() {
         return;
     }
-    state.set(SyncState::Listing(0));
+    let stop = sync.begin();
+    skipped.set(None);
+    state.set(SyncState::Listing);
     let meta = if *server.refreshing.peek() {
         // A Refresh is already syncing the metadata: wait for it instead.
-        while *server.refreshing.peek() {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        while *server.refreshing.peek() && !*stop.peek() {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         }
-        if *server.unreachable.peek() {
-            Err("Couldn't reach the server. Check the address and your connection.".to_owned())
+        if *stop.peek() {
+            None
+        } else if *server.unreachable.peek() {
+            Some(Err(
+                "Couldn't reach the server. Check the address and your connection.".to_owned(),
+            ))
         } else {
-            Ok(())
+            Some(Ok(()))
         }
     } else {
         server.refreshing.set(true);
-        let meta = sync_metadata(&client, store.clone(), server, catalog, |n| {
-            state.set(SyncState::Listing(n))
-        })
-        .await;
+        let meta = sync_metadata(&client, store.clone(), server, catalog, sync, Some(stop)).await;
         server.refreshing.set(false);
-        meta.map(drop).map_err(|e| {
-            tracing::warn!("metadata sync stopped: {e}");
-            e.describe()
+        meta.map(|m| {
+            m.map(drop).map_err(|e| {
+                tracing::warn!("metadata sync stopped: {e}");
+                e.describe()
+            })
         })
     };
-    if let Err(why) = meta {
-        state.set(SyncState::Failed(why));
-        sync.refresh_usage(offline).await;
-        return;
+    match meta {
+        None => {
+            tracing::info!("sync stopped");
+            state.set(SyncState::Idle);
+            return;
+        }
+        Some(Err(why)) => {
+            state.set(SyncState::Failed(why));
+            sync.refresh_usage(offline).await;
+            return;
+        }
+        Some(Ok(())) => {}
     }
 
-    let mut measured = 0;
+    // Progress counts this sync's bytes; what was on disk before comes first.
+    sync.refresh_usage(offline.clone()).await;
+    let before = sync.usage.peek().as_ref().map_or(0, |u| u.bytes);
     let result = on_worker(
         {
             let (store, client) = (store.clone(), client.clone());
@@ -281,18 +350,22 @@ pub async fn run_sync(
         },
         async |p| {
             if let library::SyncProgress::Downloading { done, total, bytes } = p {
-                state.set(SyncState::Downloading { done, total, bytes });
-                // Now and then, so Settings shows the size growing.
-                if done >= measured + 20 {
-                    measured = done;
-                    spawn(sync.refresh_usage(offline.clone()));
-                }
+                state.set(SyncState::Downloading {
+                    done,
+                    total,
+                    bytes: before + bytes,
+                });
             }
         },
+        Some(stop),
     )
     .await;
     match result {
-        Ok(report) => {
+        None => {
+            tracing::info!("sync stopped");
+            state.set(SyncState::Idle);
+        }
+        Some(Ok(report)) => {
             tracing::info!(
                 downloaded = report.downloaded,
                 skipped = report.skipped.len(),
@@ -306,7 +379,7 @@ pub async fn run_sync(
             }));
             state.set(SyncState::Idle);
         }
-        Err(e) => {
+        Some(Err(e)) => {
             tracing::warn!("file sync stopped: {e}");
             if let library::Error::Server(e) = &e
                 && e.is_unreachable()

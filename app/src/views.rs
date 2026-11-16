@@ -13,7 +13,8 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, LibrarySync, Offline, Server, SyncState, load_album, to_tracks, tracks_from, use_offline,
+    self, Background, LibrarySync, Offline, Server, SyncState, load_album, to_tracks, tracks_from,
+    use_offline,
 };
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -33,6 +34,9 @@ use crate::{
 #[component]
 fn Toolbar(
     children: Element,
+    /// A space of fixed width before `actions`, kept even when empty so the
+    /// actions never move (the sync status). Empty space in it drags the window.
+    status: Option<Element>,
     actions: Option<Element>,
     #[props(default)] grow: bool,
     #[props(default = true)] logo: bool,
@@ -58,6 +62,9 @@ fn Toolbar(
             }
             // Empty space: presses here bubble to the header and move the window.
             div { class: "drag-space" }
+            if let Some(status) = status {
+                div { class: "status-slot", {status} }
+            }
             if let Some(actions) = actions {
                 div { class: "tools actions",
                     onmousedown: |e| e.stop_propagation(),
@@ -323,6 +330,7 @@ pub fn Shell() -> Element {
         })
     });
     use_context_provider(LibrarySync::new);
+    use_context_provider(|| Background(dioxus::core::current_scope_id()));
     use_hook({
         let client = client.clone();
         || spawn(offline::watch_reconnect(client, server))
@@ -356,33 +364,9 @@ const SORTS: [(AlbumListType, &str); 6] = [
 #[component]
 fn LibraryToolbar() -> Element {
     let mut library = use_context::<Signal<Library>>();
-    let mut view = use_context::<Signal<View>>();
-    let catalog = use_context::<Signal<Catalog>>();
-    let client = use_client();
-    let popups = use_context::<Popups>();
-    let server = use_context::<Server>();
     let Library { sort, query, .. } = library();
-    let loading = matches!(catalog(), Catalog::Loading { .. }) || (server.refreshing)();
-    let actions = rsx! {
-        if (server.unreachable)() {
-            span { class: "offline-badge", title: "Can't reach the server: showing the saved library",
-                Svg { icon: Icon::Offline }
-                "Offline"
-            }
-        }
-        button { class: "icon-button", title: "Refresh library", disabled: loading,
-            onclick: move |_| {
-                spawn(catalog::refresh(client.clone(), catalog, popups));
-            },
-            Svg { icon: Icon::Refresh }
-        }
-        button { class: "icon-button", title: "Settings",
-            onclick: move |_| view.set(View::Settings),
-            Svg { icon: Icon::Settings }
-        }
-    };
     rsx! {
-        Toolbar { grow: true, actions,
+        Toolbar { grow: true, status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
             SearchField {
                 value: query.clone(),
                 placeholder: "Search albums…",
@@ -405,11 +389,42 @@ fn LibraryToolbar() -> Element {
     }
 }
 
+/// Refresh and Settings, at the right of every toolbar, in the same place.
+#[component]
+fn ToolbarActions() -> Element {
+    let mut view = use_context::<Signal<View>>();
+    let catalog = use_context::<Signal<Catalog>>();
+    let client = use_client();
+    let popups = use_context::<Popups>();
+    let server = use_context::<Server>();
+    let sync = use_context::<LibrarySync>();
+    let refreshing = (server.refreshing)();
+    let busy =
+        matches!(catalog(), Catalog::Loading { .. }) || refreshing || (sync.state)().running();
+    let in_settings = view() == View::Settings;
+    rsx! {
+        button { class: "icon-button", class: if refreshing { "spinning" },
+            title: if refreshing { "Updating the library…" } else { "Refresh library" },
+            disabled: busy,
+            onclick: move |_| {
+                consume_context::<Background>().spawn(catalog::refresh(client.clone(), catalog, popups));
+            },
+            Svg { icon: Icon::Refresh }
+        }
+        // In Settings it shows as pressed, and takes you back to the albums.
+        button { class: "icon-button toggle", title: "Settings",
+            aria_pressed: "{in_settings}",
+            onclick: move |_| view.set(if in_settings { View::Albums } else { View::Settings }),
+            Svg { icon: Icon::Settings }
+        }
+    }
+}
+
 #[component]
 fn BackToolbar() -> Element {
     let mut view = use_context::<Signal<View>>();
     rsx! {
-        Toolbar { logo: false,
+        Toolbar { logo: false, status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
             button { class: "back", onclick: move |_| view.set(View::Albums),
                 Svg { icon: Icon::Back } "Albums"
             }
@@ -464,7 +479,8 @@ fn OfflineSettings() -> Element {
     let catalog = use_context::<Signal<Catalog>>();
     use_hook({
         let offline = offline.clone();
-        move || spawn(sync.refresh_usage(offline))
+        // While a sync runs, it keeps the figures current itself.
+        move || (!sync.state.peek().running()).then(|| spawn(sync.refresh_usage(offline)))
     });
     if offline.store().is_none() {
         return rsx! {
@@ -491,17 +507,17 @@ fn OfflineSettings() -> Element {
         ),
         _ => None,
     };
-    let status = match &state {
-        SyncState::Idle => None,
-        SyncState::Listing(n) => Some(format!("Listing… {} songs", count(*n))),
-        SyncState::Downloading { done, total, .. } => Some(format!(
-            "Downloading {} of {}…",
-            count(*done),
-            count(*total)
-        )),
-        SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
+    let status = sync_status(&state, (server.refreshing)(), (sync.listed)()).or_else(|| {
+        usage
+            .as_ref()
+            .filter(|u| u.metadata_synced && u.songs > 0 && u.offline == u.songs)
+            .map(|_| "Up to date".to_owned())
+    });
+    // During downloads, from the bytes the sync reports (no disk walk).
+    let local = match state {
+        SyncState::Downloading { bytes, .. } => Some(bytes),
+        _ => usage.as_ref().map(|u| u.bytes),
     };
-    let local = usage.as_ref().map(|u| u.bytes);
     let pct = match (local, synced) {
         (Some(local), Some(synced)) if synced > 0 => {
             Some((local as f64 / synced as f64 * 100.0).min(100.0))
@@ -536,11 +552,91 @@ fn OfflineSettings() -> Element {
                 }
             }
             div { class: "actions",
-                button { class: "primary sync-now", disabled: state.running(),
+                button { class: "primary sync-now",
+                    disabled: state.running() || (server.refreshing)(),
                     onclick: move |_| {
-                        spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
+                        consume_context::<Background>().spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
                     },
                     if started { "Sync now" } else { "Sync" }
+                }
+                if state.running() || (server.refreshing)() {
+                    button { class: "stop-sync", onclick: move |_| sync.stop(), "Stop" }
+                }
+            }
+        }
+    }
+}
+
+/// What's syncing, in a few words: a metadata sync (`refreshing`, with songs
+/// listed so far) or the file sync's state. `None` when nothing is.
+fn sync_status(state: &SyncState, refreshing: bool, listed: usize) -> Option<String> {
+    match state {
+        SyncState::Downloading { done, total, .. } => Some(format!(
+            "Downloading {} of {}…",
+            count(*done),
+            count(*total)
+        )),
+        SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
+        _ if refreshing || *state == SyncState::Listing => Some(if listed > 0 {
+            format!("Updating the library… {} songs", count(listed))
+        } else {
+            "Updating the library…".to_owned()
+        }),
+        _ => None,
+    }
+}
+
+/// In every toolbar's status slot while something syncs: "Updating library…" during a
+/// metadata sync, "Syncing 120 / 5,784" (with a progress fill) during a file
+/// sync, which it can stop, and "Sync stopped" after one failed. Opens
+/// Settings, which has the details.
+#[component]
+fn SyncIndicator() -> Element {
+    let sync = use_context::<LibrarySync>();
+    let server = use_context::<Server>();
+    let mut view = use_context::<Signal<View>>();
+    let state = (sync.state)();
+    let refreshing = (server.refreshing)();
+    let detail = sync_status(&state, refreshing, (sync.listed)()).unwrap_or_default();
+    let (label, fill, icon, failed) = match &state {
+        SyncState::Downloading { done, total, .. } => (
+            format!("Syncing {} / {}", count(*done), count(*total)),
+            (*total > 0).then(|| *done as f64 / *total as f64 * 100.0),
+            Icon::Refresh,
+            false,
+        ),
+        SyncState::Failed(_) => ("Sync stopped".to_owned(), None, Icon::Warning, true),
+        _ if refreshing || state == SyncState::Listing => {
+            ("Updating library…".to_owned(), None, Icon::Refresh, false)
+        }
+        // Nothing syncing: the same space says whether the server is reachable.
+        _ if (server.unreachable)() => {
+            return rsx! {
+                span { class: "offline-badge",
+                    title: "Can't reach the server: showing the saved library",
+                    Svg { icon: Icon::Offline }
+                    "Offline"
+                }
+            };
+        }
+        _ => return rsx! {},
+    };
+    rsx! {
+        div { class: "sync-pill", class: if failed { "failed" } else { "running" },
+            role: "status",
+            // A control, not part of the titlebar's drag area.
+            onmousedown: |e| e.stop_propagation(),
+            ondoubleclick: |e| e.stop_propagation(),
+            style: fill.map(|f| format!("--fill: {f:.1}%")),
+            button { class: "sync-pill-main", title: "{detail}",
+                onclick: move |_| view.set(View::Settings),
+                Svg { icon }
+                span { class: "sync-pill-label", "{label}" }
+            }
+            if state.running() || refreshing {
+                button { class: "sync-pill-stop", title: "Stop syncing",
+                    onclick: move |_| sync.stop(),
+                    Svg { icon: Icon::Stop }
                 }
             }
         }
@@ -590,7 +686,7 @@ fn AlbumGrid() -> Element {
                 LoadFailed {
                     what: "the library",
                     on_retry: move |_| {
-                        spawn(catalog::refresh(client.clone(), catalog, popups));
+                        consume_context::<Background>().spawn(catalog::refresh(client.clone(), catalog, popups));
                     },
                 }
             };
@@ -1057,6 +1153,35 @@ mod tests {
         assert_eq!(super::count(999), "999");
         assert_eq!(super::count(4321), "4,321");
         assert_eq!(super::count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn describes_what_is_syncing() {
+        use crate::offline::SyncState;
+        let status = super::sync_status;
+        assert_eq!(status(&SyncState::Idle, false, 0), None);
+        assert_eq!(
+            status(&SyncState::Idle, true, 3500).as_deref(),
+            Some("Updating the library… 3,500 songs")
+        );
+        assert_eq!(
+            status(&SyncState::Listing, false, 0).as_deref(),
+            Some("Updating the library…")
+        );
+        let downloading = SyncState::Downloading {
+            done: 1234,
+            total: 5784,
+            bytes: 1,
+        };
+        // Downloading wins over a Refresh running alongside.
+        assert_eq!(
+            status(&downloading, true, 10).as_deref(),
+            Some("Downloading 1,234 of 5,784…")
+        );
+        assert_eq!(
+            status(&SyncState::Failed("Disk full.".into()), false, 0).as_deref(),
+            Some("Sync stopped: Disk full.")
+        );
     }
 
     #[test]

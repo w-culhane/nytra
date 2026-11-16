@@ -72,11 +72,23 @@ pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popup
             total: None,
         });
     }
-    let result = match store {
-        Some(store) => crate::offline::sync_metadata(&client, store, server, catalog, |_| {})
-            .await
-            .map(drop),
-        None => fetch_albums(&client, catalog, showing).await,
+    let result = match (store, try_consume_context::<LibrarySync>()) {
+        (Some(store), Some(sync)) => {
+            let stop = sync.begin();
+            match crate::offline::sync_metadata(&client, store, server, catalog, sync, Some(stop))
+                .await
+            {
+                Some(result) => result.map(drop),
+                None => {
+                    tracing::info!("refresh stopped");
+                    if !matches!(*catalog.peek(), Catalog::Ready(_)) {
+                        catalog.set(Catalog::Failed);
+                    }
+                    Ok(())
+                }
+            }
+        }
+        _ => fetch_albums(&client, catalog, showing).await,
     };
     server.refreshing.set(false);
     // The songs known changed, and with them Settings' estimate.

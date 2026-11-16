@@ -86,6 +86,8 @@ button.danger { background: #c3423f; color: #ffffff; }
 /* Icon buttons are secondary buttons too, as in soltra: dark glyph on gray. */
 .icon-button { width: var(--control-h); padding: 0; }
 .icon-button.flat { background: transparent; color: var(--muted); }
+/* Pressed: the page it opens is the one shown. */
+.icon-button.toggle[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
 /* iced text_input: base background, strong border; text-colored border on
@@ -160,6 +162,13 @@ input:focus-visible { outline: none; }
 .toolbar .drag-space { flex: 1 0 48px; align-self: stretch; }
 .toolbar .tools.grow + .drag-space { display: none; }
 .toolbar .tools.actions { flex: none; }
+/* The sync status's own space, the same width on every view, so Refresh and
+   Settings never move; the pill sits at its right end, next to them. */
+.toolbar .status-slot { flex: none; width: 210px; height: 22px; display: flex; justify-content: flex-end;
+  align-items: center; min-width: 0; }
+.status-slot > * { max-width: 100%; }
+.sync-pill-main { min-width: 0; }
+.sync-pill-label { overflow: hidden; text-overflow: ellipsis; }
 .logo { width: 26px; height: 26px; flex: none; margin: 0 2px; -webkit-user-select: none; user-select: none; }
 .window-controls { display: flex; gap: 2px; }
 .window-controls .icon { width: 14px; height: 14px; }
@@ -290,6 +299,30 @@ input:focus-visible { outline: none; }
   padding: 0 10px; border-radius: 11px; white-space: nowrap; color: var(--muted);
   background: color-mix(in srgb, var(--text) 10%, transparent); }
 .offline-badge .icon { width: 14px; height: 14px; }
+/* While a sync runs (every toolbar): what it's doing, how far (a fill behind
+   the text), and a stop button. Opens Settings. */
+.sync-pill { display: flex; align-items: center; height: 22px; border-radius: 11px;
+  font-size: 12px; white-space: nowrap; color: var(--text); overflow: hidden;
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--accent) 35%, transparent) var(--fill, 0%),
+    color-mix(in srgb, var(--text) 10%, transparent) var(--fill, 0%)); }
+.sync-pill button { height: 22px; background: transparent; color: inherit; border-radius: 0; }
+.sync-pill-main { gap: 6px; padding: 0 10px; }
+.sync-pill-main:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.sync-pill .icon { width: 13px; height: 13px; }
+.sync-pill.running .sync-pill-main .icon { animation: spin 1.2s linear infinite; }
+.sync-pill-label { font-variant-numeric: tabular-nums; }
+.sync-pill-stop { width: 26px; padding: 0; margin-left: -4px; }
+.sync-pill-stop:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 14%, transparent); }
+.sync-pill-stop .icon { width: 10px; height: 10px; fill: currentColor; }
+.sync-pill.failed { color: #e8a33d; background: color-mix(in srgb, #e8a33d 16%, transparent); }
+/* Refresh while the library updates. */
+.icon-button.spinning:disabled { opacity: 1; }
+.icon-button.spinning .icon { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .sync-pill.running .sync-pill-main .icon, .icon-button.spinning .icon { animation: none; }
+}
 .actions .icon { width: 15px; height: 15px; }
 .actions .primary .icon { fill: currentColor; }
 
