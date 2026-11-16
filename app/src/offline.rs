@@ -62,6 +62,33 @@ pub struct Server {
     pub refreshing: Signal<bool>,
 }
 
+/// How often to check whether an unreachable server is back.
+const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// While the server is unreachable, pings it now and then; once it answers,
+/// refreshes the library, which also clears the Offline state. (Album pages
+/// prefer saved copies while offline and so never find out on their own.)
+pub async fn watch_reconnect(
+    client: Client,
+    server: Server,
+    catalog: Signal<crate::catalog::Catalog>,
+    popups: Popups,
+) {
+    loop {
+        tokio::time::sleep(RECONNECT_EVERY).await;
+        if !*server.unreachable.peek() || *server.refreshing.peek() {
+            continue;
+        }
+        match client.ping().await {
+            Ok(()) => {
+                tracing::info!("server reachable again");
+                crate::catalog::load(client.clone(), catalog, popups).await;
+            }
+            Err(e) => tracing::debug!("still offline: {e}"),
+        }
+    }
+}
+
 /// Albums being downloaded: album id → (songs done, songs total).
 #[derive(Clone, Copy)]
 pub struct Downloads(pub Signal<HashMap<String, (usize, usize)>>);

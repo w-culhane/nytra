@@ -12,7 +12,7 @@ use subsonic::{AlbumListType, Client, Credentials, Song};
 use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
-use crate::offline::{Downloads, Offline, Server, download, load_album, to_tracks, use_offline};
+use crate::offline::{self, Downloads, Offline, Server, download, load_album, to_tracks, use_offline};
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
     Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
@@ -309,7 +309,7 @@ pub fn Shell() -> Element {
         let client = client.clone();
         move || Offline::open(&client)
     });
-    use_context_provider(|| Server {
+    let server = use_context_provider(|| Server {
         unreachable: Signal::new(false),
         refreshing: Signal::new(false),
     });
@@ -319,6 +319,10 @@ pub fn Shell() -> Element {
             done: 0,
             total: None,
         })
+    });
+    use_hook({
+        let client = client.clone();
+        || spawn(offline::watch_reconnect(client, server, catalog, popups))
     });
     use_hook(|| spawn(catalog::load(client, catalog, popups)));
     rsx! {
