@@ -114,13 +114,24 @@ pub fn use_offline() -> Offline {
 /// Queue entries for `songs`: downloaded files where there are some, else
 /// streams from the server.
 pub fn to_tracks(client: &Client, offline: &Offline, songs: &[Song]) -> Vec<Track> {
+    let files: Vec<_> = songs.iter().map(|s| local_uri(offline, &s.id)).collect();
+    tracks_from(client, songs, &files)
+}
+
+/// The song's downloaded file, as a `file://` URI.
+pub fn local_uri(offline: &Offline, song_id: &str) -> Option<String> {
+    offline.store()?.local_uri(song_id)
+}
+
+/// Queue entries for `songs`, given each one's downloaded file (if any).
+pub fn tracks_from(client: &Client, songs: &[Song], files: &[Option<String>]) -> Vec<Track> {
     songs
         .iter()
-        .map(|s| Track {
+        .zip(files)
+        .map(|(s, file)| Track {
             song: s.clone(),
-            stream_url: offline
-                .store()
-                .and_then(|store| store.local_uri(&s.id))
+            stream_url: file
+                .clone()
                 .unwrap_or_else(|| client.stream_url(&s.id).to_string()),
         })
         .collect()

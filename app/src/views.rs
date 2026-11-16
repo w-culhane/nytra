@@ -13,7 +13,7 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Downloads, Offline, Server, download, load_album, to_tracks, use_offline,
+    self, Downloads, Offline, Server, download, load_album, to_tracks, tracks_from, use_offline,
 };
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
@@ -581,6 +581,23 @@ fn AlbumDetail(id: String) -> Element {
         }
     });
 
+    // What's downloaded, looked up (SQLite, and a check that each file is
+    // there) only when the album loads or a download starts, progresses or ends.
+    let saved = use_memo({
+        let offline = offline.clone();
+        move || {
+            let _ = downloads.0.read();
+            let binding = loaded.read();
+            let Some(Ok(a)) = &*binding else {
+                return None;
+            };
+            let store = offline.store()?;
+            let files: Vec<_> = a.song.iter().map(|s| store.local_uri(&s.id)).collect();
+            let counts = store.album_downloads(&a.album.id).unwrap_or_default();
+            Some((files, counts))
+        }
+    });
+
     let binding = loaded.read();
     let a = match &*binding {
         // Shown only if loading takes a moment (CSS delay), so fast loads don't flash.
@@ -590,11 +607,12 @@ fn AlbumDetail(id: String) -> Element {
         }
         Some(Ok(a)) => a,
     };
-    // Read so that finished downloads re-render the page (tracks become files).
     let downloading = downloads.0.read().get(&a.album.id).copied();
-    let tracks = to_tracks(&client, &offline, &a.song);
-    let download_button = offline.store().map(|store| {
-        let saved = store.album_downloads(&a.album.id).unwrap_or_default();
+    let saved = saved.read();
+    let no_files = vec![None; a.song.len()];
+    let files = saved.as_ref().map_or(&no_files, |(files, _)| files);
+    let tracks = tracks_from(&client, &a.song, files);
+    let download_button = saved.as_ref().map(|&(_, saved)| {
         let complete = saved.1 > 0 && saved.0 == saved.1 && saved.1 == a.song.len();
         match downloading {
             Some((done, total)) => rsx! {
