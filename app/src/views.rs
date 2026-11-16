@@ -163,7 +163,7 @@ pub fn PopupLayer() -> Element {
     rsx! {
         div { class: "popup-layer",
             onkeydown: move |e: KeyboardEvent| {
-                if e.key() == Key::Escape {
+                if e.key() == Key::Named(NamedKey::Escape) {
                     e.prevent_default();
                     close();
                 }

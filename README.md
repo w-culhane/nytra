@@ -13,7 +13,7 @@ A desktop [Navidrome](https://www.navidrome.org/) client built with [Dioxus](htt
 ## Setup (Fedora)
 
 ```sh
-sudo dnf install webkit2gtk4.1-devel libsoup3-devel libxdo-devel gstreamer1-devel \
+sudo dnf install webkit2gtk4.1-devel libsoup3-devel gstreamer1-devel \
   gstreamer1-plugins-base gstreamer1-plugins-good   # playback (+ -bad/-libav for more codecs)
 cargo install dioxus-cli   # optional: `dx serve` for hot reload
 ```

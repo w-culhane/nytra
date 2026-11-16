@@ -49,16 +49,16 @@ pub fn Dropdown(
                     open.toggle();
                 },
                 onkeydown: move |e: KeyboardEvent| match e.key() {
-                    Key::ArrowDown | Key::ArrowUp => {
+                    Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::ArrowUp) => {
                         e.prevent_default();
-                        let down = e.key() == Key::ArrowDown;
+                        let down = e.key() == Key::Named(NamedKey::ArrowDown);
                         if open() {
                             highlighted.set(step(highlighted(), down));
                         } else {
                             pick(step(selected, down));
                         }
                     }
-                    Key::Enter if open() => {
+                    Key::Named(NamedKey::Enter) if open() => {
                         e.prevent_default();
                         pick(highlighted());
                     }
@@ -66,7 +66,7 @@ pub fn Dropdown(
                         e.prevent_default();
                         pick(highlighted());
                     }
-                    Key::Escape if open() => {
+                    Key::Named(NamedKey::Escape) if open() => {
                         e.prevent_default();
                         open.set(false);
                     }
@@ -117,7 +117,7 @@ pub fn SearchField(value: String, placeholder: String, on_input: EventHandler<St
                 value: "{value}",
                 oninput: move |e| on_input.call(e.value()),
                 onkeydown: move |e: KeyboardEvent| {
-                    if e.key() == Key::Escape && searching {
+                    if e.key() == Key::Named(NamedKey::Escape) && searching {
                         e.prevent_default();
                         on_input.call(String::new());
                     }
