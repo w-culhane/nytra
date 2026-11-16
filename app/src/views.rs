@@ -582,13 +582,11 @@ fn AlbumDetail(id: String) -> Element {
             }
         }
     };
-    // Above the title, "ALBUM · 2010"; below the tags, short facts that suit the
-    // narrow column: when it came out, the label, and its size.
-    let kicker = [album::release_label(&a.album).map(str::to_string), album::year(&a.album).map(|y| y.to_string())]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
+    // Above the title, the release type as a colour-coded badge and the year;
+    // below the tags, short facts that suit the narrow column: when it came
+    // out, the label, and its size.
+    let release = album::release_label(&a.album);
+    let year = album::year(&a.album);
     let genres = album::genres(&a.album);
     let n = a.album.song_count;
     let mut facts = album::release_lines(&a.album);
@@ -612,8 +610,13 @@ fn AlbumDetail(id: String) -> Element {
                 Cover { client: client.clone(), cover: a.album.cover_art.clone(), size: 600 }
                 div { class: "album-info",
                     div { class: "album-heading",
-                        if !kicker.is_empty() {
-                            div { class: "album-kicker", "{kicker}" }
+                        if release.is_some() || year.is_some() {
+                            div { class: "album-kicker",
+                                if let Some(release) = release {
+                                    span { class: "release-type {release.to_ascii_lowercase()}", "{release}" }
+                                }
+                                if let Some(year) = year { span { "{year}" } }
+                            }
                         }
                         h1 { "{a.album.name}" }
                         if let Some(artist) = &a.album.artist {

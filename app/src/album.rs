@@ -46,8 +46,15 @@ pub fn release_lines(album: &Album) -> Vec<String> {
         (None, Some(year)) => Some(format!("in {year}")),
         _ => None,
     };
-    let labels: Vec<&str> =
-        album.record_labels.iter().map(|l| l.name.trim()).filter(|n| !n.is_empty()).collect();
+    // MusicBrainz names placeholders in brackets: "[no label]" marks a
+    // self-release, "[unknown]" a gap. Neither is a label to name.
+    let placeholder = |n: &str| n.starts_with('[') && n.ends_with(']');
+    let labels: Vec<&str> = album
+        .record_labels
+        .iter()
+        .map(|l| l.name.trim())
+        .filter(|n| !n.is_empty() && !placeholder(n))
+        .collect();
     let on = (!labels.is_empty()).then(|| format!("on {}", labels.join(", ")));
     let mut lines = Vec::new();
     if when.is_some() || on.is_some() {
@@ -231,6 +238,18 @@ mod tests {
             ["Released in 1997 on Rhino"]
         );
         assert_eq!(lines(json!({ "recordLabels": [{ "name": "Rhino" }] })), ["Released on Rhino"]);
+        // No label (none listed, a blank name, or MusicBrainz's "[no label]"
+        // for a self-release): no "on …" at all.
+        let day = json!({ "year": 2017, "month": 5, "day": 26 });
+        assert_eq!(lines(json!({ "originalReleaseDate": day })), ["Released May 26, 2017"]);
+        assert_eq!(
+            lines(json!({ "originalReleaseDate": day, "recordLabels": [{ "name": " " }] })),
+            ["Released May 26, 2017"]
+        );
+        assert_eq!(
+            lines(json!({ "originalReleaseDate": day, "recordLabels": [{ "name": "[no label]" }] })),
+            ["Released May 26, 2017"]
+        );
         assert!(lines(json!({ "originalReleaseDate": {}, "releaseDate": {} })).is_empty());
     }
 

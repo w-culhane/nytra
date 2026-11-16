@@ -17,6 +17,12 @@
   --border: #50545d;    /* iced background.strong: field borders */
   --backdrop: .7;       /* album page's blurred cover: opacity, */
   --backdrop-brightness: .6; /* and brightness, darker in dark mode */
+  /* Release types: Album, EP, Single, Compilation, Soundtrack. */
+  --type-album: #74a8ff;
+  --type-ep: #5fd39a;
+  --type-single: #f2b45a;
+  --type-compilation: #c795f5;
+  --type-soundtrack: #4fcfd6;
 
   --edge: 12px;         /* window padding */
   --section: 10px;      /* between page sections */
@@ -44,6 +50,11 @@
   --border: #cecece;    /* background.strong */
   --backdrop: .4;
   --backdrop-brightness: 1.1;
+  --type-album: #1f5fd1;
+  --type-ep: #12804a;
+  --type-single: #a8630a;
+  --type-compilation: #7d3cc4;
+  --type-soundtrack: #0e7f87;
   color-scheme: light;
 }
 
@@ -234,8 +245,17 @@ input:focus-visible { outline: none; }
 .album-info { flex: none; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 /* Release type and year, then the title and artist: the column's focal point. */
 .album-heading { display: flex; flex-direction: column; gap: 3px; }
-.album-kicker { font-size: 12px; font-weight: 600; letter-spacing: .08em;
-  text-transform: uppercase; color: var(--muted); }
+.album-kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 2px;
+  font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); }
+/* Each kind of release has its own colour: the text in it, on a faint tint. */
+.release-type { --type: var(--muted); color: var(--type); padding: 1px 7px; border-radius: 4px;
+  background: color-mix(in srgb, var(--type) 18%, transparent); }
+.release-type.album { --type: var(--type-album); }
+.release-type.ep { --type: var(--type-ep); }
+.release-type.single { --type: var(--type-single); }
+.release-type.compilation { --type: var(--type-compilation); }
+.release-type.soundtrack { --type: var(--type-soundtrack); }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 .album-artist { font-size: 17px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
