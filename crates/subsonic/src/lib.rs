@@ -324,6 +324,40 @@ impl Client {
         }
     }
 
+    /// Every song, fetched [`PAGE`] at a time through `search3` with an empty
+    /// query (Navidrome and other OpenSubsonic servers list everything for it).
+    /// `progress` gets the number loaded so far after each page.
+    pub async fn all_songs(&self, mut progress: impl FnMut(usize)) -> Result<Vec<Song>> {
+        let mut all = Vec::new();
+        loop {
+            let offset = all.len().to_string();
+            let page: SearchResult = self
+                .call(
+                    "search3",
+                    Some("searchResult3"),
+                    &[
+                        ("query", ""),
+                        ("songCount", &PAGE.to_string()),
+                        ("songOffset", &offset),
+                        ("artistCount", "0"),
+                        ("albumCount", "0"),
+                    ],
+                )
+                .await?;
+            let last = page.song.len() < PAGE as usize;
+            all.extend(page.song);
+            progress(all.len());
+            if last {
+                return Ok(all);
+            }
+        }
+    }
+
+    /// Whether the server is scanning its library (its listings may be partial).
+    pub async fn scan_status(&self) -> Result<ScanStatus> {
+        self.call("getScanStatus", Some("scanStatus"), &[]).await
+    }
+
     pub async fn search(&self, query: &str) -> Result<SearchResult> {
         self.call("search3", Some("searchResult3"), &[("query", query)])
             .await

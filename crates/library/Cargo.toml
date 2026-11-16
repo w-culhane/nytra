@@ -13,6 +13,7 @@ tracing.workspace = true
 url.workspace = true
 md5.workspace = true
 tokio = { version = "1", features = ["fs", "io-util"] }
+futures-util = "0.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [dev-dependencies]

@@ -1,0 +1,642 @@
+//! Whole-library sync: makes the saved library match the server's.
+//!
+//! A sync lists every album and song (a dozen requests even for thousands of
+//! songs), then in one transaction:
+//!
+//! - adds new albums and songs,
+//! - updates changed metadata (fixed tags) without downloading anything again,
+//! - forgets songs whose audio changed (see [`audio_key`]), so they're downloaded again,
+//! - deletes albums and songs the server no longer has, with their files and covers.
+//!
+//! Then it downloads every song that has no file yet, newest albums first, and
+//! each album's cover. A sync can be stopped at any point (each file is saved
+//! atomically) and the next one carries on where it stopped.
+//!
+//! Nothing is changed unless the listing is complete: not while the server is
+//! scanning, and not when it lists fewer songs than its albums hold.
+
+use std::collections::{HashMap, HashSet};
+
+use futures_util::{StreamExt, stream};
+use rusqlite::{OptionalExtension, params};
+use subsonic::{Album, Client, Song};
+
+use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, now};
+
+/// What a downloaded file was made from: when the server's song no longer
+/// matches, the audio itself changed (re-encoded, replaced) and the file is
+/// downloaded again. Tags aren't part of it: the app shows metadata from the
+/// database, not from the files, so fixing them needs no new download.
+pub fn audio_key(song: &Song) -> String {
+    let n = |v: Option<u32>| v.map(|v| v.to_string()).unwrap_or_default();
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        song.suffix.as_deref().unwrap_or_default(),
+        n(song.duration),
+        n(song.bit_rate),
+        n(song.sampling_rate),
+        n(song.bit_depth),
+        n(song.channel_count),
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncOptions {
+    /// Bitrate of Opus files (see [`encoding`]).
+    pub kbps: u32,
+    /// Download at most this many songs (smoke tests); the metadata is always
+    /// synced in full.
+    pub limit: Option<usize>,
+    /// Songs downloaded at once (each one is a transcode on the server).
+    pub parallel: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncProgress {
+    /// Listing the server's songs: how many so far.
+    Listing { songs: usize },
+    /// Downloading: songs done (downloaded or skipped) of `total`, and bytes so far.
+    Downloading {
+        done: usize,
+        total: usize,
+        bytes: u64,
+    },
+}
+
+/// What a listing changed in the saved library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub added: usize,
+    /// Metadata changed (e.g. fixed tags).
+    pub updated: usize,
+    pub removed: usize,
+    /// Audio changed: the old file was deleted, to be downloaded again.
+    pub redownload: usize,
+}
+
+#[derive(Debug)]
+pub struct SyncReport {
+    pub changes: Changes,
+    /// The server's albums, as now saved.
+    pub albums: Vec<Album>,
+    pub downloaded: usize,
+    /// Songs the server failed to serve, with why; tried again next sync.
+    pub skipped: Vec<(Song, Error)>,
+}
+
+/// The offline library's size and state, for Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Songs in the saved library.
+    pub songs: usize,
+    /// Of those, downloaded.
+    pub offline: usize,
+    /// On disk: downloaded songs and covers.
+    pub bytes: u64,
+    /// Roughly how much the songs not downloaded yet will take.
+    pub remaining: u64,
+    /// When the last sync finished (Unix seconds).
+    pub last_sync: Option<i64>,
+}
+
+enum Job {
+    Cover(String),
+    Song { album_id: String, song: Box<Song> },
+}
+
+impl Store {
+    fn meta(&self, key: &str) -> Option<String> {
+        self.db()
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+            .inspect_err(|e| tracing::warn!("meta {key}: {e}"))
+            .ok()?
+    }
+
+    fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.db().execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Whether syncing has been started (by hand) for this library: from then
+    /// on the app syncs on its own.
+    pub fn sync_enabled(&self) -> bool {
+        self.meta("sync_enabled").as_deref() == Some("1")
+    }
+
+    pub fn set_sync_enabled(&self, on: bool) -> Result<()> {
+        self.set_meta("sync_enabled", if on { "1" } else { "0" })
+    }
+
+    /// When the last sync finished (Unix seconds).
+    pub fn last_sync(&self) -> Option<i64> {
+        self.meta("last_sync")?.parse().ok()
+    }
+
+    /// Lists the server's library, makes the saved library match it, and
+    /// downloads what's missing. `progress` is told how far it got.
+    ///
+    /// Fails without changing anything if the server is scanning or its
+    /// listing is incomplete. During downloads, a song the server won't serve
+    /// is skipped (and reported); failures that would hit every song (disk,
+    /// server unreachable, login refused) stop the sync.
+    pub async fn sync(
+        &self,
+        client: &Client,
+        options: &SyncOptions,
+        mut progress: impl FnMut(SyncProgress),
+    ) -> Result<SyncReport> {
+        if client.scan_status().await?.scanning {
+            return Err(Error::Scanning);
+        }
+        progress(SyncProgress::Listing { songs: 0 });
+        let albums = client.all_albums(|_| {}).await?;
+        let songs = client
+            .all_songs(|songs| progress(SyncProgress::Listing { songs }))
+            .await?;
+        let expected = albums.iter().map(|a| a.song_count as usize).sum();
+        if songs.len() < expected {
+            return Err(Error::Incomplete {
+                got: songs.len(),
+                expected,
+            });
+        }
+        // A scan that started meanwhile may have changed the listing midway.
+        if client.scan_status().await?.scanning {
+            return Err(Error::Scanning);
+        }
+        let changes = self.apply_listing(&albums, songs)?;
+        tracing::info!(?changes, "library listing saved");
+
+        self.forget_all_missing()?;
+        let jobs = self.jobs(options.limit)?;
+        let total = jobs
+            .iter()
+            .filter(|j| matches!(j, Job::Song { .. }))
+            .count();
+        let (mut done, mut downloaded, mut bytes) = (0, 0, 0);
+        let mut skipped = Vec::new();
+        progress(SyncProgress::Downloading { done, total, bytes });
+        let mut results = stream::iter(jobs)
+            .map(|job| self.run_job(client, job, options.kbps))
+            .buffer_unordered(options.parallel.max(1));
+        while let Some((song, result)) = results.next().await {
+            match (song, result) {
+                (_, Err(e)) if e.stops_downloads() => return Err(e),
+                (None, Err(e)) => tracing::warn!("couldn't save a cover: {e}"),
+                (None, Ok(_)) => {}
+                (Some(_), Ok(n)) => {
+                    downloaded += 1;
+                    bytes += n;
+                }
+                (Some(song), Err(e)) => {
+                    tracing::warn!(song = %song.title, "download skipped: {e}");
+                    skipped.push((song, e));
+                }
+            }
+            done = downloaded + skipped.len();
+            progress(SyncProgress::Downloading { done, total, bytes });
+        }
+        self.set_meta("last_sync", &now().to_string())?;
+        Ok(SyncReport {
+            changes,
+            albums,
+            downloaded,
+            skipped,
+        })
+    }
+
+    async fn run_job(&self, client: &Client, job: Job, kbps: u32) -> (Option<Song>, Result<u64>) {
+        match job {
+            Job::Cover(id) => (None, self.pin_cover(client, &id).await.map(|()| 0)),
+            Job::Song { album_id, song } => {
+                let result = self.download_song(client, &album_id, &song, kbps).await;
+                (Some(*song), result)
+            }
+        }
+    }
+
+    /// Makes the saved library match a complete listing of the server's.
+    /// Files of songs that are gone or whose audio changed are deleted, as are
+    /// covers no album uses anymore.
+    pub fn apply_listing(&self, albums: &[Album], songs: Vec<Song>) -> Result<Changes> {
+        let album_ids: HashSet<&str> = albums.iter().map(|a| a.id.as_str()).collect();
+        // Each album's songs in order: disc, then track (the listing's order is
+        // the server's, not the album's).
+        let mut by_album: HashMap<&str, Vec<&Song>> = HashMap::new();
+        for s in &songs {
+            match s.album_id.as_deref().filter(|id| album_ids.contains(id)) {
+                Some(id) => by_album.entry(id).or_default().push(s),
+                None => tracing::warn!(song = %s.title, "song outside any album; not saved"),
+            }
+        }
+        for list in by_album.values_mut() {
+            list.sort_by_key(|s| (s.disc_number.unwrap_or(1), s.track.unwrap_or(0)));
+        }
+
+        let mut changes = Changes::default();
+        let mut stale_files = Vec::new();
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let old_songs: HashMap<String, String> = {
+            let mut stmt = tx.prepare("SELECT id, json FROM song")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let old_files: HashMap<String, (String, String)> = {
+            let mut stmt = tx.prepare("SELECT song_id, name, audio FROM file")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let old_covers: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT json FROM album")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut covers = Vec::new();
+            for json in rows {
+                if let Some(c) = serde_json::from_str::<Album>(&json?)?.cover_art {
+                    covers.push(c);
+                }
+            }
+            covers
+        };
+
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS listed (id TEXT PRIMARY KEY); DELETE FROM listed;",
+        )?;
+        {
+            let mut album_upsert = tx.prepare(
+                "INSERT INTO album (id, json, has_songs) VALUES (?1, ?2, 1)
+                 ON CONFLICT (id) DO UPDATE SET json = excluded.json, has_songs = 1",
+            )?;
+            let mut song_upsert = tx.prepare(
+                "INSERT INTO song (id, album_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET album_id = excluded.album_id,
+                     pos = excluded.pos, json = excluded.json",
+            )?;
+            let mut listed = tx.prepare("INSERT OR IGNORE INTO listed (id) VALUES (?1)")?;
+            let mut forget = tx.prepare("DELETE FROM file WHERE song_id = ?1")?;
+            let mut record = tx.prepare("UPDATE file SET audio = ?2 WHERE song_id = ?1")?;
+            for a in albums {
+                album_upsert.execute(params![a.id, serde_json::to_string(a)?])?;
+                for (pos, s) in by_album
+                    .get(a.id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let json = serde_json::to_string(s)?;
+                    match old_songs.get(&s.id) {
+                        None => changes.added += 1,
+                        Some(old) if *old != json => changes.updated += 1,
+                        Some(_) => {}
+                    }
+                    song_upsert.execute(params![s.id, a.id, pos as i64, json])?;
+                    listed.execute([&s.id])?;
+                    if let Some((name, audio)) = old_files.get(&s.id) {
+                        let key = audio_key(s);
+                        if audio.is_empty() {
+                            // Downloaded before keys were recorded: take it as current.
+                            record.execute([&s.id, &key])?;
+                        } else if *audio != key {
+                            forget.execute([&s.id])?;
+                            stale_files.push(name.clone());
+                            changes.redownload += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (id, (name, _)) in &old_files {
+            if !old_songs.contains_key(id) {
+                continue;
+            }
+            let still: bool = tx
+                .query_row("SELECT 1 FROM listed WHERE id = ?1", [id], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if !still {
+                stale_files.push(name.clone());
+            }
+        }
+        changes.removed = tx.execute(
+            "DELETE FROM song WHERE id NOT IN (SELECT id FROM listed)",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM file WHERE song_id NOT IN (SELECT id FROM song)",
+            [],
+        )?;
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS listed_album (id TEXT PRIMARY KEY); DELETE FROM listed_album;")?;
+        {
+            let mut listed = tx.prepare("INSERT OR IGNORE INTO listed_album (id) VALUES (?1)")?;
+            for a in albums {
+                listed.execute([&a.id])?;
+            }
+        }
+        tx.execute_batch(
+            "DELETE FROM album WHERE id NOT IN (SELECT id FROM listed_album);
+             DELETE FROM listed; DELETE FROM listed_album;",
+        )?;
+        tx.commit()?;
+        drop(db);
+
+        for name in stale_files {
+            self.remove_file(&name);
+        }
+        let covers: HashSet<&str> = albums
+            .iter()
+            .filter_map(|a| a.cover_art.as_deref())
+            .collect();
+        for old in old_covers.iter().filter(|c| !covers.contains(c.as_str())) {
+            let path = self.covers.join(Self::cover_name(old, PINNED_COVER_SIZE));
+            if path.is_file()
+                && let Err(e) = std::fs::remove_file(&path)
+            {
+                tracing::warn!("couldn't delete {}: {e}", path.display());
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Forgets downloads whose files are gone (deleted by hand).
+    fn forget_all_missing(&self) -> Result<()> {
+        let files: Vec<(String, String)> = {
+            let db = self.db();
+            let mut stmt = db.prepare("SELECT song_id, name FROM file")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (song_id, name) in files {
+            if !self.tracks.join(&name).is_file() {
+                tracing::info!("{name} is gone; it will be downloaded again");
+                self.db()
+                    .execute("DELETE FROM file WHERE song_id = ?1", [&song_id])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What's left to download, newest albums first: each album's cover (if
+    /// not kept yet) and its songs without a file. At most `limit` songs.
+    fn jobs(&self, limit: Option<usize>) -> Result<Vec<Job>> {
+        let mut albums = self.albums()?;
+        albums.sort_by(|a, b| b.created.cmp(&a.created));
+        let db = self.db();
+        let mut missing = db.prepare(
+            "SELECT song.json FROM song LEFT JOIN file ON file.song_id = song.id
+             WHERE song.album_id = ?1 AND file.song_id IS NULL ORDER BY song.pos",
+        )?;
+        let (mut jobs, mut songs) = (Vec::new(), 0);
+        for a in albums {
+            if limit.is_some_and(|l| songs >= l) {
+                break;
+            }
+            if let Some(cover) = &a.cover_art
+                && !self
+                    .covers
+                    .join(Self::cover_name(cover, PINNED_COVER_SIZE))
+                    .is_file()
+            {
+                jobs.push(Job::Cover(cover.clone()));
+            }
+            for json in missing.query_map([&a.id], |r| r.get::<_, String>(0))? {
+                if limit.is_some_and(|l| songs >= l) {
+                    break;
+                }
+                let song: Song = serde_json::from_str(&json?)?;
+                jobs.push(Job::Song {
+                    album_id: a.id.clone(),
+                    song: Box::new(song),
+                });
+                songs += 1;
+            }
+        }
+        Ok(jobs)
+    }
+
+    /// The offline library's size and state. Reads every song and lists the
+    /// covers: call off the UI thread.
+    pub fn usage(&self, kbps: u32) -> Result<Usage> {
+        let mut usage = Usage {
+            last_sync: self.last_sync(),
+            ..Usage::default()
+        };
+        {
+            let db = self.db();
+            let (songs, offline, bytes): (i64, i64, i64) = db.query_row(
+                "SELECT (SELECT count(*) FROM song), count(*), coalesce(sum(bytes), 0)
+                 FROM file WHERE song_id IN (SELECT id FROM song)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            usage.songs = songs as usize;
+            usage.offline = offline as usize;
+            usage.bytes = bytes as u64;
+            let mut stmt = db.prepare(
+                "SELECT song.json FROM song LEFT JOIN file ON file.song_id = song.id
+                 WHERE file.song_id IS NULL",
+            )?;
+            for json in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let song: Song = serde_json::from_str(&json?)?;
+                usage.remaining += if encoding(&song, kbps).format == "raw" {
+                    song.size.unwrap_or_default()
+                } else {
+                    // Opus at `kbps`: kilobits per second → bytes.
+                    u64::from(song.duration.unwrap_or_default()) * u64::from(kbps) * 125
+                };
+            }
+        }
+        for entry in std::fs::read_dir(&self.covers)?.flatten() {
+            usage.bytes += entry.metadata().map_or(0, |m| m.len());
+        }
+        Ok(usage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::temp_store;
+
+    fn album(id: &str, created: &str, songs: u32) -> Album {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Album {id}"), "coverArt": format!("al-{id}"),
+            "created": created, "songCount": songs,
+        }))
+        .unwrap()
+    }
+
+    fn song(id: &str, album: &str, track: u32, title: &str, duration: u32) -> Song {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": title, "albumId": album, "track": track,
+            "suffix": "flac", "bitRate": 900, "duration": duration, "size": 30_000_000,
+        }))
+        .unwrap()
+    }
+
+    /// Pretends `song` was downloaded as it is now.
+    fn fake_file(store: &Store, song: &Song) {
+        let name = format!("{}.opus", song.id);
+        std::fs::write(store.tracks.join(&name), b"OggS").unwrap();
+        store
+            .db()
+            .execute(
+                "INSERT INTO file VALUES (?1, ?2, 'opus', 128, 4, 0, ?3)",
+                params![song.id, name, audio_key(song)],
+            )
+            .unwrap();
+    }
+
+    fn titles(store: &Store, album: &str) -> Vec<String> {
+        let a = store.album(album).unwrap().unwrap();
+        a.song.into_iter().map(|s| s.title).collect()
+    }
+
+    #[test]
+    fn listing_adds_updates_and_removes() {
+        let (store, dir) = temp_store("sync-listing");
+        let albums = [album("a", "2024", 2), album("b", "2025", 1)];
+        let songs = vec![
+            song("a2", "a", 2, "Second", 200),
+            song("a1", "a", 1, "First", 100),
+            song("b1", "b", 1, "Only", 300),
+        ];
+        let changes = store.apply_listing(&albums, songs.clone()).unwrap();
+        assert_eq!(
+            changes,
+            Changes {
+                added: 3,
+                ..Changes::default()
+            }
+        );
+        // In track order, not listing order.
+        assert_eq!(titles(&store, "a"), ["First", "Second"]);
+        for s in &songs {
+            fake_file(&store, s);
+        }
+        std::fs::write(store.covers.join("al-b-600"), b"x").unwrap();
+
+        // A tag fixed, an audio change, and album b gone.
+        let mut fixed = song("a1", "a", 1, "First (fixed)", 100);
+        let mut remastered = song("a2", "a", 2, "Second", 200);
+        remastered.duration = Some(201);
+        fixed.year = Some(1999);
+        let changes = store
+            .apply_listing(&albums[..1], vec![fixed, remastered])
+            .unwrap();
+        assert_eq!(
+            changes,
+            Changes {
+                added: 0,
+                updated: 2,
+                removed: 1,
+                redownload: 1
+            }
+        );
+        assert_eq!(titles(&store, "a"), ["First (fixed)", "Second"]);
+        // The tag fix keeps its file; the changed audio and the removed song lose theirs.
+        assert!(store.tracks.join("a1.opus").exists());
+        assert!(!store.tracks.join("a2.opus").exists());
+        assert!(!store.tracks.join("b1.opus").exists());
+        assert_eq!(store.album("b").unwrap(), None);
+        assert!(!store.covers.join("al-b-600").exists());
+        assert_eq!(store.album_downloads("a").unwrap(), (1, 2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn downloads_newest_albums_first_up_to_the_limit() {
+        let (store, dir) = temp_store("sync-jobs");
+        let albums = [album("old", "2020", 2), album("new", "2025", 2)];
+        let songs = vec![
+            song("o1", "old", 1, "o1", 60),
+            song("o2", "old", 2, "o2", 60),
+            song("n1", "new", 1, "n1", 60),
+            song("n2", "new", 2, "n2", 60),
+        ];
+        store.apply_listing(&albums, songs.clone()).unwrap();
+        fake_file(&store, &songs[2]);
+        let names = |jobs: Vec<Job>| -> Vec<String> {
+            jobs.into_iter()
+                .map(|j| match j {
+                    Job::Cover(c) => c,
+                    Job::Song { song, .. } => song.id,
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(store.jobs(None).unwrap()),
+            ["al-new", "n2", "al-old", "o1", "o2"]
+        );
+        assert_eq!(
+            names(store.jobs(Some(2)).unwrap()),
+            ["al-new", "n2", "al-old", "o1"]
+        );
+
+        let usage = store.usage(128).unwrap();
+        assert_eq!((usage.songs, usage.offline, usage.bytes), (4, 1, 4));
+        // Three minutes of Opus at 128 kbps.
+        assert_eq!(usage.remaining, 180 * 128 * 125);
+        assert_eq!(usage.last_sync, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sync_stays_off_until_enabled() {
+        let (store, dir) = temp_store("sync-enabled");
+        assert!(!store.sync_enabled());
+        store.set_sync_enabled(true).unwrap();
+        drop(store);
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
+        assert!(store.sync_enabled());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Syncs the real library's metadata and its newest two songs.
+    /// `scripts/with-env.sh cargo test -p library live_sync -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn live_sync() {
+        let client = Client::new(subsonic::Credentials {
+            server: std::env::var("NYTRA_SERVER").unwrap(),
+            username: std::env::var("NYTRA_USER").unwrap(),
+            password: std::env::var("NYTRA_PASS").unwrap(),
+        })
+        .unwrap();
+        let (store, dir) = temp_store("live-sync");
+        let options = SyncOptions {
+            kbps: 128,
+            limit: Some(2),
+            parallel: 2,
+        };
+        let mut last = None;
+        let report = store
+            .sync(&client, &options, |p| last = Some(p))
+            .await
+            .unwrap();
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert_eq!(report.downloaded, 2);
+        assert!(matches!(
+            last,
+            Some(SyncProgress::Downloading {
+                done: 2,
+                total: 2,
+                ..
+            })
+        ));
+        let usage = store.usage(128).unwrap();
+        println!("{:?}\n{usage:?}", report.changes);
+        assert_eq!(usage.songs, report.changes.added);
+        assert_eq!(usage.offline, 2);
+        assert!(usage.last_sync.is_some());
+        // Nothing changed on the server since: a second sync changes nothing.
+        let again = store.sync(&client, &options, |_| {}).await.unwrap();
+        assert_eq!(again.changes, Changes::default());
+        assert_eq!(store.usage(128).unwrap().offline, 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

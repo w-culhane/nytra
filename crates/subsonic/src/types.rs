@@ -171,8 +171,18 @@ pub struct Song {
     pub bit_rate: Option<u32>,
     pub suffix: Option<String>,
     pub content_type: Option<String>,
+    /// Bytes of the original file.
+    pub size: Option<u64>,
+    /// OpenSubsonic.
+    pub sampling_rate: Option<u32>,
+    /// OpenSubsonic.
+    pub bit_depth: Option<u32>,
+    /// OpenSubsonic.
+    pub channel_count: Option<u32>,
     pub cover_art: Option<String>,
     pub starred: Option<String>,
+    /// When it was added to the library (ISO 8601).
+    pub created: Option<String>,
     /// OpenSubsonic extension.
     pub replay_gain: Option<ReplayGain>,
 }
@@ -194,4 +204,10 @@ pub struct SearchResult {
     pub album: Vec<Album>,
     #[serde(default)]
     pub song: Vec<Song>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct ScanStatus {
+    #[serde(default)]
+    pub scanning: bool,
 }

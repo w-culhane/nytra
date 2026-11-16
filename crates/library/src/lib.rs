@@ -24,9 +24,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use subsonic::{Album, AlbumWithSongs, Client, Song};
 use tokio::io::AsyncWriteExt;
 
+mod sync;
+pub use sync::{SyncOptions, SyncProgress, SyncReport, Usage};
+
 const APP: &str = "nytra";
 /// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -38,6 +41,12 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Server(#[from] subsonic::Error),
+    /// The server is scanning its library, so its listings may be partial.
+    #[error("the server is scanning its library")]
+    Scanning,
+    /// The server listed fewer songs than its albums hold.
+    #[error("the server listed {got} of {expected} songs")]
+    Incomplete { got: usize, expected: usize },
 }
 
 impl Error {
@@ -47,6 +56,12 @@ impl Error {
             Self::Server(e) => e.describe(),
             Self::Io(e) => format!("Couldn't write to disk: {e}."),
             Self::Db(_) | Self::Json(_) => format!("The offline library is damaged ({self})."),
+            Self::Scanning => {
+                "The server is scanning its library. Nytra will sync once it's done.".into()
+            }
+            Self::Incomplete { got, expected } => format!(
+                "The server listed only {got} of its {expected} songs, so nothing was changed."
+            ),
         }
     }
 }
@@ -56,7 +71,9 @@ impl Error {
     fn stops_downloads(&self) -> bool {
         match self {
             Self::Server(e) => e.is_unreachable() || e.is_auth(),
-            Self::Io(_) | Self::Db(_) | Self::Json(_) => true,
+            Self::Io(_) | Self::Db(_) | Self::Json(_) | Self::Scanning | Self::Incomplete { .. } => {
+                true
+            }
         }
     }
 }
@@ -181,7 +198,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 1);
+    if version < 2 {
+        conn.execute_batch(
+            "BEGIN;
+             -- The song's audio when it was downloaded (see sync::audio_key); when the
+             -- server's differs, the file is downloaded again. '' = not recorded.
+             ALTER TABLE file ADD COLUMN audio TEXT NOT NULL DEFAULT '';
+             -- Settings and sync state: sync_enabled, last_sync (Unix seconds).
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
+    debug_assert_eq!(SCHEMA_VERSION, 2);
     Ok(())
 }
 
@@ -644,7 +673,7 @@ impl Store {
                 .download_song(client, &album.album.id, song, kbps)
                 .await
             {
-                Ok(()) => done += 1,
+                Ok(_) => done += 1,
                 Err(e) if e.stops_downloads() => return Err(e),
                 Err(e) => {
                     tracing::warn!(song = %song.title, "download skipped: {e}");
@@ -662,24 +691,35 @@ impl Store {
         album_id: &str,
         song: &Song,
         kbps: u32,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let enc = encoding(song, kbps);
         let name = format!("{}.{}", file_stem(&song.id), enc.ext);
         let url = client.transcoded_url(&song.id, enc.format, kbps);
         let resp = client.media(url.as_str()).await?;
         let bytes = save_media(resp, &self.tracks.join(&name)).await?;
         let kept = self.db().execute(
-            "INSERT INTO file (song_id, name, format, kbps, bytes, added)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM song WHERE id = ?1 AND album_id = ?7)
+            "INSERT INTO file (song_id, name, format, kbps, bytes, added, audio)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8
+             WHERE EXISTS (SELECT 1 FROM song WHERE id = ?1 AND album_id = ?7)
              ON CONFLICT (song_id) DO UPDATE SET name = excluded.name, format = excluded.format,
-                 kbps = excluded.kbps, bytes = excluded.bytes, added = excluded.added",
-            params![song.id, name, enc.format, kbps, bytes as i64, now(), album_id],
+                 kbps = excluded.kbps, bytes = excluded.bytes, added = excluded.added,
+                 audio = excluded.audio",
+            params![
+                song.id,
+                name,
+                enc.format,
+                kbps,
+                bytes as i64,
+                now(),
+                album_id,
+                sync::audio_key(song)
+            ],
         )?;
         if kept == 0 {
             // The album changed while this song downloaded and no longer has it.
             self.remove_file(&name);
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 
@@ -687,7 +727,7 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn temp_store(name: &str) -> (Store, PathBuf) {
+    pub(crate) fn temp_store(name: &str) -> (Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("nytra-library-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Store::open(&dir, &dir.join("cache")).unwrap(), dir)
@@ -712,7 +752,7 @@ mod tests {
         store
             .db()
             .execute(
-                "INSERT INTO file VALUES (?1, ?2, 'opus', 128, 4, 0)",
+                "INSERT INTO file VALUES (?1, ?2, 'opus', 128, 4, 0, '')",
                 params![song_id, name],
             )
             .unwrap();
