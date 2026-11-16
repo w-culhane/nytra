@@ -16,8 +16,8 @@ async fn wait_for(
     timeout(Duration::from_secs(20), async {
         loop {
             let e = rx.recv().await.expect("engine alive");
-            if let Event::Error(msg) = &e {
-                panic!("player error while waiting for {what}: {msg}");
+            if let Event::Error { title, detail } = &e {
+                panic!("player error while waiting for {what}: {title}: {detail}");
             }
             if pred(&e) {
                 return e;
@@ -158,4 +158,62 @@ async fn plays_seeks_and_advances() {
     if let Event::TrackChanged { index, .. } = e {
         assert_eq!(index, 2);
     }
+}
+
+/// A track that fails stops playback (no skipping); Next resumes with the rest.
+#[tokio::test]
+#[ignore]
+async fn error_stops_playback() {
+    let client = client();
+    let album = client
+        .album_list(AlbumListType::Newest, 1, 0)
+        .await
+        .unwrap()
+        .remove(0);
+    let good = client.album(&album.id).await.unwrap().song.remove(0);
+    let mut broken = good.clone();
+    broken.id = "nytra-test-missing-song".into();
+    broken.title = "Broken".into();
+    let track = |s: subsonic::Song| Track {
+        stream_url: client.stream_url(&s.id).to_string(),
+        song: s,
+    };
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: vec![track(broken), track(good.clone())],
+        start: 0,
+    });
+
+    let mut stopped = false;
+    let mut errored = false;
+    timeout(Duration::from_secs(20), async {
+        while !(stopped && errored) {
+            match rx.recv().await.expect("engine alive") {
+                Event::Error { title, .. } => {
+                    assert_eq!(title, "Couldn't play Broken");
+                    errored = true;
+                }
+                Event::StateChanged(PlaybackState::Stopped) => stopped = true,
+                Event::TrackChanged { index, .. } => assert_eq!(index, 0, "must not skip ahead"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("error + stop");
+
+    player.send(Command::Next);
+    let e = wait_for(&mut rx, "track 2", |e| {
+        matches!(e, Event::TrackChanged { .. })
+    })
+    .await;
+    let Event::TrackChanged { index, track } = e else {
+        unreachable!()
+    };
+    assert_eq!((index, track.song.id.as_str()), (1, good.id.as_str()));
+    wait_for(&mut rx, "playing track 2", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
 }

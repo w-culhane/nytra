@@ -52,7 +52,11 @@ pub enum Event {
     /// Emitted a few times a second while playing, and after a seek.
     Position(Duration),
     QueueChanged(Vec<Track>),
-    Error(String),
+    /// Something went wrong. Playback errors have already stopped playback.
+    Error {
+        title: String,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,7 +113,10 @@ pub fn spawn(output: Output) -> (PlayerHandle, UnboundedReceiver<Event>) {
                 Ok(engine) => engine.run(msg_rx),
                 Err(e) => {
                     tracing::error!("player unavailable: {e}");
-                    let _ = evt_tx.send(Event::Error(format!("audio unavailable: {e}")));
+                    let _ = evt_tx.send(Event::Error {
+                        title: "Audio unavailable".into(),
+                        detail: e,
+                    });
                 }
             },
         )

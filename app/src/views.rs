@@ -11,7 +11,10 @@ use subsonic::{AlbumListType, Client, Credentials, Song};
 
 use crate::icons::{Icon, Svg};
 use crate::widgets::{Dropdown, SearchField};
-use crate::{Library, NowPlaying, Position, Session, View, fmt_duration, use_client, use_player};
+use crate::{
+    Library, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration, show_popup,
+    use_client, use_player,
+};
 
 // ---- Window chrome ---------------------------------------------------------
 
@@ -90,6 +93,57 @@ pub fn ResizeHandles() -> Element {
                         }
                     }
                 },
+            }
+        }
+    }
+}
+
+// ---- Popup -----------------------------------------------------------------
+
+/// soltra's popup: the window gives way to one centered, bordered panel with a
+/// heading, the details and the choices; "Close · Esc" has focus. It covers the
+/// page instead of replacing it, so closing returns exactly where you were.
+#[component]
+pub fn PopupLayer() -> Element {
+    let mut popups = use_context::<Popups>();
+    let Some(popup) = popups() else {
+        return rsx! {};
+    };
+    let player = use_player();
+    let has_next = use_context::<Signal<NowPlaying>>().read().has_next();
+    let mut close = move || popups.set(None);
+
+    rsx! {
+        div { class: "popup-layer",
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Escape {
+                    e.prevent_default();
+                    close();
+                }
+            },
+            // Keeps the window movable and closable while the popup is up.
+            Toolbar { span { class: "logo", Svg { icon: Icon::Logo } } }
+            div { class: "popup-center",
+                div { class: "popup", role: "alertdialog", aria_labelledby: "popup-title",
+                    h1 { id: "popup-title", "{popup.title}" }
+                    p { class: "detail", "{popup.detail}" }
+                    div { class: "choices",
+                        button { class: "primary close",
+                            onmounted: move |e| async move { _ = e.set_focus(true).await; },
+                            onclick: move |_| close(),
+                            "Close · Esc"
+                        }
+                        if popup.playback && has_next {
+                            button { class: "play-next",
+                                onclick: move |_| {
+                                    close();
+                                    player.send(Command::Next);
+                                },
+                                "Play next"
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -235,7 +289,8 @@ fn AlbumGrid() -> Element {
     let player = use_player();
     let library = use_context::<Signal<Library>>();
     let mut view = use_context::<Signal<View>>();
-    let albums = use_resource({
+    let popups = use_context::<Popups>();
+    let mut albums = use_resource({
         let client = client.clone();
         move || {
             let client = client.clone();
@@ -256,6 +311,11 @@ fn AlbumGrid() -> Element {
     // A new sort/search keeps showing the previous albums until it lands; dim them
     // meanwhile so stale results don't read as the answer.
     let reloading = matches!(*albums.state().read(), UseResourceState::Pending);
+    use_effect(move || {
+        if let Some(Err(e)) = &*albums.read() {
+            show_popup(popups, Popup::load("Couldn't load albums", e));
+        }
+    });
 
     match &*albums.read() {
         None => rsx! {
@@ -271,7 +331,9 @@ fn AlbumGrid() -> Element {
                 }
             }
         },
-        Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+        Some(Err(_)) => rsx! {
+            LoadFailed { what: "albums", on_retry: move |_| albums.restart() }
+        },
         Some(Ok(list)) if list.is_empty() => {
             rsx! { p { class: "empty muted", "No albums found." } }
         }
@@ -290,7 +352,7 @@ fn AlbumGrid() -> Element {
                                     let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
                                     move |e: MouseEvent| {
                                         e.stop_propagation();
-                                        spawn(play_album(client.clone(), player.clone(), id.clone(), false));
+                                        spawn(play_album(client.clone(), player.clone(), popups, id.clone()));
                                     }
                                 },
                                 Svg { icon: Icon::Play }
@@ -315,7 +377,8 @@ fn AlbumDetail(id: String) -> Element {
     let player = use_player();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
-    let album = use_resource({
+    let popups = use_context::<Popups>();
+    let mut album = use_resource({
         let client = client.clone();
         move || {
             let (client, id) = (client.clone(), id.clone());
@@ -323,10 +386,18 @@ fn AlbumDetail(id: String) -> Element {
         }
     });
 
+    use_effect(move || {
+        if let Some(Err(e)) = &*album.read() {
+            show_popup(popups, Popup::load("Couldn't load this album", e));
+        }
+    });
+
     let binding = album.read();
     let a = match &*binding {
         None => return rsx! { p { class: "muted", "Loading…" } },
-        Some(Err(e)) => return rsx! { p { class: "error", "{e}" } },
+        Some(Err(_)) => {
+            return rsx! { LoadFailed { what: "this album", on_retry: move |_| album.restart() } };
+        }
         Some(Ok(a)) => a,
     };
     let tracks = to_tracks(&client, &a.song);
@@ -409,14 +480,24 @@ fn to_tracks(client: &Client, songs: &[Song]) -> Vec<Track> {
         .collect()
 }
 
-async fn play_album(client: Client, player: PlayerHandle, id: String, shuffle: bool) {
+async fn play_album(client: Client, player: PlayerHandle, popups: Popups, id: String) {
     match client.album(&id).await {
-        Ok(a) => {
-            let tracks = to_tracks(&client, &a.song);
-            let tracks = if shuffle { shuffled(tracks) } else { tracks };
-            player.send(Command::PlayQueue { tracks, start: 0 });
+        Ok(a) => player.send(Command::PlayQueue {
+            tracks: to_tracks(&client, &a.song),
+            start: 0,
+        }),
+        Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
+    }
+}
+
+/// What a page shows after its load failed (the popup explained why).
+#[component]
+fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "load-failed",
+            p { class: "muted", "Couldn't load {what}." }
+            button { onclick: move |_| on_retry.call(()), "Retry" }
         }
-        Err(e) => tracing::error!("load album {id}: {e}"),
     }
 }
 
@@ -454,11 +535,7 @@ fn NowPlayingBar() -> Element {
     let client = use_client();
     let np = use_context::<Signal<NowPlaying>>();
     let player = use_player();
-    let NowPlaying {
-        track,
-        state,
-        error,
-    } = np();
+    let NowPlaying { track, state, .. } = np();
     let send = {
         let player = player.clone();
         move |cmd: Command| {
@@ -481,12 +558,7 @@ fn NowPlayingBar() -> Element {
                             {t.song.artist.clone().unwrap_or_default()}
                             if let Some(album) = &t.song.album { " · {album}" }
                         }
-                        if let Some(e) = &error {
-                            div { class: "error", title: "{e}", "{e}" }
-                        }
                     }
-                } else {
-                    div { class: "muted", "Nothing playing" }
                 }
             }
             div { class: "np-center",

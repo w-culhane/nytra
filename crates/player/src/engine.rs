@@ -13,6 +13,37 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{Command, Event, Msg, Output, PlaybackState, Track};
 
+/// A loggable description of `cmd`. Never the tracks themselves: their stream
+/// URLs carry the auth token.
+fn summary(cmd: &Command) -> String {
+    match cmd {
+        Command::PlayQueue { tracks, start } => {
+            format!("PlayQueue({} tracks, start {start})", tracks.len())
+        }
+        Command::Enqueue(tracks) => format!("Enqueue({} tracks)", tracks.len()),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Masks Subsonic auth parameters (`t` token, `s` salt, `p` password) in text
+/// that may quote a stream URL, such as GStreamer error details.
+fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(['?', '&']) {
+        out.push_str(&rest[..=i]);
+        rest = &rest[i + 1..];
+        if let Some(key) = ["t=", "s=", "p="].iter().find(|k| rest.starts_with(**k)) {
+            out.push_str(key);
+            out.push('…');
+            let end = rest.find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace());
+            rest = &rest[end.unwrap_or(rest.len())..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// How often position is reported while playing.
 const TICK: Duration = Duration::from_millis(200);
 /// `Previous` restarts the current track if we're further in than this.
@@ -96,7 +127,7 @@ impl Engine {
         loop {
             match rx.recv_timeout(TICK) {
                 Ok(Msg::Cmd(cmd)) => {
-                    tracing::debug!(?cmd, "player command");
+                    tracing::debug!(cmd = %summary(&cmd), "player command");
                     self.command(cmd);
                 }
                 Ok(Msg::Bus(msg)) => self.bus(&msg),
@@ -215,7 +246,7 @@ impl Engine {
             .playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, target)
         {
-            self.emit(Event::Error(format!("seek failed: {e}")));
+            self.fail("Couldn't seek", e.to_string());
             return;
         }
         self.emit(Event::Position(pos));
@@ -268,16 +299,30 @@ impl Engine {
             }
             M::Eos(_) => self.stop(), // end of the queue (gapless covers the rest)
             M::Error(err) => {
-                let title = self
-                    .current
-                    .and_then(|i| self.queue.get(i))
-                    .map_or("track", |t| t.song.title.as_str());
-                tracing::warn!(debug = ?err.debug(), "gstreamer error");
-                self.emit(Event::Error(format!("can't play {title}: {}", err.error())));
-                self.advance();
+                let details = err.debug().map(|d| redact(&d)).unwrap_or_default();
+                tracing::warn!(%details, "gstreamer error");
+                // One failure can post several errors; the first one stopped us.
+                if self.state == PlaybackState::Stopped {
+                    return;
+                }
+                let title = self.current.and_then(|i| self.queue.get(i)).map_or_else(
+                    || "Couldn't play".to_owned(),
+                    |t| format!("Couldn't play {}", t.song.title),
+                );
+                self.fail(&title, redact(&err.error().to_string()));
             }
             _ => {}
         }
+    }
+
+    /// Any playback error stops playback (keeping the track and queue, so Play
+    /// retries and Next continues) and is reported for the user to see.
+    fn fail(&mut self, title: &str, detail: String) {
+        self.stop();
+        self.emit(Event::Error {
+            title: title.to_owned(),
+            detail,
+        });
     }
 
     fn tick(&mut self) {
@@ -290,5 +335,21 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.playbin.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redacts_auth_params() {
+        let url = "Not found: https://x/rest/stream?u=me&t=abc123&s=salt&v=1&id=9 (more)";
+        assert_eq!(
+            redact(url),
+            "Not found: https://x/rest/stream?u=me&t=…&s=…&v=1&id=9 (more)"
+        );
+        assert_eq!(redact("no url here"), "no url here");
+        assert_eq!(redact("?p=secret"), "?p=…");
     }
 }

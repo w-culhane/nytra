@@ -3341,6 +3341,7 @@ dependencies = [
  "mundy",
  "player",
  "serde",
+ "serde_json",
  "subsonic",
  "tokio",
  "tracing",

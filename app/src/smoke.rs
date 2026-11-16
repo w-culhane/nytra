@@ -246,7 +246,77 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("playback failed: {err}"));
     }
     shot("04-playing").await?;
-    Ok(())
+    playback_error().await
+}
+
+/// A track that fails shows soltra's popup and stops playback; Escape closes it;
+/// "Play next" continues with the rest of the queue.
+async fn playback_error() -> Result<(), String> {
+    use dioxus::prelude::*;
+    use player::{Command, PlayerHandle, Track};
+
+    let player = try_consume_context::<PlayerHandle>().ok_or("no player")?;
+    let client = try_consume_context::<crate::Session>()
+        .and_then(|s| s.peek().clone())
+        .ok_or("not logged in")?;
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let good = now_playing.peek().track.clone().ok_or("nothing playing")?;
+    let mut song = good.song.clone();
+    song.id = "nytra-smoke-missing-song".into();
+    song.title = "Broken".into();
+    let broken = Track {
+        stream_url: client.stream_url(&song.id).to_string(),
+        song,
+    };
+    let queue = vec![broken, good.clone()];
+
+    player.send(Command::PlayQueue {
+        tracks: queue.clone(),
+        start: 0,
+    });
+    wait_for(
+        "error popup, Close focused",
+        "document.querySelector('.popup h1')?.textContent === \"Couldn't play Broken\" \
+            && document.activeElement === document.querySelector('.popup .close') \
+            && !!document.querySelector('.popup .play-next')",
+    )
+    .await?;
+    shot("05-error").await?;
+
+    eval::<bool>(
+        "document.activeElement.dispatchEvent(\
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "popup closed by Escape",
+        "!document.querySelector('.popup')",
+    )
+    .await?;
+    if now_playing.peek().state != player::PlaybackState::Stopped {
+        return Err("playback did not stop on error".into());
+    }
+
+    player.send(Command::PlayQueue {
+        tracks: queue,
+        start: 0,
+    });
+    wait_for(
+        "error popup again",
+        "document.querySelector('.popup .play-next')",
+    )
+    .await?;
+    click(".popup .play-next").await?;
+    let title = serde_json::to_string(&good.song.title).map_err(|e| e.to_string())?;
+    wait_for(
+        "next track playing",
+        &format!(
+            "!document.querySelector('.popup') \
+                && document.querySelector('.np-text .title')?.textContent === {title} \
+                && document.querySelector('.np-elapsed')?.textContent !== '0:00'"
+        ),
+    )
+    .await
 }
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.

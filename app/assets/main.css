@@ -214,7 +214,7 @@ input:focus-visible { outline: none; }
 .np-info .cover { width: 52px; flex: none; }
 .np-text { min-width: 0; }
 .np-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.np-text .muted, .np-text .error { font-size: 13px; }
+.np-text .muted { font-size: 13px; }
 .np-center { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .np-controls { display: flex; gap: 6px; }
 .np-controls .icon { fill: currentColor; }
@@ -225,3 +225,20 @@ input:focus-visible { outline: none; }
 .seek .slider { flex: 1; }
 .np-volume { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .np-volume .slider { width: 110px; }
+
+/* ---- Popup (soltra's: the window gives way to one bordered panel) ------ */
+.popup-layer { position: fixed; inset: 0; z-index: 100; background: var(--bg);
+  display: flex; flex-direction: column; padding: var(--edge); gap: var(--section); }
+.popup-center { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 24px; }
+/* iced container::bordered_box: weakest background, weak border, radius 5. */
+.popup { max-width: 760px; width: 100%; padding: 24px; display: flex; flex-direction: column;
+  gap: 16px; background: var(--panel); border: 1px solid var(--tile); border-radius: 5px;
+  user-select: text; }
+.popup h1 { font-size: 24px; line-height: 1.25; }
+.popup .detail { margin: 0; overflow-wrap: anywhere; }
+.popup .choices { display: flex; gap: 12px; }
+
+.load-failed { flex: 1; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 10px; }
+.load-failed p { margin: 0; }

@@ -69,8 +69,46 @@ pub struct Library {
 pub struct NowPlaying {
     pub track: Option<Track>,
     pub state: PlaybackState,
-    /// Last playback error, shown until the next track starts.
-    pub error: Option<String>,
+    /// Position of `track` in the queue, and the queue's length.
+    pub index: usize,
+    pub queue_len: usize,
+}
+
+impl NowPlaying {
+    pub fn has_next(&self) -> bool {
+        self.track.is_some() && self.index + 1 < self.queue_len
+    }
+}
+
+/// An error waiting for the user to read it. One at a time: errors that arrive
+/// while one is shown are dropped (they are almost always the same failure).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popup {
+    pub title: String,
+    pub detail: String,
+    /// From playback (which has stopped): offer to continue with the next track.
+    pub playback: bool,
+}
+
+impl Popup {
+    /// A library request failed; playback is unaffected.
+    pub fn load(title: &str, error: &impl std::fmt::Display) -> Self {
+        Self {
+            title: title.to_owned(),
+            detail: error.to_string(),
+            playback: false,
+        }
+    }
+}
+
+pub type Popups = Signal<Option<Popup>>;
+
+/// Shows `popup` unless one is already up.
+pub fn show_popup(mut popups: Popups, popup: Popup) {
+    tracing::error!(title = %popup.title, detail = %popup.detail, "error");
+    if popups.peek().is_none() {
+        popups.set(Some(popup));
+    }
 }
 
 /// Playback position. Separate from [`NowPlaying`] because it ticks several times
@@ -94,6 +132,7 @@ fn App() -> Element {
     let session: Session = use_context_provider(|| Signal::new(None));
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
     let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
+    let popups: Popups = use_context_provider(|| Signal::new(None));
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {
         Signal::new(Library {
@@ -114,18 +153,22 @@ fn App() -> Element {
         spawn(async move {
             while let Some(ev) = events.recv().await {
                 match ev {
-                    Event::TrackChanged { track, .. } => {
+                    Event::TrackChanged { index, track } => {
                         let mut np = now_playing.write();
                         np.track = Some(*track);
-                        np.error = None;
+                        np.index = index;
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
-                    Event::Error(e) => {
-                        tracing::error!("player: {e}");
-                        now_playing.write().error = Some(e);
-                    }
-                    Event::QueueChanged(_) => {}
+                    Event::Error { title, detail } => show_popup(
+                        popups,
+                        Popup {
+                            title,
+                            detail,
+                            playback: true,
+                        },
+                    ),
+                    Event::QueueChanged(q) => now_playing.write().queue_len = q.len(),
                 }
             }
         });
@@ -160,6 +203,8 @@ fn App() -> Element {
             } else {
                 views::Login {}
             }
+            // Over everything, but the page stays mounted underneath.
+            views::PopupLayer {}
         }
     }
 }
