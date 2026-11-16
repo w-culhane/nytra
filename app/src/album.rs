@@ -1,7 +1,7 @@
 //! How an album page presents its release: the kind of release, the discs, and
 //! who is credited on each track.
 
-use subsonic::{Album, AlbumWithSongs, Song};
+use subsonic::{Album, AlbumWithSongs, ItemDate, Song};
 
 /// "Album", "EP", "Single", "Compilation" or "Soundtrack", when the server says.
 pub fn release_label(album: &Album) -> Option<&'static str> {
@@ -15,6 +15,78 @@ pub fn release_label(album: &Album) -> Option<&'static str> {
         "single" => "Single",
         _ => return None,
     })
+}
+
+/// All the album's genres from the OpenSubsonic list, or the single classic
+/// genre when the server sends no list.
+pub fn genres(album: &Album) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    let listed = album.genres.iter().map(|g| g.name.trim());
+    for name in listed.chain(album.genre.as_deref().map(str::trim)) {
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The year the music first came out: the original release's, else the album's.
+pub fn year(album: &Album) -> Option<u32> {
+    album.original_release_date.year.or(album.year)
+}
+
+/// When and on what label it came out: "Released April 5, 2010 on Vision
+/// Recordings", then "Reissued April 9, 2012" for a later edition. A bare year
+/// reads "Released in 1997 on Rhino"; with neither date nor label, nothing.
+pub fn release_lines(album: &Album) -> Vec<String> {
+    let (original, edition) = (album.original_release_date, album.release_date);
+    let first = if original.year.is_some() { original } else { edition };
+    let when = match (first.month, date(first)) {
+        (Some(_), Some(d)) => Some(d),
+        (None, Some(year)) => Some(format!("in {year}")),
+        _ => None,
+    };
+    let labels: Vec<&str> =
+        album.record_labels.iter().map(|l| l.name.trim()).filter(|n| !n.is_empty()).collect();
+    let on = (!labels.is_empty()).then(|| format!("on {}", labels.join(", ")));
+    let mut lines = Vec::new();
+    if when.is_some() || on.is_some() {
+        let parts: Vec<String> = ["Released".to_string()].into_iter().chain(when).chain(on).collect();
+        lines.push(parts.join(" "));
+    }
+    if original.year.is_some() && edition.year.is_some() && edition != original {
+        lines.extend(date(edition).map(|d| format!("Reissued {d}")));
+    }
+    lines
+}
+
+/// "April 5, 2010", "April 2010" or "2010", as far as the date is known.
+fn date(d: ItemDate) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December",
+    ];
+    let year = d.year?;
+    let month = d.month.and_then(|m| MONTHS.get(m.checked_sub(1)? as usize));
+    Some(match (d.day, month) {
+        (Some(day), Some(month)) => format!("{month} {day}, {year}"),
+        (None, Some(month)) => format!("{month} {year}"),
+        _ => year.to_string(),
+    })
+}
+
+/// The release's length in words: "1 hr 53 min", "34 min"; a single track
+/// shorter than that keeps its exact "3:09".
+pub fn length(secs: u32, tracks: u32) -> String {
+    let (h, m) = (secs / 3600, (secs % 3600 + 30) / 60);
+    match (h, m) {
+        (0, _) if tracks <= 1 || secs < 600 => crate::fmt_duration(secs),
+        (0, 60) => "1 hr".to_string(),
+        (0, m) => format!("{m} min"),
+        (h, 60) => format!("{} hr", h + 1),
+        (h, 0) => format!("{h} hr"),
+        (h, m) => format!("{h} hr {m} min"),
+    }
 }
 
 /// One disc's tracks, with each track's position in the album (its queue index).
@@ -119,6 +191,57 @@ mod tests {
         assert_eq!(label(json!({ "releaseTypes": ["album", "compilation"] })), Some("Compilation"));
         assert_eq!(label(json!({ "releaseTypes": ["album"] })), Some("Album"));
         assert_eq!(label(json!({})), None);
+    }
+
+    #[test]
+    fn lists_every_genre() {
+        let g = |v| genres(&album(v).album).into_iter().map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            g(json!({ "genre": "Drum and Bass",
+                "genres": [{ "name": "Drum and Bass" }, { "name": "Neurofunk" }] })),
+            ["Drum and Bass", "Neurofunk"]
+        );
+        assert_eq!(g(json!({ "genre": "Ambient" })), ["Ambient"]);
+        assert!(g(json!({ "genre": "", "genres": [] })).is_empty());
+    }
+
+    #[test]
+    fn release_lines_with_label() {
+        let lines = |v| release_lines(&album(v).album);
+        // A reissue: first released 2010, this edition 2012.
+        let reissue = json!({
+            "year": 2010,
+            "originalReleaseDate": { "year": 2010, "month": 4, "day": 5 },
+            "releaseDate": { "year": 2012, "month": 4, "day": 9 },
+            "recordLabels": [{ "name": "Vision Recordings" }],
+        });
+        assert_eq!(year(&album(reissue.clone()).album), Some(2010));
+        assert_eq!(
+            lines(reissue),
+            ["Released April 5, 2010 on Vision Recordings", "Reissued April 9, 2012"]
+        );
+        let same = json!({ "year": 2024, "month": 5, "day": 5 });
+        assert_eq!(
+            lines(json!({ "originalReleaseDate": same, "releaseDate": same,
+                "recordLabels": [{ "name": "Flyance Records" }] })),
+            ["Released May 5, 2024 on Flyance Records"]
+        );
+        assert_eq!(
+            lines(json!({ "originalReleaseDate": { "year": 1997 }, "recordLabels": [{ "name": "Rhino" }] })),
+            ["Released in 1997 on Rhino"]
+        );
+        assert_eq!(lines(json!({ "recordLabels": [{ "name": "Rhino" }] })), ["Released on Rhino"]);
+        assert!(lines(json!({ "originalReleaseDate": {}, "releaseDate": {} })).is_empty());
+    }
+
+    #[test]
+    fn lengths_in_words() {
+        assert_eq!(length(189, 1), "3:09");
+        assert_eq!(length(581, 2), "9:41");
+        assert_eq!(length(2095, 6), "35 min");
+        assert_eq!(length(6776, 17), "1 hr 53 min");
+        assert_eq!(length(3600, 12), "1 hr");
+        assert_eq!(length(7170, 30), "2 hr");
     }
 
     #[test]

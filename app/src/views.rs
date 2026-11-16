@@ -582,64 +582,89 @@ fn AlbumDetail(id: String) -> Element {
             }
         }
     };
-    // "EP · 2017 · Ambient Techno · 6 tracks, 34:55"
-    let count = match a.album.song_count {
-        1 => "1 track".to_string(),
-        n => format!("{n} tracks"),
-    };
-    let about = [
-        album::release_label(&a.album).map(str::to_string),
-        a.album.year.map(|y| y.to_string()),
-        a.album.genre.clone(),
-        Some(format!("{count}, {}", fmt_duration(a.album.duration))),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    // Above the title, "ALBUM · 2010"; below the tags, short facts that suit the
+    // narrow column: when it came out, the label, and its size.
+    let kicker = [album::release_label(&a.album).map(str::to_string), album::year(&a.album).map(|y| y.to_string())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let genres = album::genres(&a.album);
+    let n = a.album.song_count;
+    let mut facts = album::release_lines(&a.album);
+    facts.push(format!(
+        "{n} {} · {}",
+        if n == 1 { "track" } else { "tracks" },
+        album::length(a.album.duration, n),
+    ));
     let columns = if artist_column { 4 } else { 3 };
 
+    // Side by side: the release on the left stays put while the tracks scroll.
     rsx! {
-        div { class: "album-top",
-            Cover { client: client.clone(), cover: a.album.cover_art.clone(), size: 600 }
-            div { class: "album-info",
-                h1 { "{a.album.name}" }
-                if let Some(artist) = &a.album.artist {
-                    div { class: "album-artist", "{artist}" }
-                }
-                div { class: "album-about muted", "{about}" }
-                div { class: "actions",
-                    button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
-                    button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
+        div { class: "album-page",
+            // The cover, blurred into a wash of its colours behind the page.
+            if let Some(cover) = &a.album.cover_art {
+                div { class: "album-backdrop",
+                    img { src: "{client.cover_art_url(cover, 600)}", draggable: "false" }
                 }
             }
-        }
-        section { class: "panel",
-            table { class: "tracks",
-                // Fixed layout takes widths from the first row, which may be a
-                // disc heading spanning them all, so the columns set them.
-                colgroup {
-                    col { class: "num" }
-                    col { class: "title" }
-                    if artist_column { col { class: "artist" } }
-                    col { class: "dur" }
-                }
-                for disc in album::discs(a) {
-                    if let Some(heading) = disc.heading {
-                        tr { key: "{heading}", class: "disc",
-                            td { colspan: columns, "{heading}" }
+            div { class: "album-side",
+                Cover { client: client.clone(), cover: a.album.cover_art.clone(), size: 600 }
+                div { class: "album-info",
+                    div { class: "album-heading",
+                        if !kicker.is_empty() {
+                            div { class: "album-kicker", "{kicker}" }
+                        }
+                        h1 { "{a.album.name}" }
+                        if let Some(artist) = &a.album.artist {
+                            div { class: "album-artist", "{artist}" }
                         }
                     }
-                    for (i, s) in disc.songs {
-                        TrackRow { key: "{s.id}",
-                            song: s.clone(),
-                            guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
-                            artist_column,
-                            playing: playing_id.as_deref() == Some(s.id.as_str()),
-                            on_play: {
-                                let play_from = play_from.clone();
-                                move |_| play_from(i)
-                            },
+                    if !genres.is_empty() {
+                        div { class: "tags",
+                            for g in genres {
+                                span { class: "tag", "{g}" }
+                            }
+                        }
+                    }
+                    div { class: "album-facts muted",
+                        for line in facts {
+                            div { "{line}" }
+                        }
+                    }
+                    div { class: "actions",
+                        button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
+                        button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
+                    }
+                }
+            }
+            section { class: "panel album-tracks",
+                table { class: "tracks",
+                    // Fixed layout takes widths from the first row, which may be a
+                    // disc heading spanning them all, so the columns set them.
+                    colgroup {
+                        col { class: "num" }
+                        col { class: "title" }
+                        if artist_column { col { class: "artist" } }
+                        col { class: "dur" }
+                    }
+                    for disc in album::discs(a) {
+                        if let Some(heading) = disc.heading {
+                            tr { key: "{heading}", class: "disc",
+                                td { colspan: columns, "{heading}" }
+                            }
+                        }
+                        for (i, s) in disc.songs {
+                            TrackRow { key: "{s.id}",
+                                song: s.clone(),
+                                guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
+                                artist_column,
+                                playing: playing_id.as_deref() == Some(s.id.as_str()),
+                                on_play: {
+                                    let play_from = play_from.clone();
+                                    move |_| play_from(i)
+                                },
+                            }
                         }
                     }
                 }

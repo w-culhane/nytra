@@ -80,7 +80,11 @@ pub struct Album {
     #[serde(default)]
     pub duration: u32,
     pub year: Option<u32>,
+    /// The first genre only; see `genres` for all of them.
     pub genre: Option<String>,
+    /// Every genre. OpenSubsonic.
+    #[serde(default)]
+    pub genres: Vec<ItemGenre>,
     pub starred: Option<String>,
     /// When it was added to the library (ISO 8601, so it sorts as text).
     pub created: Option<String>,
@@ -99,6 +103,33 @@ pub struct Album {
     /// Names of the discs that have one. OpenSubsonic.
     #[serde(default)]
     pub disc_titles: Vec<DiscTitle>,
+    /// OpenSubsonic.
+    #[serde(default)]
+    pub record_labels: Vec<RecordLabel>,
+    /// When this edition came out. OpenSubsonic; empty when unknown.
+    #[serde(default)]
+    pub release_date: ItemDate,
+    /// When the music first came out, for a reissue. OpenSubsonic.
+    #[serde(default)]
+    pub original_release_date: ItemDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RecordLabel {
+    pub name: String,
+}
+
+/// A date that may be known only to the year or month.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct ItemDate {
+    pub year: Option<u32>,
+    pub month: Option<u32>,
+    pub day: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ItemGenre {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
