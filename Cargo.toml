@@ -12,6 +12,8 @@ license = "MIT OR Apache-2.0"
 subsonic = { path = "crates/subsonic" }
 player = { path = "crates/player" }
 library = { path = "crates/library" }
+# On upgrading: check whether WORKAROUND(dioxus-eval-gc) in app/src/smoke.rs
+# (`eval`) can go; it says how.
 dioxus = "=0.8.0-alpha.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }

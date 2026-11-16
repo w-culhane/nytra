@@ -75,10 +75,34 @@ fn reparent_offscreen() {
 
 /// Evaluates `js` (which must `return` a value) in the page.
 ///
-/// Dioxus 0.8.0-alpha.3 sometimes drops an eval's handle when the page closes
-/// it, before the result is read (`EvalError::Finished`): the script ran, but
-/// its value is lost. Smoke evals that only read are simply run again; see
-/// [`click`] for the one that acts.
+/// WORKAROUND(dioxus-eval-gc): the retry below and the one in [`click`] work
+/// around a bug in dioxus-desktop 0.8.0-alpha.3. Remove both when it's fixed.
+///
+/// The bug: an eval sometimes fails with `EvalError::Finished` ("eval has
+/// already ran") even though its script ran and returned. In
+/// `dioxus-desktop/src/query.rs`, `QueryEngine::new_query` runs the script,
+/// which calls `dioxus.close()` and then posts the return value. The page's
+/// query object is registered with a JS `FinalizationRegistry`
+/// (`src/js/native_eval.js`), and once garbage-collected it posts a `"drop"`
+/// message. `QueryEngine::send` handles `"drop"` with `slab.remove(id)`, which
+/// drops the generational-box `Owner` that `DesktopEvaluator::create` tied to
+/// the slot. If the page collects the object before Rust has polled
+/// `Eval::join`, `join` finds the box dead and returns `Finished`, and the
+/// returned value is lost. GC timing makes it random, and more page activity
+/// makes it likelier. Here, cover-art requests through the `/cover/` handler
+/// made it frequent enough to fail about one smoke run in two.
+///
+/// Upstream: the same symptom is DioxusLabs/dioxus#3084. PR #3877 ("Eval
+/// Prematurely Dropping") made JS keep channels until `close()`, but 0.8.0-
+/// alpha.3 still lets the finalizer drop the Rust side early.
+///
+/// To check a new Dioxus version, delete the retry in this function and in
+/// [`click`] (keep the plain `eval(js).join().await`), then run
+/// `scripts/with-env.sh scripts/smoke.sh` several times in a row (one at a
+/// time). If no run fails with "eval has already ran", the fix is in: remove
+/// this note and the dioxus comment in the workspace `Cargo.toml`.
+///
+/// Until then: evals that only read the page are run again (up to 5 times).
 async fn eval<T: serde::de::DeserializeOwned>(js: &str) -> Result<T, String> {
     let mut tries = 0;
     loop {
@@ -110,7 +134,8 @@ async fn click(selector: &str) -> Result<(), String> {
     let js = format!(
         "const el = document.querySelector({selector:?}); if (el) el.click(); return !!el;"
     );
-    // Not retried (that would click twice); a lost result means it ran.
+    // WORKAROUND(dioxus-eval-gc), see `eval`: not retried, because that would
+    // click twice. A lost result means the script ran, so the click happened.
     match dioxus::document::eval(&js).join::<bool>().await {
         Ok(true) | Err(dioxus::document::EvalError::Finished) => Ok(()),
         Ok(false) => Err(format!("no element {selector}")),
