@@ -110,7 +110,12 @@ async fn load_token(server: &str, username: &str) -> Result<Option<(String, Stri
         keyring.unlock().await?;
         let items = keyring.search_items(&attributes(server, username)).await?;
         match items.into_iter().next() {
-            Some(item) => item.secret().await.map(Some),
+            Some(item) => {
+                // KeePassXC can leave individual entries locked even when the
+                // collection is unlocked. Request access before reading one.
+                item.unlock().await?;
+                item.secret().await.map(Some)
+            }
             None => Ok(None),
         }
     }

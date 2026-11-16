@@ -199,7 +199,7 @@ pub fn PopupLayer() -> Element {
 // ---- Login -----------------------------------------------------------------
 
 /// Login form. Prefilled from NYTRA_SERVER / NYTRA_USER / NYTRA_PASS for dev.
-/// TODO: persist server + user, store password in the system keyring.
+/// Successful login saves the account and keyring token for the next launch.
 #[component]
 pub fn Login() -> Element {
     let mut session = use_context::<Session>();
