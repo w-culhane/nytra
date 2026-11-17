@@ -154,7 +154,7 @@ pub(crate) struct AlbumList {
 }
 
 /// Subsonic calls this `Child`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Song {
     pub id: String,

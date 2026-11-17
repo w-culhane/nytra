@@ -11,7 +11,7 @@ mod widgets;
 use dioxus::prelude::*;
 use std::time::Duration;
 
-use player::{Command, Event, Output, PlaybackState, PlayerHandle, Track};
+use player::{Command, Event, Output, PlaybackState, PlayerHandle, Queue, Track};
 use subsonic::{AlbumListType, Client};
 
 const CSS: &str = include_str!("../assets/main.css");
@@ -92,16 +92,16 @@ pub struct Library {
 /// UI-side mirror of player state, fed by player events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NowPlaying {
+    /// The queue's current entry.
     pub track: Option<Track>,
     pub state: PlaybackState,
-    /// Position of `track` in the queue, and the queue's length.
-    pub index: usize,
-    pub queue_len: usize,
+    pub queue: std::sync::Arc<Queue>,
 }
 
 impl NowPlaying {
+    /// Whether Next would play something.
     pub fn has_next(&self) -> bool {
-        self.track.is_some() && self.index + 1 < self.queue_len
+        self.queue.next(false).is_some()
     }
 }
 
@@ -235,10 +235,10 @@ fn App() -> Element {
         spawn(async move {
             while let Some(ev) = events.recv().await {
                 match ev {
-                    Event::TrackChanged { index, track } => {
+                    Event::QueueChanged(q) => {
                         let mut np = now_playing.write();
-                        np.track = Some(*track);
-                        np.index = index;
+                        np.track = q.current().map(|e| Track::clone(&e.track));
+                        np.queue = q;
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
@@ -270,7 +270,6 @@ fn App() -> Element {
                             );
                         });
                     }
-                    Event::QueueChanged(q) => now_playing.write().queue_len = q.len(),
                 }
             }
         });

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use player::{Command, Event, Output, PlaybackState, Track};
+use player::{Command, Event, Output, Place, PlaybackState, Track};
 use subsonic::{AlbumListType, Client, Credentials};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
@@ -26,6 +26,14 @@ async fn wait_for(
     })
     .await
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+/// The song id of the current entry and its index, if `e` is a queue snapshot.
+fn current(e: &Event) -> Option<(usize, String)> {
+    let Event::QueueChanged(q) = e else {
+        return None;
+    };
+    Some((q.current_index()?, q.current()?.track.song.id.clone()))
 }
 
 fn client() -> Client {
@@ -137,14 +145,10 @@ async fn plays_seeks_and_advances() {
 
     player.send(Command::Next);
     let e = wait_for(&mut rx, "track 2", |e| {
-        matches!(e, Event::TrackChanged { .. })
+        current(e).is_some_and(|(i, _)| i == 1)
     })
     .await;
-    let Event::TrackChanged { index, track } = e else {
-        unreachable!()
-    };
-    assert_eq!(index, 1);
-    assert_eq!(track.song.id, tracks[1].song.id);
+    assert_eq!(current(&e).unwrap().1, tracks[1].song.id);
     wait_for(&mut rx, "playing track 2", |e| {
         *e == Event::StateChanged(PlaybackState::Playing)
     })
@@ -154,13 +158,11 @@ async fn plays_seeks_and_advances() {
     let dur = Duration::from_secs(tracks[1].song.duration.expect("duration").into());
     player.send(Command::Seek(dur - Duration::from_secs(2)));
     let e = wait_for(&mut rx, "auto-advance after track end", |e| {
-        matches!(
-            e,
-            Event::TrackChanged { .. } | Event::StateChanged(PlaybackState::Stopped)
-        )
+        current(e).is_some_and(|(i, _)| i != 1)
+            || *e == Event::StateChanged(PlaybackState::Stopped)
     })
     .await;
-    if let Event::TrackChanged { index, .. } = e {
+    if let Some((index, _)) = current(&e) {
         assert_eq!(index, 2);
     }
 }
@@ -200,8 +202,11 @@ async fn error_stops_playback() {
                     errored = true;
                 }
                 Event::StateChanged(PlaybackState::Stopped) => stopped = true,
-                Event::TrackChanged { index, .. } => assert_eq!(index, 0, "must not skip ahead"),
-                _ => {}
+                e => {
+                    if let Some((index, _)) = current(&e) {
+                        assert_eq!(index, 0, "must not skip ahead");
+                    }
+                }
             }
         }
     })
@@ -210,14 +215,85 @@ async fn error_stops_playback() {
 
     player.send(Command::Next);
     let e = wait_for(&mut rx, "track 2", |e| {
-        matches!(e, Event::TrackChanged { .. })
+        current(e).is_some_and(|(i, _)| i == 1)
     })
     .await;
-    let Event::TrackChanged { index, track } = e else {
+    assert_eq!(current(&e).unwrap().1, good.id);
+    wait_for(&mut rx, "playing track 2", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+}
+
+/// Queue edits take effect at the next track boundary, even when made as the
+/// current track ends (after GStreamer may already have lined up the old next
+/// track for a gapless switch). Removing the playing entry plays the next one.
+#[tokio::test]
+#[ignore]
+async fn edits_near_track_end() {
+    let client = client();
+    let candidates = client
+        .album_list(AlbumListType::AlphabeticalByName, 50, 0)
+        .await
+        .unwrap();
+    let id = candidates
+        .iter()
+        .find(|a| a.song_count >= 4)
+        .expect("an album with 4+ tracks")
+        .id
+        .clone();
+    let album = client.album(&id).await.unwrap();
+    let tracks: Vec<Track> = album
+        .song
+        .iter()
+        .map(|s| Track {
+            song: s.clone(),
+            stream_url: client.stream_url(&s.id).to_string(),
+        })
+        .collect();
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: tracks[..2].to_vec(),
+        start: 0,
+    });
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+
+    // Seek to the last seconds, then queue track 4 to play next.
+    let dur = Duration::from_secs(tracks[0].song.duration.expect("duration").into());
+    player.send(Command::Seek(dur - Duration::from_secs(2)));
+    wait_for(&mut rx, "near the end", |e| {
+        matches!(e, Event::Position(p) if *p + Duration::from_secs(2) >= dur)
+    })
+    .await;
+    player.send(Command::Add {
+        tracks: vec![tracks[3].clone()],
+        place: Place::Next,
+    });
+    let e = wait_for(&mut rx, "the added track", |e| {
+        current(e).is_some_and(|(i, _)| i == 1)
+    })
+    .await;
+    assert_eq!(current(&e).unwrap().1, tracks[3].song.id);
+    wait_for(&mut rx, "playing it", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1))
+    })
+    .await;
+
+    // Remove it while it plays: track 2 (now at index 1) takes over.
+    let Event::QueueChanged(q) = e else {
         unreachable!()
     };
-    assert_eq!((index, track.song.id.as_str()), (1, good.id.as_str()));
-    wait_for(&mut rx, "playing track 2", |e| {
+    player.send(Command::Remove(vec![q.current_id().unwrap()]));
+    let e = wait_for(&mut rx, "the following track", |e| {
+        current(e).is_some_and(|(_, id)| id != tracks[3].song.id)
+    })
+    .await;
+    assert_eq!(current(&e).unwrap(), (1, tracks[1].song.id.clone()));
+    wait_for(&mut rx, "playing it", |e| {
         *e == Event::StateChanged(PlaybackState::Playing)
     })
     .await;

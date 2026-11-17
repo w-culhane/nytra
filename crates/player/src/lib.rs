@@ -9,7 +9,11 @@
 //! playback. See `engine.rs`.
 
 mod engine;
+mod queue;
 
+pub use queue::{Entry, EntryId, Place, Queue, Repeat};
+
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -26,12 +30,31 @@ pub struct Track {
 
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Replace the queue and start playing at `start`.
+    /// Replace the queue and start playing at `start`. With shuffle on, `start`
+    /// plays first and the rest follow shuffled.
     PlayQueue {
         tracks: Vec<Track>,
         start: usize,
     },
-    Enqueue(Vec<Track>),
+    /// Add tracks without interrupting playback.
+    Add {
+        tracks: Vec<Track>,
+        place: Place,
+    },
+    /// Remove entries. If the current one goes, the next remaining one takes
+    /// its place (playing, if the removed one was).
+    Remove(Vec<EntryId>),
+    /// Move an entry to this index of the play order.
+    Move {
+        id: EntryId,
+        to: usize,
+    },
+    /// Play this entry now.
+    Jump(EntryId),
+    /// Stop and empty the queue.
+    Clear,
+    SetShuffle(bool),
+    SetRepeat(Repeat),
     TogglePause,
     Next,
     /// Restarts the current track if past the first few seconds, else goes back one.
@@ -44,14 +67,12 @@ pub enum Command {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    TrackChanged {
-        index: usize,
-        track: Box<Track>,
-    },
+    /// The queue, its current entry or its modes changed. A snapshot: entries
+    /// share their tracks, so it is cheap to send.
+    QueueChanged(Arc<Queue>),
     StateChanged(PlaybackState),
     /// Emitted a few times a second while playing, and after a seek.
     Position(Duration),
-    QueueChanged(Vec<Track>),
     /// Something went wrong. Playback errors have already stopped playback.
     Error {
         title: String,
@@ -87,7 +108,8 @@ enum Msg {
     Cmd(Command),
     Bus(gstreamer::Message),
     /// playbin accepted the next queue entry for a gapless transition.
-    Gapless(usize),
+    /// `generation` says which loaded track it follows (see `Engine::generation`).
+    Gapless { generation: u64, id: EntryId },
 }
 
 #[derive(Clone)]
