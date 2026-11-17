@@ -75,6 +75,72 @@ fn reparent_offscreen() {
     std::mem::forget(offscreen);
 }
 
+/// Turns the mouse wheel `clicks` notches down over the page, as GTK 3
+/// delivers it: on Wayland a smooth scroll of 1 a notch, on X11 a discrete
+/// one. From the pointer, so WebKit treats it as a mouse wheel.
+fn wheel(clicks: u32, smooth: bool) -> Result<(), String> {
+    use dioxus::desktop::wry::WebViewExtUnix;
+    use gtk::gdk;
+    use gtk::glib::translate::{ToGlibPtr, ToGlibPtrMut};
+    use gtk::prelude::*;
+
+    let webview = dioxus::desktop::window().webview.webview();
+    let window = webview.window().ok_or("webview not realized")?;
+    let pointer = gdk::Display::default()
+        .and_then(|d| d.default_seat())
+        .and_then(|s| s.pointer())
+        .ok_or("no pointer")?;
+    let (w, h) = size();
+    for _ in 0..clicks {
+        let mut ev = gdk::Event::new(gdk::EventType::Scroll);
+        // SAFETY: a Scroll event, so `scroll` is the union member in use; the
+        // window reference handed over is released with the event.
+        unsafe {
+            let raw: *mut gdk::ffi::GdkEvent = ev.to_glib_none_mut().0;
+            let s = &mut (*raw).scroll;
+            s.window = window.to_glib_full();
+            s.send_event = 1;
+            s.time = gtk::current_event_time();
+            s.x = f64::from(w) / 2.0;
+            s.y = f64::from(h) / 2.0;
+            if smooth {
+                s.direction = gdk::ffi::GDK_SCROLL_SMOOTH;
+                s.delta_y = 1.0;
+            } else {
+                s.direction = gdk::ffi::GDK_SCROLL_DOWN;
+            }
+        }
+        ev.set_device(Some(&pointer));
+        ev.set_source_device(Some(&pointer));
+        webview.event(&ev);
+    }
+    Ok(())
+}
+
+/// A mouse wheel click scrolls well past WebKitGTK's (window height)^(2/3)
+/// px (app/assets/wheel.js), whether it arrives smooth or discrete.
+async fn wheel_scrolls_far() -> Result<(), String> {
+    let gtk_step = f64::from(size().1).powf(2.0 / 3.0);
+    for smooth in [true, false] {
+        eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        wheel(1, smooth)?;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let moved = eval::<f64>("return document.querySelector('main.page').scrollTop;").await?;
+        let kind = if smooth { "smooth" } else { "discrete" };
+        println!(
+            "smoke:            wheel click ({kind}): {moved:.0} px, WebKitGTK's {gtk_step:.0}"
+        );
+        if moved < gtk_step * 2.0 {
+            return Err(format!(
+                "a {kind} wheel click scrolled {moved:.0} px, WebKitGTK's own {gtk_step:.0}"
+            ));
+        }
+    }
+    eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
+    Ok(())
+}
+
 /// Evaluates `js` (which must `return` a value) in the page.
 ///
 /// WORKAROUND(dioxus-eval-gc): the retry below and the one in [`click`] work
@@ -321,6 +387,7 @@ async fn scenario() -> Result<(), String> {
         return Err(format!("login failed: {err}"));
     }
     shot("02-albums").await?;
+    wheel_scrolls_far().await?;
     let places = toolbar_places().await?;
     if !crate::account::SMOKE_SAVED.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("login was not saved (the save task did not finish)".into());
