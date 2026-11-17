@@ -69,15 +69,30 @@ pub fn use_menus() -> Menus {
     use_context::<Menus>()
 }
 
-/// Adds `target` at `place`, saying so (or why not).
+/// Where a menu adds to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dest {
+    /// The queue played, at this place.
+    Played(Place),
+    /// The end of this (parked) queue.
+    Queue(QueueId),
+    /// A new queue, not played.
+    New,
+}
+
+/// Adds `target` to `dest`, saying so (or why not).
 async fn add(
     client: Client,
     player: PlayerHandle,
     popups: Popups,
     toasts: Toasts,
     target: Target,
-    place: Place,
+    dest: Dest,
 ) {
+    let source = match &target {
+        Target::Album { id, .. } => Some(format!("album:{id}")),
+        Target::Tracks { .. } => None,
+    };
     let (tracks, name) = match target {
         Target::Tracks { tracks, name } => (tracks, name),
         Target::Album { id, name } => {
@@ -94,18 +109,53 @@ async fn add(
     if tracks.is_empty() {
         return;
     }
-    player.send(Command::Add { tracks, place });
-    toasts.show(match place {
-        Place::Next => format!("Playing next: {name}"),
-        Place::End => format!("Added to queue: {name}"),
-    });
+    let mut queues = consume_context::<Signal<Queues>>();
+    let text = match dest {
+        Dest::Played(place) => {
+            player.send(Command::Add { tracks, place });
+            match place {
+                Place::Next => format!("Playing next: {name}"),
+                Place::End => format!("Added to queue: {name}"),
+            }
+        }
+        Dest::Queue(id) => {
+            // It may have become the one played since the menu opened.
+            if queues.peek().active() == id {
+                player.send(Command::Add { tracks, place: Place::End });
+            } else if !queues.write().add_to_parked(id, tracks) {
+                return;
+            }
+            let queue = queues.peek().get(id).map(|s| s.name.clone()).unwrap_or_default();
+            format!("Added to {queue}: {name}")
+        }
+        Dest::New => {
+            let mut q = player::Queue::new(crate::catalog::seed());
+            q.add(tracks, Place::End);
+            let id = queues.write().park_new(&name, source, q);
+            let queue = queues.peek().get(id).map(|s| s.name.clone()).unwrap_or_default();
+            format!("New queue: {queue}")
+        }
+    };
+    toasts.show(text);
 }
 
+/// Height of a menu item, and the menu's border (both sides), in px: to size
+/// the menu for keeping it in the window.
+const ITEM_H: usize = 30;
+const MENU_BORDER: usize = 2;
+
 /// The open menu, over everything but popups. Clicking outside it, right-
-/// clicking anywhere, or Escape closes it.
+/// clicking anywhere, or Escape closes it. With several queues, "Add to
+/// queue…" shows them instead (and "New queue"), to pick which.
 #[component]
 pub fn MenuLayer() -> Element {
     let Menus(mut menu) = use_menus();
+    let mut picking = use_signal(|| false);
+    // A new menu starts at the top level.
+    use_effect(move || {
+        menu.read();
+        picking.set(false);
+    });
     let Some(Menu { x, y, target }) = menu() else {
         return rsx! {};
     };
@@ -113,7 +163,8 @@ pub fn MenuLayer() -> Element {
     let player = use_player();
     let popups = use_context::<Popups>();
     let toasts = use_context::<Toasts>();
-    let item = move |place: Place| {
+    let queues = use_context::<Signal<Queues>>();
+    let item = move |dest: Dest| {
         let (client, player, target) = (client.clone(), player.clone(), target.clone());
         move |_| {
             menu.set(None);
@@ -123,9 +174,24 @@ pub fn MenuLayer() -> Element {
                 popups,
                 toasts,
                 target.clone(),
-                place,
+                dest,
             ));
         }
+    };
+    let qs = queues.read();
+    let several = qs.slots().len() > 1;
+    let active = qs.active();
+    // (id, name, can add: played or parked)
+    let rows: Vec<(QueueId, String, bool)> = qs
+        .slots()
+        .iter()
+        .map(|s| (s.id, s.name.clone(), s.id == active || s.parked.is_some()))
+        .collect();
+    drop(qs);
+    let items = if picking() { rows.len() + 2 } else { 2 };
+    let height = items * ITEM_H + MENU_BORDER;
+    let focus = |e: MountedEvent| async move {
+        _ = e.set_focus(true).await;
     };
 
     rsx! {
@@ -139,7 +205,8 @@ pub fn MenuLayer() -> Element {
         // Kept inside the window: menus near its right or bottom edge open
         // leftward or upward of the pointer instead.
         div { class: "context-menu", role: "menu",
-            style: "left: min({x}px, calc(100vw - var(--menu-w) - 8px)); \
+            style: "--menu-h: min({height}px, calc(100vh - 16px)); \
+                    left: min({x}px, calc(100vw - var(--menu-w) - 8px)); \
                     top: min({y}px, calc(100vh - var(--menu-h) - 8px));",
             onkeydown: move |e: KeyboardEvent| {
                 if e.key() == Key::Named(NamedKey::Escape) {
@@ -147,14 +214,46 @@ pub fn MenuLayer() -> Element {
                     menu.set(None);
                 }
             },
-            button { class: "menu-item play-next-item", role: "menuitem",
-                onmounted: move |e| async move { _ = e.set_focus(true).await; },
-                onclick: item(Place::Next),
-                "Play next"
-            }
-            button { class: "menu-item add-to-queue-item", role: "menuitem",
-                onclick: item(Place::End),
-                "Add to queue"
+            if picking() {
+                div { class: "menu-label muted", "Add to" }
+                for (i, (id, name, can)) in rows.into_iter().enumerate() {
+                    button { key: "{id}", class: "menu-item queue-item", role: "menuitem",
+                        class: if id == active { "playing" },
+                        "data-queue": "{id}",
+                        disabled: !can,
+                        onmounted: move |e| async move {
+                            if i == 0 {
+                                focus(e).await;
+                            }
+                        },
+                        onclick: item(Dest::Queue(id)),
+                        span { class: "menu-item-text", "{name}" }
+                        if id == active {
+                            span { class: "menu-item-note", "playing" }
+                        }
+                    }
+                }
+                button { class: "menu-item new-queue-item", role: "menuitem",
+                    onclick: item(Dest::New),
+                    "New queue"
+                }
+            } else {
+                button { class: "menu-item play-next-item", role: "menuitem",
+                    onmounted: focus,
+                    onclick: item(Dest::Played(Place::Next)),
+                    "Play next"
+                }
+                if several {
+                    button { class: "menu-item add-to-queue-item", role: "menuitem",
+                        onclick: move |_| picking.set(true),
+                        "Add to queue…"
+                    }
+                } else {
+                    button { class: "menu-item add-to-queue-item", role: "menuitem",
+                        onclick: item(Dest::Played(Place::End)),
+                        "Add to queue"
+                    }
+                }
             }
         }
     }

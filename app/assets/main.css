@@ -476,7 +476,7 @@ input:focus-visible { outline: none; }
 /* ---- Queue menu and messages ------------------------------------------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 60; }
 /* Looks like the dropdown menu. --menu-h: its height, to keep it in the window. */
-.context-menu { --menu-w: 180px; --menu-h: 62px; position: fixed; z-index: 61;
+.context-menu { --menu-w: 200px; --menu-h: 62px; position: fixed; z-index: 61;
   width: var(--menu-w); display: flex; flex-direction: column;
   background: var(--tile); border: 1px solid var(--border);
   box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
@@ -484,6 +484,13 @@ input:focus-visible { outline: none; }
   background: transparent; color: var(--text); }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible {
   background: var(--accent); color: var(--on-accent); filter: none; outline: none; }
+.context-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
+.menu-label { height: 30px; display: flex; align-items: center; padding: 0 10px; font-size: 12px; }
+.menu-item { flex: none; gap: 8px; }
+.menu-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-align: left; }
+.menu-item-note { font-size: 12px; opacity: .7; }
+.new-queue-item { border-top: 1px solid var(--border); }
 .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 55;
   max-width: min(560px, calc(100vw - 32px)); padding: 8px 14px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; background: var(--tile);

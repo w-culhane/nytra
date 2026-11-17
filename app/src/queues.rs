@@ -144,9 +144,41 @@ impl Queues {
 
     /// Starts a new queue and makes it the one played; the caller sends the
     /// player its songs in a switch tagged with the returned token (the
-    /// queue that was played). Drops the queue used longest ago if there
-    /// would be more than [`MAX_QUEUES`].
+    /// queue that was played).
     pub fn start(&mut self, name: &str, source: Option<String>) -> QueueId {
+        let id = self.push(name, source, None);
+        let token = self.active;
+        self.active = id;
+        self.in_flight += 1;
+        token
+    }
+
+    /// Keeps `queue` as a new queue, not played. Returns its id.
+    pub fn park_new(&mut self, name: &str, source: Option<String>, queue: Queue) -> QueueId {
+        let parked = Parked {
+            queue: Arc::new(queue),
+            position: Duration::ZERO,
+        };
+        self.push(name, source, Some(parked))
+    }
+
+    /// Adds `tracks` at the end of parked queue `id`; false if it isn't parked.
+    pub fn add_to_parked(&mut self, id: QueueId, tracks: Vec<Track>) -> bool {
+        let used = self.tick();
+        let Some(slot) = self.get_mut(id) else {
+            return false;
+        };
+        let Some(parked) = &mut slot.parked else {
+            return false;
+        };
+        Arc::make_mut(&mut parked.queue).add(tracks, player::Place::End);
+        slot.used = used;
+        true
+    }
+
+    /// Adds a queue, first dropping the one used longest ago if there would
+    /// be more than [`MAX_QUEUES`].
+    fn push(&mut self, name: &str, source: Option<String>, parked: Option<Parked>) -> QueueId {
         while self.slots.len() >= MAX_QUEUES {
             let Some(oldest) = self
                 .slots
@@ -167,12 +199,9 @@ impl Queues {
             name: self.unique_name(name, id),
             source,
             used,
-            parked: None,
+            parked,
         });
-        let token = self.active;
-        self.active = id;
-        self.in_flight += 1;
-        token
+        id
     }
 
     /// Makes parked queue `id` the one played: returns the token to tag the
@@ -477,6 +506,22 @@ mod tests {
         assert_eq!(qs.remove(b), Removed::Cleared);
         assert_eq!(names(&qs), [DEFAULT_NAME]);
         assert_eq!(qs.active_slot().source, None);
+    }
+
+    #[test]
+    fn adding_to_parked_queues() {
+        let mut qs = Queues::new();
+        let a = qs.active();
+        let mut q = Queue::new(1);
+        q.add(parked(2).entries().iter().map(|e| Track::clone(&e.track)).collect(), player::Place::End);
+        let b = qs.park_new("Help!", Some("album:h".into()), q);
+        assert_eq!(qs.active(), a, "not played");
+        assert!(qs.can_switch_to(b));
+        let more: Vec<Track> = parked(3).entries().iter().map(|e| Track::clone(&e.track)).collect();
+        assert!(qs.add_to_parked(b, more.clone()));
+        assert_eq!(qs.get(b).unwrap().parked.as_ref().unwrap().queue.len(), 5);
+        assert!(!qs.add_to_parked(a, more), "the played one isn't parked");
+        assert_eq!(names(&qs), ["Queue", "Help!"]);
     }
 
     #[test]

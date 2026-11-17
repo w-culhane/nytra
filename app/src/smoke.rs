@@ -828,7 +828,8 @@ async fn queue_remembered() -> Result<(), String> {
 
 /// Playing another album starts a second queue named after it; the first is
 /// kept where it was. Switching back (from the panel's switcher) carries on
-/// the first from there; both are saved; removing the second keeps the first
+/// the first from there; both are saved. Right-click menus then add to the
+/// queue not played, and to a new one; removing those keeps the first
 /// playing. Ends on the first album's page.
 async fn several_queues() -> Result<(), String> {
     use dioxus::prelude::*;
@@ -960,7 +961,65 @@ async fn several_queues() -> Result<(), String> {
         return Err(format!("saved {names:?}, active {}", saved["active"]));
     }
 
+    // With two queues, "Add to queue…" asks which: the one not played gets
+    // the album at its end; "New queue" makes a third, not played.
+    let parked_len = |id| {
+        queues
+            .peek()
+            .get(id)
+            .and_then(|s| s.parked.as_ref().map(|p| p.queue.len()))
+    };
+    let len = parked_len(second).ok_or("second queue not parked")?;
+    open_menu(".grid .card.album").await?;
+    click(".context-menu .add-to-queue-item").await?;
+    wait_for(
+        "the queues to pick from, the first focused",
+        &format!(
+            "document.querySelectorAll('.context-menu .queue-item').length === 2 \
+                && document.activeElement?.dataset.queue === '{first}' \
+                && document.querySelector('.context-menu .new-queue-item')"
+        ),
+    )
+    .await?;
+    shot("04h-add-to-which-queue").await?;
+    click(&format!(".context-menu .queue-item[data-queue='{second}']")).await?;
+    wait_for(
+        "message: added to the second queue",
+        &format!("document.querySelector('.toast')?.textContent.startsWith({:?})", format!("Added to {second_name}: ")),
+    )
+    .await?;
+    let start = std::time::Instant::now();
+    while parked_len(second).is_none_or(|n| n <= len) {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("the album wasn't added to the second queue".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if songs(&now_playing.peek().queue) != before {
+        return Err("adding to another queue changed the one played".into());
+    }
+    open_menu(".grid .card.album").await?;
+    click(".context-menu .add-to-queue-item").await?;
+    wait_for("the queues to pick from", "document.querySelector('.context-menu .new-queue-item')").await?;
+    click(".context-menu .new-queue-item").await?;
+    wait_for(
+        "message: new queue",
+        "document.querySelector('.toast')?.textContent.startsWith('New queue: ')",
+    )
+    .await?;
+    let third = queues
+        .peek()
+        .slots()
+        .iter()
+        .find(|s| s.id != first && s.id != second)
+        .map(|s| s.id)
+        .ok_or("no new queue")?;
+    if queues.peek().active() != first || parked_len(third).is_none_or(|n| n == 0) {
+        return Err("the new queue is played, or empty".into());
+    }
+
     click(".queue-switcher .dropdown-field").await?;
+    click(&format!(".queue-option[data-queue='{third}'] .remove-queue")).await?;
     click(&format!(".queue-option[data-queue='{second}'] .remove-queue")).await?;
     wait_for(
         "one queue left",
