@@ -258,6 +258,8 @@ fn App() -> Element {
                         np.track = q.current().map(|e| Track::clone(&e.track));
                         np.queue = q;
                     }
+                    // Not sent yet: nothing switches queues.
+                    Event::SwitchedOut { .. } => {}
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
                     Event::Volume { level, muted } => {

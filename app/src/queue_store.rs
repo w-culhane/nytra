@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
-use player::{Command, PlaybackState, PlayerHandle, Queue, Repeat};
+use player::{Command, PlaybackState, PlayerHandle, Queue, Repeat, SavedQueue};
 use serde::{Deserialize, Serialize};
 use subsonic::{Client, Song};
 
@@ -136,7 +136,7 @@ pub fn restore(client: &Client, offline: &Offline, player: &PlayerHandle) -> boo
     {
         return false;
     }
-    player.send(Command::Restore {
+    player.send(Command::Restore(SavedQueue {
         tracks: to_tracks(client, offline, &saved.songs),
         current: saved.current,
         unshuffled: saved.unshuffled,
@@ -146,7 +146,7 @@ pub fn restore(client: &Client, offline: &Offline, player: &PlayerHandle) -> boo
             SavedRepeat::One => Repeat::One,
         },
         position: Duration::from_millis(saved.position_ms),
-    });
+    }));
     true
 }
 

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use player::{Command, Event, Output, Place, PlaybackState, Track};
+use player::{Command, Event, Output, Place, PlaybackState, SavedQueue, Track};
 use subsonic::{AlbumListType, Client, Credentials};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
@@ -684,13 +684,13 @@ async fn restore_resumes_where_it_was() {
     let client = client();
     let tracks = album_tracks(&client, 2).await;
     let (player, mut rx) = player::spawn(Output::Null);
-    player.send(Command::Restore {
+    player.send(Command::Restore(SavedQueue {
         tracks: tracks.clone(),
         current: Some(1),
         unshuffled: None,
         repeat: player::Repeat::All,
         position: Duration::from_secs(30),
-    });
+    }));
     let e = wait_for(&mut rx, "the restored queue", |e| queue(e).is_some()).await;
     let q = queue(&e).unwrap();
     assert_eq!(q.len(), tracks.len());
@@ -711,6 +711,112 @@ async fn restore_resumes_where_it_was() {
             panic!("played from {p:?}, not the saved position")
         }
         Event::Position(p) => *p >= Duration::from_secs(31) && *p < Duration::from_secs(36),
+        _ => false,
+    })
+    .await;
+}
+
+/// The queue switched out as it was, `token` and all.
+fn switched_out(e: &Event, token: u64) -> Option<(std::sync::Arc<player::Queue>, Duration)> {
+    match e {
+        Event::SwitchedOut {
+            token: t,
+            queue,
+            position,
+        } if *t == token => Some((queue.clone(), *position)),
+        _ => None,
+    }
+}
+
+/// Switching queues hands back the one playing exactly where it was, and
+/// plays the other from where it was; switching back resumes the first.
+/// Switching without `play` leaves the new queue waiting, and a queue that
+/// was waiting comes back with its saved position.
+#[tokio::test]
+#[ignore]
+async fn switch_keeps_both_queues() {
+    let client = client();
+    let tracks = album_tracks(&client, 3).await;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: tracks.clone(),
+        start: 0,
+    });
+    wait_for(&mut rx, "playing A from 3 s", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(3))
+    })
+    .await;
+
+    // To B (the same songs, another current entry), playing from 20 s.
+    let b = SavedQueue {
+        tracks: tracks.clone(),
+        current: Some(2),
+        unshuffled: None,
+        repeat: player::Repeat::One,
+        position: Duration::from_secs(20),
+    };
+    player.send(Command::Switch {
+        token: 1,
+        to: b,
+        play: true,
+    });
+    let e = wait_for(&mut rx, "A switched out", |e| switched_out(e, 1).is_some()).await;
+    let (a, a_at) = switched_out(&e, 1).unwrap();
+    assert_eq!(a.current_index(), Some(0));
+    assert_eq!(a.len(), tracks.len());
+    assert!(
+        a_at >= Duration::from_secs(3) && a_at < Duration::from_secs(6),
+        "A was at {a_at:?}"
+    );
+    let e = wait_for(&mut rx, "B current", |e| current(e).is_some()).await;
+    assert_eq!(current(&e).unwrap(), (2, tracks[2].song.id.clone()));
+    assert_eq!(queue(&e).unwrap().repeat(), player::Repeat::One);
+    wait_for(&mut rx, "B playing from 20 s", |e| match e {
+        Event::Position(p) if *p > Duration::from_secs(1) && *p < Duration::from_secs(19) => {
+            panic!("B played from {p:?}, not its position")
+        }
+        Event::Position(p) => *p >= Duration::from_secs(21),
+        _ => false,
+    })
+    .await;
+
+    // Back to A without playing: it waits at its position; B comes back as it was.
+    player.send(Command::Switch {
+        token: 2,
+        to: SavedQueue::of(&a, a_at),
+        play: false,
+    });
+    let e = wait_for(&mut rx, "B switched out", |e| switched_out(e, 2).is_some()).await;
+    let (b, b_at) = switched_out(&e, 2).unwrap();
+    assert_eq!(b.current_index(), Some(2));
+    assert!(b_at >= Duration::from_secs(21), "B was at {b_at:?}");
+    wait_for(&mut rx, "stopped", |e| {
+        *e == Event::StateChanged(PlaybackState::Stopped)
+    })
+    .await;
+    let e = wait_for(&mut rx, "A current", |e| current(e).is_some()).await;
+    assert_eq!(current(&e).unwrap(), (0, tracks[0].song.id.clone()));
+
+    // A waiting queue switched out keeps its saved position, not 0.
+    player.send(Command::Switch {
+        token: 3,
+        to: SavedQueue::of(&b, b_at),
+        play: false,
+    });
+    let e = wait_for(&mut rx, "A switched out again", |e| switched_out(e, 3).is_some()).await;
+    assert_eq!(switched_out(&e, 3).unwrap().1, a_at);
+
+    // And A, played again, resumes where it was.
+    player.send(Command::Switch {
+        token: 4,
+        to: SavedQueue::of(&a, a_at),
+        play: true,
+    });
+    wait_for(&mut rx, "A resuming", |e| match e {
+        Event::Position(p) if *p > Duration::from_millis(500) && *p + Duration::from_millis(500) < a_at => {
+            panic!("A resumed at {p:?}, not {a_at:?}")
+        }
+        Event::Position(p) => *p >= a_at + Duration::from_secs(1),
         _ => false,
     })
     .await;

@@ -11,7 +11,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{Command, Event, EntryId, Msg, Output, PlaybackState, Queue, Track};
+use crate::{Command, Event, EntryId, Msg, Output, PlaybackState, Queue, SavedQueue, Track};
 
 /// A loggable description of `cmd`. Never the tracks themselves: their stream
 /// URLs carry the auth token.
@@ -21,17 +21,21 @@ fn summary(cmd: &Command) -> String {
             format!("PlayQueue({} tracks, start {start})", tracks.len())
         }
         Command::Add { tracks, place } => format!("Add({} tracks, {place:?})", tracks.len()),
-        Command::Restore {
-            tracks,
-            current,
-            position,
-            ..
-        } => format!(
-            "Restore({} tracks, current {current:?} at {position:?})",
-            tracks.len()
-        ),
+        Command::Restore(q) => format!("Restore({})", saved_summary(q)),
+        Command::Switch { token, to, play } => {
+            format!("Switch(token {token}, to {}, play {play})", saved_summary(to))
+        }
         other => format!("{other:?}"),
     }
+}
+
+fn saved_summary(q: &SavedQueue) -> String {
+    format!(
+        "{} tracks, current {:?} at {:?}",
+        q.tracks.len(),
+        q.current,
+        q.position
+    )
 }
 
 /// Masks Subsonic auth parameters (`t` token, `s` salt, `p` password) in text
@@ -97,6 +101,8 @@ pub struct Engine {
     /// A seek is in flight until this deadline (or GStreamer's ASYNC_DONE): position
     /// queries may still answer with the old position, so they aren't reported.
     seeking_until: Option<Instant>,
+    /// Where the last seek went.
+    seek_target: Duration,
     playbin: gst::Element,
     next_up: NextUp,
     events: UnboundedSender<Event>,
@@ -162,6 +168,7 @@ impl Engine {
             state: PlaybackState::Stopped,
             want_playing: false,
             seeking_until: None,
+            seek_target: Duration::ZERO,
             playbin,
             next_up,
             events,
@@ -257,19 +264,30 @@ impl Engine {
                     self.load(id);
                 }
             }
-            Command::Restore {
-                tracks,
-                current,
-                unshuffled,
-                repeat,
-                position,
-            } => {
-                self.stop();
-                self.queue.restore(tracks, current, unshuffled, repeat);
-                self.resume = self.queue.current_id().map(|id| (id, position));
-                self.edited();
-                if self.resume.is_some() {
-                    self.emit(Event::Position(position));
+            Command::Restore(saved) => self.restore(saved),
+            Command::Switch { token, to, play } => {
+                let position = self.resume_point();
+                self.emit(Event::SwitchedOut {
+                    token,
+                    queue: Arc::new(self.queue.clone()),
+                    position,
+                });
+                if !play {
+                    return self.restore(to);
+                }
+                // Straight from one track to the other: no stop in between.
+                self.queue
+                    .restore(to.tracks, to.current, to.unshuffled, to.repeat);
+                let first = self.queue.entries().first().map(|e| e.id);
+                match self.queue.current_id().or(first) {
+                    Some(id) => {
+                        self.resume = Some((id, to.position));
+                        self.load(id);
+                    }
+                    None => {
+                        self.stop();
+                        self.edited();
+                    }
                 }
             }
             Command::Clear => {
@@ -323,6 +341,30 @@ impl Engine {
                 self.volume_set(|r| r.1 = m);
             }
             Command::Stop => self.stop(),
+        }
+    }
+
+    /// Replaces the queue with `saved`, stopped on its current entry.
+    fn restore(&mut self, saved: SavedQueue) {
+        self.stop();
+        self.queue
+            .restore(saved.tracks, saved.current, saved.unshuffled, saved.repeat);
+        self.resume = self.queue.current_id().map(|id| (id, saved.position));
+        self.edited();
+        if self.resume.is_some() {
+            self.emit(Event::Position(saved.position));
+        }
+    }
+
+    /// How far into the current entry playing it again should start: where a
+    /// restored entry is waiting to resume, where a seek under way is going,
+    /// or where playback is.
+    fn resume_point(&self) -> Duration {
+        match self.resume {
+            Some((id, pos)) if self.queue.current_id() == Some(id) => pos,
+            _ if self.state == PlaybackState::Stopped => Duration::ZERO,
+            _ if self.seeking_until.is_some() => self.seek_target,
+            _ => self.position(),
         }
     }
 
@@ -386,6 +428,7 @@ impl Engine {
             return;
         }
         self.seeking_until = Some(Instant::now() + SEEK_SETTLE);
+        self.seek_target = pos;
         self.emit(Event::Position(pos));
     }
 

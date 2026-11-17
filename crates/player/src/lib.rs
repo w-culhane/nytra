@@ -28,6 +28,32 @@ pub struct Track {
     pub stream_url: String,
 }
 
+/// A queue that isn't being played, to play again: its tracks in play order,
+/// the current one and how far into it, the unshuffled order if shuffled (as
+/// from [`Queue::unshuffled_indices`]; one that doesn't list every track
+/// exactly once means unshuffled), and the repeat mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedQueue {
+    pub tracks: Vec<Track>,
+    pub current: Option<usize>,
+    pub unshuffled: Option<Vec<usize>>,
+    pub repeat: Repeat,
+    pub position: Duration,
+}
+
+impl SavedQueue {
+    /// `queue` as it stands, `position` into its current entry.
+    pub fn of(queue: &Queue, position: Duration) -> Self {
+        Self {
+            tracks: queue.entries().iter().map(|e| Track::clone(&e.track)).collect(),
+            current: queue.current_index(),
+            unshuffled: queue.unshuffled_indices(),
+            repeat: queue.repeat(),
+            position,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Command {
     /// Replace the queue and start playing at `start`. With shuffle on, `start`
@@ -54,13 +80,16 @@ pub enum Command {
     /// Stop and empty the queue.
     Clear,
     /// Replace the queue with a saved one, stopped: Play starts the current
-    /// entry at `position`. See [`Queue::restore`] for the rest.
-    Restore {
-        tracks: Vec<Track>,
-        current: Option<usize>,
-        unshuffled: Option<Vec<usize>>,
-        repeat: Repeat,
-        position: Duration,
+    /// entry at its position.
+    Restore(SavedQueue),
+    /// Put `to` in place of the queue being played, keeping both intact: the
+    /// outgoing queue comes back in [`Event::SwitchedOut`], tagged `token`,
+    /// with where it had got to. `to` then waits on its current entry at its
+    /// position (as with `Restore`), or with `play`, plays from there.
+    Switch {
+        token: u64,
+        to: SavedQueue,
+        play: bool,
     },
     SetShuffle(bool),
     SetRepeat(Repeat),
@@ -83,6 +112,13 @@ pub enum Event {
     /// share their tracks, so it is cheap to send.
     QueueChanged(Arc<Queue>),
     StateChanged(PlaybackState),
+    /// The queue that was being played when a [`Command::Switch`] arrived,
+    /// exactly as it stood then, and how far into its current entry it was.
+    SwitchedOut {
+        token: u64,
+        queue: Arc<Queue>,
+        position: Duration,
+    },
     /// Emitted a few times a second while playing, and after a seek.
     Position(Duration),
     /// This app's volume in the system mixer (cubic, as `SetVolume`), when it
