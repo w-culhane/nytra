@@ -4,6 +4,8 @@
 //! `NYTRA_SMOKE=<dir>`: the window is created but never shown; the app renders,
 //! saves WebKit snapshots into `<dir>`, and exits.
 
+mod perf;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -837,7 +839,11 @@ async fn offline() -> Result<(), String> {
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.
 pub async fn run() {
     reparent_offscreen();
-    let result = scenario().await;
+    let result = if std::env::var_os("NYTRA_SMOKE_PERF").is_some() {
+        perf::run().await
+    } else {
+        scenario().await
+    };
     if let Err(e) = &result {
         eprintln!("smoke: FAILED: {e}");
         let _ = snapshot("failure").await;

@@ -296,8 +296,20 @@ impl Store {
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
+        let start = std::time::Instant::now();
         // A panic mid-call can't leave SQLite inconsistent (transactions roll back).
-        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        // Diagnostics: who waits on whom (e.g. the UI thread on a sync).
+        let waited = start.elapsed();
+        if waited >= std::time::Duration::from_millis(2) {
+            tracing::debug!(
+                target: "library::lock",
+                waited_ms = waited.as_millis() as u64,
+                thread = std::thread::current().name().unwrap_or("?"),
+                "waited for the database"
+            );
+        }
+        conn
     }
 
     /// The saved album list, in no particular order.

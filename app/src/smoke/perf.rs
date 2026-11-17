@@ -1,0 +1,264 @@
+//! `NYTRA_SMOKE_PERF=1`: how the UI holds up while syncs run. Measures the
+//! same things idle, during a file sync and during a Refresh, and prints them:
+//!
+//! - UI thread: round trips from the page into Rust and back (clicks take the
+//!   same way, so slow ones mean a stalled UI thread);
+//! - opening an album: click to track list, and to its cover;
+//! - scrolling the grid: frame gaps;
+//! - (idle only) what the toolbar's sync motion costs scrolling.
+//!
+//! Database lock waits are logged by the library (`RUST_LOG=library::lock=debug`).
+//! Run it with a sync big enough to last, e.g.:
+//!
+//!   NYTRA_SMOKE_PERF=1 NYTRA_SMOKE_SYNC_LIMIT=60 NYTRA_SMOKE_TIMEOUT=400 \
+//!     RUST_LOG=info,library::lock=debug scripts/with-env.sh scripts/smoke.sh perf
+
+use std::time::{Duration, Instant};
+
+use super::{NO_SYNC, SYNC_TIMEOUT, click, eval, wait_for, wait_until};
+
+/// Albums opened so far: each measurement opens ones not opened before, so
+/// nothing comes from a cache.
+static NEXT_ALBUM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn stats(mut ms: Vec<f64>) -> String {
+    if ms.is_empty() {
+        return "no samples".into();
+    }
+    ms.sort_by(f64::total_cmp);
+    let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+    format!(
+        "p50 {:>6.1}  p95 {:>6.1}  max {:>6.1} ms  (n={})",
+        at(0.5),
+        at(0.95),
+        ms[ms.len() - 1],
+        ms.len()
+    )
+}
+
+/// Round trips into Rust and back, measured from Rust.
+async fn ui_thread() -> Result<String, String> {
+    let mut ms = Vec::new();
+    for _ in 0..40 {
+        let start = Instant::now();
+        eval::<bool>("return true;").await?;
+        ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(stats(ms))
+}
+
+/// Opens three albums not opened before: click to tracks, and to the cover.
+async fn open_albums() -> Result<(String, String), String> {
+    let (mut tracks, mut covers) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let n = NEXT_ALBUM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // From the page: click, then wait for the track list, then the cover.
+        let [t, c] = eval::<[f64; 2]>(&format!(
+            "const cards = document.querySelectorAll('.grid .card.album'); \
+             const card = cards[{n} * 7 % cards.length]; card.scrollIntoView(); \
+             const until = cond => new Promise(done => {{ const t = () => cond() ? done() \
+                 : setTimeout(t, 4); t(); }}); \
+             const t0 = performance.now(); card.click(); \
+             await until(() => document.querySelector('.tracks tr')); \
+             const tracks = performance.now() - t0; \
+             await until(() => {{ const i = document.querySelector('.album-side img.cover'); \
+                 return !i || (i.complete && i.naturalWidth > 0); }}); \
+             return [tracks, performance.now() - t0];"
+        ))
+        .await?;
+        tracks.push(t);
+        covers.push(c);
+        click("button.back").await?;
+        wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    }
+    Ok((stats(tracks), stats(covers)))
+}
+
+/// Scrolls the grid in steps, one per frame: the gaps between frames.
+async fn scroll_grid() -> Result<String, String> {
+    let frames = eval::<Vec<f64>>(
+        "const page = document.querySelector('main.page'); \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         const gaps = []; let last = performance.now(); \
+         for (let i = 0; i < 40; i++) { \
+             page.scrollTop += 120; await frame(); \
+             const now = performance.now(); gaps.push(now - last); last = now; } \
+         page.scrollTop = 0; \
+         return gaps;",
+    )
+    .await?;
+    Ok(stats(frames))
+}
+
+/// CPU time (ms) of this process and every process under it (WebKit's), by name.
+fn cpu_times() -> std::collections::BTreeMap<String, f64> {
+    let me = std::process::id();
+    let mut procs = Vec::new(); // (pid, ppid, name, cpu ms)
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // "pid (name) state ppid … utime stime" (fields 14 and 15, in ticks).
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let name = stat[open + 1..close].to_owned();
+        let rest: Vec<&str> = stat[close + 2..].split(' ').collect();
+        let num = |i: usize| {
+            rest.get(i)
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        // rest[0] is the state, so field n is rest[n - 3]; 100 ticks a second.
+        procs.push((pid, num(1) as u32, name, (num(11) + num(12)) * 10.0));
+    }
+    let mut ours = std::collections::BTreeSet::from([me]);
+    loop {
+        let before = ours.len();
+        for (pid, ppid, ..) in &procs {
+            if ours.contains(ppid) {
+                ours.insert(*pid);
+            }
+        }
+        if ours.len() == before {
+            break;
+        }
+    }
+    let mut by_name = std::collections::BTreeMap::new();
+    for (pid, _, name, ms) in procs {
+        if ours.contains(&pid) {
+            *by_name.entry(name).or_insert(0.0) += ms;
+        }
+    }
+    by_name
+}
+
+async fn measure(phase: &str) -> Result<(), String> {
+    let (cpu_before, wall) = (cpu_times(), Instant::now());
+    let ui = ui_thread().await?;
+    let (tracks, cover) = open_albums().await?;
+    let frames = scroll_grid().await?;
+    let wall = wall.elapsed().as_secs_f64() * 1000.0;
+    let cpu: Vec<String> = cpu_times()
+        .into_iter()
+        .map(|(name, ms)| {
+            let used = ms - cpu_before.get(&name).copied().unwrap_or(0.0);
+            format!("{name} {:.0}%", used / wall * 100.0)
+        })
+        .collect();
+    println!("perf: --- {phase}");
+    println!("perf: cpu                    {}", cpu.join(", "));
+    println!("perf: ui thread round trip   {ui}");
+    println!("perf: album: tracks shown    {tracks}");
+    println!("perf: album: cover shown     {cover}");
+    println!("perf: grid scroll frames     {frames}");
+    Ok(())
+}
+
+/// The toolbar's sync motion while scrolling, with the app's own styles: a
+/// ring updated every 250 ms (as a busy sync would), the turning ring (no
+/// measure yet), the spinning Refresh icon; and, for comparison, motion on
+/// every frame, which costs WebKit a repaint per frame.
+async fn toolbar_motion_costs() -> Result<(), String> {
+    // (what, the ring's classes or no ring, Refresh spinning, extra CSS)
+    for (what, ring, spinning, css) in [
+        ("no motion", None, false, ""),
+        ("ring updating", Some("progress-ring"), false, ""),
+        (
+            "ring turning",
+            Some("progress-ring indeterminate"),
+            false,
+            "",
+        ),
+        ("refresh spinning", None, true, ""),
+        (
+            "every frame (compare)",
+            Some("progress-ring"),
+            false,
+            "#perf-ring { animation: spin-ring 1s linear infinite; }",
+        ),
+    ] {
+        eval::<bool>(&format!(
+            "const ring = {}; \
+             if (ring) document.querySelector('.toolbar .status-slot').insertAdjacentHTML('beforeend', \
+                 `<svg id=\"perf-ring\" class=\"${{ring}}\" viewBox=\"0 0 16 16\" width=\"14\" \
+                 height=\"14\"><circle class=\"track\" cx=\"8\" cy=\"8\" r=\"6\"/><circle \
+                 class=\"arc\" cx=\"8\" cy=\"8\" r=\"6\" stroke-dasharray=\"0 37.7\"/></svg>`); \
+             if ({spinning}) document.querySelector(\"button[title='Refresh library']\") \
+                 .classList.add('spinning'); \
+             const s = document.createElement('style'); s.id = 'perf-ab'; s.textContent = {}; \
+             document.head.append(s); \
+             let n = 0; window.__perfTick = setInterval(() => \
+                 document.querySelector('#perf-ring:not(.indeterminate) .arc')?.setAttribute( \
+                     'stroke-dasharray', `${{(n = (n + 1) % 40) * 0.94}} 37.7`), 250); \
+             return true;",
+            serde_json::to_string(&ring).map_err(|e| e.to_string())?,
+            serde_json::to_string(css).map_err(|e| e.to_string())?
+        ))
+        .await?;
+        let a = scroll_grid().await?;
+        let b = scroll_grid().await?;
+        println!("perf: {what:<22} {a}");
+        println!("perf: {:<22} {b}", "");
+        eval::<bool>(
+            "clearInterval(window.__perfTick); document.getElementById('perf-ring')?.remove(); \
+             document.querySelector(\"button[title='Refresh library']\").classList.remove('spinning'); \
+             document.getElementById('perf-ab').remove(); return true;",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Logs in (fresh library: a metadata sync runs first), then measures idle,
+/// during a file sync, and during a Refresh.
+pub(super) async fn run() -> Result<(), String> {
+    wait_for("login form", "document.querySelector('.login form')").await?;
+    click(".login button[type=submit]").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    wait_until("first metadata sync done", SYNC_TIMEOUT, NO_SYNC).await?;
+    measure("idle").await?;
+    toolbar_motion_costs().await?;
+
+    click("button[title=Settings]").await?;
+    wait_for(
+        "sync button",
+        "document.querySelector('.offline-settings .sync-now')",
+    )
+    .await?;
+    click(".offline-settings .sync-now").await?;
+    wait_until(
+        "file sync downloading",
+        SYNC_TIMEOUT,
+        "/^Syncing/.test(document.querySelector('.sync-pill-label')?.textContent)",
+    )
+    .await?;
+    click("button[title=Settings]").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    measure("during a file sync").await?;
+    let still = eval::<bool>(
+        "return /^Syncing/.test(document.querySelector('.sync-pill-label')?.textContent);",
+    )
+    .await?;
+    println!("perf: (file sync still running at the end: {still})");
+    if eval::<bool>("return !!document.querySelector('.sync-pill-stop');").await? {
+        click(".sync-pill-stop").await?;
+    }
+    wait_until("file sync stopped", SYNC_TIMEOUT, NO_SYNC).await?;
+
+    click("button[title='Refresh library']").await?;
+    wait_for(
+        "refresh under way",
+        "document.querySelector('.toolbar .sync-pill.running')",
+    )
+    .await?;
+    measure("during a Refresh").await?;
+    let still =
+        eval::<bool>("return !!document.querySelector('.toolbar .sync-pill.running');").await?;
+    println!("perf: (Refresh still running at the end: {still})");
+    Ok(())
+}

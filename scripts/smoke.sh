@@ -7,6 +7,8 @@
 # default "default"). Build first (cargo build), or set NYTRA_BIN to another
 # build of the app, e.g. a packaged one. These are passed through when set:
 # NYTRA_SERVER NYTRA_USER NYTRA_PASS NYTRA_LOOK NYTRA_ACCENT NYTRA_SMOKE_SIZE RUST_LOG
+# NYTRA_SMOKE_PERF=1 runs the UI-under-sync measurement instead (see smoke.rs);
+# NYTRA_SMOKE_TIMEOUT (seconds, default 180) bounds the run.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -30,7 +32,7 @@ before=$(pgrep -x nytra | sort || true)
 # Hard memory cap: if WebKit or the app misbehaves, it is killed, not the desktop.
 status=0
 systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 -- \
-    timeout 180 "$bin" || status=$?
+    timeout "${NYTRA_SMOKE_TIMEOUT:-180}" "$bin" || status=$?
 
 leftover=$(comm -13 <(echo "$before") <(pgrep -x nytra | sort || true))
 if [[ -n $leftover ]]; then

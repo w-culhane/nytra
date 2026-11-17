@@ -325,10 +325,12 @@ input:focus-visible { outline: none; }
 .progress-ring { flex: none; transform: rotate(-90deg); }
 .progress-ring circle { fill: none; stroke-width: 2.5; }
 .progress-ring .track { stroke: color-mix(in srgb, var(--text) 22%, transparent); }
-.progress-ring .arc { stroke: var(--accent); stroke-linecap: round;
-  transition: stroke-dasharray .3s ease-out; }
-.progress-ring.indeterminate { animation: spin-ring 1s linear infinite; }
-.progress-ring.indeterminate .arc { transition: none; }
+/* Motion in the toolbar is kept to a few frames a second: anything that moves
+   every frame costs WebKit a repaint per frame, slowing scrolling by about a
+   third (measured: app/src/smoke/perf.rs). So the arc jumps to each new value,
+   and the turning arc moves in 8 steps a second. */
+.progress-ring .arc { stroke: var(--accent); stroke-linecap: round; }
+.progress-ring.indeterminate { animation: spin-ring 1s steps(8) infinite; }
 @keyframes spin-ring { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
 .sync-pill button { height: 22px; background: transparent; color: inherit; border-radius: 0; }
 .sync-pill-main { gap: 6px; padding: 0 10px; }
@@ -340,8 +342,8 @@ input:focus-visible { outline: none; }
 .sync-pill-stop .icon { width: 10px; height: 10px; fill: currentColor; }
 .sync-pill.failed { color: #e8a33d; background: color-mix(in srgb, #e8a33d 16%, transparent); }
 /* Refresh while the library updates: disabled (faded, like any disabled
-   button), its icon turning. */
-.icon-button.spinning .icon { animation: spin 1.2s linear infinite; }
+   button), its icon turning (in steps, as the ring above). */
+.icon-button.spinning .icon { animation: spin 1s steps(8) infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .progress-ring.indeterminate, .icon-button.spinning .icon { animation: none; }

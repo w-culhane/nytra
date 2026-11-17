@@ -186,7 +186,13 @@ fn sync_options() -> library::SyncOptions {
     library::SyncOptions {
         kbps: OPUS_KBPS,
         // Smoke runs check the mechanism; a whole library is far too big.
-        limit: crate::smoke::dir().map(|_| 3),
+        // NYTRA_SMOKE_SYNC_LIMIT raises it (e.g. to measure the UI during a sync).
+        limit: crate::smoke::dir().map(|_| {
+            std::env::var("NYTRA_SMOKE_SYNC_LIMIT")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(3)
+        }),
         parallel: 2,
     }
 }
@@ -573,6 +579,21 @@ async fn serve_cover(
     {
         return file(&path).await;
     }
+    // A saved size at least half as big shows at once (e.g. the grid's cover on
+    // the album page) instead of waiting on the server, which may be busy
+    // transcoding for a sync; the size asked for is fetched behind it for next
+    // time.
+    if let Some(path) = stand_in_sizes(size)
+        .into_iter()
+        .find_map(|s| store.cover(&id, s))
+    {
+        if !*server.unreachable.peek()
+            && let Some(store) = offline.0.clone()
+        {
+            fetch_cover_later(client.clone(), store, id, size);
+        }
+        return file(&path).await;
+    }
     if !*server.unreachable.peek() {
         match store.fetch_cover(client, &id, size).await {
             Ok(path) => return file(&path).await,
@@ -587,6 +608,43 @@ async fn serve_cover(
         Some(path) => file(&path).await,
         None => not_found(),
     }
+}
+
+/// Saved sizes that may stand in for `size` while it's fetched: bigger ones,
+/// closest first, then smaller ones down to half of it.
+fn stand_in_sizes(size: u32) -> Vec<u32> {
+    let mut sizes: Vec<u32> = COVER_SIZES
+        .iter()
+        .copied()
+        .chain([library::PINNED_COVER_SIZE])
+        .filter(|&s| s != size && s * 2 >= size)
+        .collect();
+    sizes.sort_unstable_by_key(|&s| (s < size, s.abs_diff(size)));
+    sizes.dedup();
+    sizes
+}
+
+/// Fetches a cover into the cache in the background, once at a time per cover
+/// and size.
+fn fetch_cover_later(client: Client, store: Arc<Store>, id: String, size: u32) {
+    static FETCHING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+    let key = (id.clone(), size);
+    {
+        let mut fetching = FETCHING.lock().unwrap_or_else(|p| p.into_inner());
+        if fetching.contains(&key) {
+            return;
+        }
+        fetching.push(key.clone());
+    }
+    tokio::spawn(async move {
+        if let Err(e) = store.fetch_cover(&client, &id, size).await {
+            tracing::debug!(cover = %id, "couldn't fetch the cover: {e}");
+        }
+        FETCHING
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|k| *k != key);
+    });
 }
 
 async fn file(path: &std::path::Path) -> HttpResponse {
@@ -642,6 +700,11 @@ mod tests {
             .collect();
         assert_eq!(q[0], ("id".into(), "al-1 &x".into()));
         assert_eq!(image_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        // The album page's 600 px cover can start as the grid's 300; the
+        // grid's 300 never as now playing's 96 (too blurry).
+        assert_eq!(stand_in_sizes(600), [300]);
+        assert_eq!(stand_in_sizes(300), [600]);
+        assert_eq!(stand_in_sizes(96), [300, 600]);
         assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
     }
 }
