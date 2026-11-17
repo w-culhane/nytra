@@ -16,7 +16,7 @@ use dioxus::prelude::*;
 use std::time::Duration;
 
 use player::{Command, Event, Output, PlaybackState, PlayerHandle, Queue, Track};
-use subsonic::{AlbumListType, Client};
+use subsonic::Client;
 
 const CSS: &str = include_str!("../assets/main.css");
 /// Scrolls further per mouse-wheel click than WebKitGTK does (see the file).
@@ -86,11 +86,9 @@ pub enum View {
 /// What the album grid shows. Kept outside the grid so it survives visiting an album.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Library {
-    pub sort: AlbumListType,
+    pub order: catalog::SortOrder,
     /// Non-empty → only albums matching every word.
     pub query: String,
-    /// Fixes the Random order until Random is chosen again.
-    pub seed: u64,
 }
 
 /// UI-side mirror of player state, fed by player events.
@@ -237,9 +235,8 @@ fn App() -> Element {
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {
         Signal::new(Library {
-            sort: AlbumListType::AlphabeticalByName,
+            order: catalog::SortOrder::default(),
             query: String::new(),
-            seed: 1,
         })
     });
 

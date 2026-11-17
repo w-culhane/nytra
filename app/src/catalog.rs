@@ -2,11 +2,11 @@
 //! nothing is saved yet), sorted and searched locally — instant, like soltra's
 //! library.
 
-use std::cmp::Reverse;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use subsonic::{Album, AlbumListType, Client};
+use subsonic::{Album, Client};
 
 use crate::offline::{LibrarySync, Offline, Server};
 use crate::{Form, Popup, Popups, Session, show_popup};
@@ -154,9 +154,79 @@ async fn fetch_albums(
     Ok(())
 }
 
+/// What the album grid is ordered by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    Artist,
+    Year,
+    Added,
+}
+
+impl Sort {
+    pub const ALL: [Self; 4] = [Self::Name, Self::Artist, Self::Year, Self::Added];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Artist => "Artist",
+            Self::Year => "Release Year",
+            Self::Added => "Recently Added",
+        }
+    }
+
+    /// Name and Artist run A–Z; the others start from the newest.
+    fn descending(self) -> bool {
+        matches!(self, Self::Year | Self::Added)
+    }
+
+    /// The direction in words, as `reversed` or not.
+    pub fn direction(self, reversed: bool) -> &'static str {
+        let [natural, reverse] = match self {
+            Self::Name | Self::Artist => ["A–Z", "Z–A"],
+            Self::Year | Self::Added => ["Newest first", "Oldest first"],
+        };
+        if reversed { reverse } else { natural }
+    }
+}
+
+/// A sort and whether it runs against its natural direction (as soltra's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SortOrder {
+    pub by: Sort,
+    pub reversed: bool,
+}
+
+impl From<Sort> for SortOrder {
+    fn from(by: Sort) -> Self {
+        Self {
+            by,
+            reversed: false,
+        }
+    }
+}
+
+impl SortOrder {
+    /// Whether the list runs from the greatest value down.
+    pub fn descending(self) -> bool {
+        self.by.descending() != self.reversed
+    }
+}
+
+/// Known values in the given direction, then every unknown one: reversing
+/// an order never brings the albums without a year or date to the top.
+fn known_first<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) if descending => b.cmp(&a),
+        (Some(a), Some(b)) => a.cmp(&b),
+        (a, b) => b.is_some().cmp(&a.is_some()),
+    }
+}
+
 /// Indices into `albums` in display order: those matching every word of `query`
-/// (in name or artist), sorted by `sort`. `seed` fixes the Random order.
-pub fn arrange(albums: &[Album], sort: AlbumListType, query: &str, seed: u64) -> Vec<usize> {
+/// (in name or artist), in `order`. Ties go by name, A–Z.
+pub fn arrange(albums: &[Album], order: SortOrder, query: &str) -> Vec<usize> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut shown: Vec<usize> = (0..albums.len())
         .filter(|&i| {
@@ -169,40 +239,44 @@ pub fn arrange(albums: &[Album], sort: AlbumListType, query: &str, seed: u64) ->
         })
         .collect();
 
-    let name = |a: &Album| a.sort_name.as_deref().unwrap_or(&a.name).to_lowercase();
-    match sort {
-        AlbumListType::AlphabeticalByArtist => shown.sort_by_cached_key(|&i| {
-            let a = &albums[i];
-            (
-                a.artist.as_deref().unwrap_or("").to_lowercase(),
-                a.year,
-                name(a),
-            )
-        }),
-        // ISO 8601 timestamps sort chronologically as text; never-played last.
-        AlbumListType::Newest => shown.sort_by_cached_key(|&i| Reverse(albums[i].created.clone())),
-        AlbumListType::Recent => shown.sort_by_cached_key(|&i| Reverse(albums[i].played.clone())),
-        AlbumListType::Frequent => {
-            shown.sort_by_cached_key(|&i| (Reverse(albums[i].play_count), name(&albums[i])))
+    // Lowercased once per album, not per comparison.
+    let names: Vec<String> = albums
+        .iter()
+        .map(|a| a.sort_name.as_deref().unwrap_or(&a.name).to_lowercase())
+        .collect();
+    let artists: Vec<String> = match order.by {
+        Sort::Artist => albums
+            .iter()
+            .map(|a| a.artist.as_deref().unwrap_or("").to_lowercase())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let descending = order.descending();
+    let by_name = |a: usize, b: usize| names[a].cmp(&names[b]);
+    shown.sort_by(|&a, &b| match order.by {
+        Sort::Name if descending => by_name(b, a),
+        Sort::Name => by_name(a, b),
+        // Within an artist, their albums oldest first.
+        Sort::Artist => {
+            let artist = artists[a].cmp(&artists[b]);
+            (if descending { artist.reverse() } else { artist })
+                .then_with(|| known_first(albums[a].year, albums[b].year, false))
+                .then_with(|| by_name(a, b))
         }
-        AlbumListType::Random => shuffle(&mut shown, seed),
-        _ => shown.sort_by_cached_key(|&i| name(&albums[i])),
-    }
+        Sort::Year => known_first(albums[a].year, albums[b].year, descending)
+            .then_with(|| by_name(a, b)),
+        // ISO 8601 timestamps sort chronologically as text.
+        Sort::Added => known_first(
+            albums[a].created.as_deref(),
+            albums[b].created.as_deref(),
+            descending,
+        )
+        .then_with(|| by_name(a, b)),
+    });
     shown
 }
 
-/// Fisher–Yates with a seeded xorshift: the same seed gives the same order.
-pub fn shuffle<T>(v: &mut [T], seed: u64) {
-    let mut s = seed | 1;
-    for i in (1..v.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        v.swap(i, (s % (i as u64 + 1)) as usize);
-    }
-}
-
-/// A fresh seed for Random order or shuffled playback.
+/// A fresh seed, for shuffling.
 pub fn seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,54 +287,44 @@ pub fn seed() -> u64 {
 mod tests {
     use super::*;
 
-    fn album(name: &str, artist: &str, created: &str, plays: u64) -> Album {
+    fn album(name: &str, artist: &str, created: Option<&str>, year: Option<u32>) -> Album {
         serde_json::from_value(serde_json::json!({
-            "id": name, "name": name, "artist": artist, "created": created, "playCount": plays,
+            "id": name, "name": name, "artist": artist, "created": created, "year": year,
         }))
         .unwrap()
     }
 
     #[test]
-    fn sorts_and_searches_locally() {
+    fn sorts_both_ways_and_searches() {
         let albums = vec![
-            album("beta", "Zed", "2024-01-01T00:00:00Z", 5),
-            album("Alpha", "Polish Ambassador", "2025-01-01T00:00:00Z", 1),
-            album("gamma", "Abe", "2023-01-01T00:00:00Z", 9),
+            album("beta", "Zed", Some("2024-01-01T00:00:00Z"), Some(1999)),
+            album("Alpha", "Polish Ambassador", Some("2025-01-01T00:00:00Z"), Some(2010)),
+            album("gamma", "Abe", Some("2023-01-01T00:00:00Z"), Some(2010)),
+            album("delta", "Abe", None, None),
+            album("epsilon", "Abe", Some("2022-01-01T00:00:00Z"), Some(1980)),
         ];
-        let names = |idx: Vec<usize>| {
-            idx.iter()
+        let names = |by: Sort, reversed: bool| {
+            arrange(&albums, SortOrder { by, reversed }, "")
+                .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            names(arrange(&albums, AlbumListType::AlphabeticalByName, "", 1)),
-            ["Alpha", "beta", "gamma"]
-        );
-        assert_eq!(
-            names(arrange(&albums, AlbumListType::AlphabeticalByArtist, "", 1)),
-            ["gamma", "Alpha", "beta"]
-        );
-        assert_eq!(
-            names(arrange(&albums, AlbumListType::Newest, "", 1)),
-            ["Alpha", "beta", "gamma"]
-        );
-        assert_eq!(
-            names(arrange(&albums, AlbumListType::Frequent, "", 1)),
-            ["gamma", "beta", "Alpha"]
-        );
+        assert_eq!(names(Sort::Name, false), ["Alpha", "beta", "delta", "epsilon", "gamma"]);
+        assert_eq!(names(Sort::Name, true), ["gamma", "epsilon", "delta", "beta", "Alpha"]);
+        // By artist; an artist's albums oldest first, the undated last.
+        assert_eq!(names(Sort::Artist, false), ["epsilon", "gamma", "delta", "Alpha", "beta"]);
+        assert_eq!(names(Sort::Artist, true), ["beta", "Alpha", "epsilon", "gamma", "delta"]);
+        // Newest first; ties by name; unknown last either way.
+        assert_eq!(names(Sort::Year, false), ["Alpha", "gamma", "beta", "epsilon", "delta"]);
+        assert_eq!(names(Sort::Year, true), ["epsilon", "beta", "Alpha", "gamma", "delta"]);
+        assert_eq!(names(Sort::Added, false), ["Alpha", "beta", "gamma", "epsilon", "delta"]);
+        assert_eq!(names(Sort::Added, true), ["epsilon", "gamma", "beta", "Alpha", "delta"]);
+        assert!(SortOrder::from(Sort::Added).descending());
+        assert!(!SortOrder::from(Sort::Name).descending());
+
         // Every word must match, in name or artist, ignoring case.
-        assert_eq!(
-            names(arrange(
-                &albums,
-                AlbumListType::AlphabeticalByName,
-                "polish al",
-                1
-            )),
-            ["Alpha"]
-        );
-        assert!(arrange(&albums, AlbumListType::AlphabeticalByName, "nothing", 1).is_empty());
-        // Random is stable for a seed.
-        let r = arrange(&albums, AlbumListType::Random, "", 42);
-        assert_eq!(r, arrange(&albums, AlbumListType::Random, "", 42));
+        let found = arrange(&albums, Sort::Name.into(), "polish al");
+        assert_eq!(found.iter().map(|&i| albums[i].name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
+        assert!(arrange(&albums, Sort::Name.into(), "nothing").is_empty());
     }
 }

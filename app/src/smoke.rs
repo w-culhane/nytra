@@ -294,19 +294,40 @@ async fn toolbar_controls() -> Result<(), String> {
     shot("02a-sort-menu").await?;
     eval::<bool>(
         "const o = [...document.querySelectorAll('.sort .option')]\
-            .find(o => o.textContent === 'Recently added'); o.click(); return !!o;",
+            .find(o => o.textContent === 'Recently Added'); o.click(); return !!o;",
     )
     .await?;
     wait_for(
-        "sort set to Recently added",
+        "sort set to Recently Added",
         "!document.querySelector('.sort .dropdown-menu') \
-            && document.querySelector('.sort .dropdown-label').textContent === 'Recently added'",
+            && document.querySelector('.sort .dropdown-label').textContent === 'Recently Added'",
     )
     .await?;
     // Stale albums stay (dimmed) until the new order lands; wait for it.
     wait_for(
         "albums re-sorted",
         &format!("{FIRST_TITLE} !== window.__first"),
+    )
+    .await?;
+
+    // The direction toggle: newest first, then reversed (oldest first), then
+    // back. The arrow and its title say which way it runs.
+    const DIRECTION: &str = "document.querySelector('.sort-direction').title";
+    if eval::<String>(&format!("return {DIRECTION};")).await? != "Newest first" {
+        return Err("Recently Added doesn't start newest first".into());
+    }
+    eval::<bool>(&format!("window.__newest = {FIRST_TITLE}; return true;")).await?;
+    click(".sort-direction").await?;
+    wait_for(
+        "reversed: oldest first",
+        &format!("{DIRECTION} === 'Oldest first' && {FIRST_TITLE} !== window.__newest"),
+    )
+    .await?;
+    shot("02a2-sort-reversed").await?;
+    click(".sort-direction").await?;
+    wait_for(
+        "back to newest first",
+        &format!("{DIRECTION} === 'Newest first' && {FIRST_TITLE} === window.__newest"),
     )
     .await?;
 
@@ -1405,7 +1426,7 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
 
     click("button.back").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
-    // Sorted by Recently added (toolbar_controls): the newest album, synced first.
+    // Sorted by Recently Added (toolbar_controls): the newest album, synced first.
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     wait_for(

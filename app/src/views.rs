@@ -7,7 +7,7 @@ use std::time::Duration;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use player::{Command, PlaybackState, Repeat, Track};
-use subsonic::{AlbumListType, Client, Credentials, Song};
+use subsonic::{Client, Credentials, Song};
 
 use crate::album;
 use crate::catalog::{self, Catalog};
@@ -372,19 +372,16 @@ pub fn Shell() -> Element {
     }
 }
 
-const SORTS: [(AlbumListType, &str); 6] = [
-    (AlbumListType::Newest, "Recently added"),
-    (AlbumListType::Recent, "Recently played"),
-    (AlbumListType::Frequent, "Most played"),
-    (AlbumListType::AlphabeticalByName, "Name"),
-    (AlbumListType::AlphabeticalByArtist, "Artist"),
-    (AlbumListType::Random, "Random"),
-];
-
 #[component]
 fn LibraryToolbar() -> Element {
     let mut library = use_context::<Signal<Library>>();
-    let Library { sort, query, .. } = library();
+    let Library { order, query } = library();
+    // A new order starts from the top, as soltra's.
+    let mut set_order = move |o: catalog::SortOrder| {
+        library.write().order = o;
+        _ = dioxus::document::eval("document.querySelector('main.page')?.scrollTo(0, 0);");
+    };
+    let direction = order.by.direction(order.reversed);
     rsx! {
         Toolbar { grow: true, status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
             SearchField {
@@ -392,18 +389,21 @@ fn LibraryToolbar() -> Element {
                 placeholder: "Search albums…",
                 on_input: move |q| library.write().query = q,
             }
-            Dropdown {
-                class: "sort",
-                title: "Sort albums",
-                options: SORTS.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
-                selected: SORTS.iter().position(|(s, _)| *s == sort).unwrap_or(0),
-                on_select: move |i: usize| {
-                    let mut l = library.write();
-                    l.sort = SORTS[i].0;
-                    if l.sort == AlbumListType::Random {
-                        l.seed = catalog::seed();
-                    }
-                },
+            // The order, and its direction (soltra's toggle: the arrow shows
+            // which way it runs; hover says so in words).
+            div { class: "sort",
+                Dropdown {
+                    class: "sort-by",
+                    title: "Sort albums",
+                    options: catalog::Sort::ALL.iter().map(|s| s.label()).collect::<Vec<_>>(),
+                    selected: catalog::Sort::ALL.iter().position(|s| *s == order.by).unwrap_or(0),
+                    on_select: move |i: usize| set_order(catalog::Sort::ALL[i].into()),
+                }
+                button { class: "icon-button sort-direction", title: "{direction}",
+                    aria_label: "Reverse the order ({direction})",
+                    onclick: move |_| set_order(catalog::SortOrder { reversed: !order.reversed, ..order }),
+                    Svg { icon: if order.descending() { Icon::SortDescending } else { Icon::SortAscending } }
+                }
             }
         }
     }
@@ -735,7 +735,7 @@ fn AlbumGrid() -> Element {
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
-            catalog::arrange(albums, l.sort, &l.query, l.seed)
+            catalog::arrange(albums, l.order, &l.query)
         }
         _ => Vec::new(),
     });

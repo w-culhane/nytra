@@ -199,8 +199,10 @@ input:focus-visible { outline: none; }
 .search .clear:hover { background: color-mix(in srgb, var(--text) 25%, transparent); filter: none; }
 .search .clear:active { background: color-mix(in srgb, var(--text) 35%, transparent); }
 .search .clear .icon { width: 14px; height: 14px; }
-/* Wide enough for the longest order name, so the toolbar holds still. */
-.sort { width: 160px; }
+/* The sort picker, wide enough for the longest order name so the toolbar
+   holds still, and beside it its direction (soltra's). */
+.sort { display: flex; gap: 2px; }
+.sort-by { width: 150px; }
 
 /* The page, and the queue panel beside it when open. */
 .workspace { flex: 1; min-height: 0; display: flex; gap: var(--section); }
