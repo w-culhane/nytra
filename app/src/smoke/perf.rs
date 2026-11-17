@@ -91,6 +91,61 @@ async fn scroll_grid() -> Result<String, String> {
     Ok(stats(frames))
 }
 
+/// Scrolls the whole grid, top to bottom, `step` px a frame (a wheel or
+/// touchpad scroll): frame gaps, how many were janky (over 25 ms), and how
+/// long the trip took.
+async fn scroll_whole_grid(step: u32) -> Result<String, String> {
+    let [n, slow, ms, height] = eval::<[f64; 4]>(&format!(
+        "const page = document.querySelector('main.page'); page.scrollTop = 0; \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         await frame(); \
+         const gaps = []; const t0 = performance.now(); let last = t0; \
+         while (page.scrollTop + page.clientHeight < page.scrollHeight - 1) {{ \
+             page.scrollTop += {step}; await frame(); \
+             const now = performance.now(); gaps.push(now - last); last = now; }} \
+         window.__gaps = gaps; \
+         return [gaps.length, gaps.filter(g => g > 25).length, last - t0, page.scrollHeight];"
+    ))
+    .await?;
+    let gaps = eval::<Vec<f64>>("return window.__gaps;").await?;
+    Ok(format!(
+        "{}  janky {slow:.0}/{n:.0}, {:.1} s for {height:.0} px",
+        stats(gaps),
+        ms / 1000.0
+    ))
+}
+
+/// `NYTRA_SMOKE_PERF=scroll`: only scrolling the whole grid, idle, right
+/// after the library shows (covers not loaded yet), then again.
+async fn scroll_only() -> Result<(), String> {
+    wait_for("login form", "document.querySelector('.login form')").await?;
+    click(".login button[type=submit]").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    wait_until("first metadata sync done", SYNC_TIMEOUT, NO_SYNC).await?;
+    let cards =
+        eval::<f64>("return document.querySelectorAll('.grid .card.album').length;").await?;
+    println!("perf: {cards} albums");
+    for (what, step) in [
+        ("first, 100 px", 100),
+        ("again, 100 px", 100),
+        ("again, 400 px", 400),
+    ] {
+        let (cpu_before, wall) = (cpu_times(), Instant::now());
+        let r = scroll_whole_grid(step).await?;
+        let wall = wall.elapsed().as_secs_f64() * 1000.0;
+        let cpu: Vec<String> = cpu_times()
+            .into_iter()
+            .map(|(name, ms)| {
+                let used = ms - cpu_before.get(&name).copied().unwrap_or(0.0);
+                format!("{name} {:.0}%", used / wall * 100.0)
+            })
+            .collect();
+        println!("perf: whole grid, {what:<14} {r}");
+        println!("perf:   cpu {}", cpu.join(", "));
+    }
+    Ok(())
+}
+
 /// CPU time (ms) of this process and every process under it (WebKit's), by name.
 fn cpu_times() -> std::collections::BTreeMap<String, f64> {
     let me = std::process::id();
@@ -217,6 +272,9 @@ async fn toolbar_motion_costs() -> Result<(), String> {
 /// Logs in (fresh library: a metadata sync runs first), then measures idle,
 /// during a file sync, and during a Refresh.
 pub(super) async fn run() -> Result<(), String> {
+    if std::env::var("NYTRA_SMOKE_PERF").as_deref() == Ok("scroll") {
+        return scroll_only().await;
+    }
     wait_for("login form", "document.querySelector('.login form')").await?;
     click(".login button[type=submit]").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
