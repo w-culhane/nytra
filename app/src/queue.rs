@@ -11,6 +11,7 @@ use subsonic::Client;
 
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server, load_album, to_tracks};
+use crate::queues::{QueueId, Queues};
 use crate::{NowPlaying, Popup, Popups, show_popup, use_client, use_player};
 
 /// What a menu adds.
@@ -286,19 +287,25 @@ pub fn QueuePanel() -> Element {
 
     rsx! {
         aside { class: "panel queue-panel", aria_label: "Queue",
+            // The queue's name (the switcher) and Close; under them, its
+            // length and Clear, when there's something in it.
             div { class: "queue-head",
-                h2 { "Queue" }
-                span { class: "muted queue-summary", if n > 0 { "{summary}" } }
-                button { class: "flat clear-queue", disabled: n == 0,
-                    onclick: {
-                        let player = player.clone();
-                        move |_| player.send(Command::Clear)
-                    },
-                    "Clear"
-                }
+                QueueSwitcher {}
                 button { class: "icon-button flat", title: "Close the queue",
                     onclick: move |_| open.set(false),
                     Svg { icon: Icon::Close }
+                }
+            }
+            if n > 0 {
+                div { class: "queue-subhead",
+                    span { class: "muted queue-summary", "{summary}" }
+                    button { class: "flat clear-queue",
+                        onclick: {
+                            let player = player.clone();
+                            move |_| player.send(Command::Clear)
+                        },
+                        "Clear"
+                    }
                 }
             }
             if n == 0 {
@@ -415,6 +422,84 @@ fn QueueRow(
                     player.send(Command::Remove(vec![id]));
                 },
                 Svg { icon: Icon::Close }
+            }
+        }
+    }
+}
+
+/// The queue played, by name; open, every queue (in the order they were
+/// started), with its length: picking one plays it in place of this one (it
+/// carries on where it was), and × removes one. Switching waits while a switch
+/// is under way (a moment).
+#[component]
+fn QueueSwitcher() -> Element {
+    let queues = use_context::<Signal<Queues>>();
+    let np = use_context::<Signal<NowPlaying>>();
+    let mut open = use_signal(|| false);
+    let qs = queues.read();
+    let active = qs.active();
+    let name = qs.active_slot().name.clone();
+    let played_len = np.read().queue.len();
+    let rows: Vec<(QueueId, String, String, bool)> = qs
+        .slots()
+        .iter()
+        .map(|s| {
+            let n = match &s.parked {
+                Some(p) => p.queue.len(),
+                None if s.id == active => played_len,
+                None => 0,
+            };
+            let count = format!("{n} {}", if n == 1 { "track" } else { "tracks" });
+            (s.id, s.name.clone(), count, qs.can_switch_to(s.id))
+        })
+        .collect();
+    drop(qs);
+
+    rsx! {
+        div { class: "dropdown queue-switcher", class: if open() { "open" },
+            button { class: "dropdown-field", r#type: "button", title: "Switch queue",
+                aria_haspopup: "listbox",
+                aria_expanded: "{open}",
+                onclick: move |_| open.toggle(),
+                onkeydown: move |e: KeyboardEvent| {
+                    if e.key() == Key::Named(NamedKey::Escape) && open() {
+                        e.prevent_default();
+                        open.set(false);
+                    }
+                },
+                span { class: "dropdown-label", "{name}" }
+                Svg { icon: Icon::ChevronDown }
+            }
+            if open() {
+                div { class: "dropdown-backdrop", onclick: move |_| open.set(false) }
+                div { class: "dropdown-menu queue-menu", role: "listbox",
+                    for (id, name, count, can) in rows {
+                        div { key: "{id}",
+                            class: "option queue-option",
+                            class: if id == active { "active" },
+                            class: if id != active && !can { "waiting" },
+                            role: "option",
+                            aria_selected: "{id == active}",
+                            "data-queue": "{id}",
+                            onclick: move |_| {
+                                open.set(false);
+                                if can {
+                                    crate::queues::switch_to(id);
+                                }
+                            },
+                            span { class: "queue-name", "{name}" }
+                            span { class: "queue-count", "{count}" }
+                            button { class: "icon-button flat remove-queue",
+                                title: "Remove this queue",
+                                onclick: move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    crate::queues::remove(id);
+                                },
+                                Svg { icon: Icon::Close }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

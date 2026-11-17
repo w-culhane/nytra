@@ -437,6 +437,7 @@ async fn scenario() -> Result<(), String> {
     volume_controls().await?;
     queue_panel().await?;
     queue_remembered().await?;
+    several_queues().await?;
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
@@ -760,7 +761,7 @@ async fn queue_remembered() -> Result<(), String> {
     let at = *position.peek();
 
     crate::queue_store::save_now()?;
-    let file = dir().ok_or("no smoke dir")?.join("state").join("queue.json");
+    let file = crate::queue_store::path().ok_or("no smoke dir")?;
     let saved = std::fs::read(&file).map_err(|e| format!("no saved queue: {e}"))?;
 
     click(".queue-panel .clear-queue").await?;
@@ -773,7 +774,8 @@ async fn queue_remembered() -> Result<(), String> {
 
     // "Restart": the saved queue is what the next start would find.
     std::fs::write(&file, saved).map_err(|e| e.to_string())?;
-    if !crate::queue_store::restore(&client, &crate::offline::Offline(None), &player) {
+    let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
+    if !crate::queue_store::restore(&client, &crate::offline::Offline(None), &player, queues) {
         return Err("nothing restored".into());
     }
     let q = wait_for_queue("the queue restored", |q| q.len() == before.len()).await?;
@@ -822,6 +824,163 @@ async fn queue_remembered() -> Result<(), String> {
 
     click(".np-volume .queue-toggle").await?;
     wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await
+}
+
+/// Playing another album starts a second queue named after it; the first is
+/// kept where it was. Switching back (from the panel's switcher) carries on
+/// the first from there; both are saved; removing the second keeps the first
+/// playing. Ends on the first album's page.
+async fn several_queues() -> Result<(), String> {
+    use dioxus::prelude::*;
+    use player::PlaybackState;
+
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
+    let crate::Position(position) = try_consume_context::<crate::Position>().ok_or("no position")?;
+    let songs = |q: &player::Queue| {
+        q.entries()
+            .iter()
+            .map(|e| e.track.song.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let before = songs(&now_playing.peek().queue);
+    let first = queues.peek().active();
+    let first_name = queues.peek().active_slot().name.clone();
+
+    if eval::<bool>("return !!document.querySelector('button.back');").await? {
+        click("button.back").await?;
+    }
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    let second_name = eval::<String>(
+        "const card = document.querySelectorAll('.grid .card.album')[1]; \
+         card.querySelector('.play-overlay').click(); \
+         return card.querySelector('.title').textContent;",
+    )
+    .await?;
+    let start = std::time::Instant::now();
+    loop {
+        let np = now_playing.peek();
+        let qs = queues.peek();
+        if qs.slots().len() == 2
+            && qs.settled()
+            && qs.active() != first
+            && songs(&np.queue) != before
+            && np.state == PlaybackState::Playing
+        {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(format!(
+                "no second queue playing ({} queues)",
+                qs.slots().len()
+            ));
+        }
+        drop((np, qs));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let second = queues.peek().active();
+    if queues.peek().active_slot().name != second_name {
+        return Err(format!(
+            "second queue named {:?}, not {second_name:?}",
+            queues.peek().active_slot().name
+        ));
+    }
+    let parked_at = {
+        let qs = queues.peek();
+        let p = qs.get(first).and_then(|s| s.parked.as_ref()).ok_or("first queue not kept")?;
+        if songs(&p.queue) != before {
+            return Err("the first queue was kept changed".into());
+        }
+        p.position
+    };
+    if parked_at < Duration::from_secs(1) {
+        return Err(format!("the first queue kept at {parked_at:?}, not where it was"));
+    }
+
+    click(".np-volume .queue-toggle").await?;
+    wait_for(
+        "the panel naming the second queue",
+        &format!(
+            "document.querySelector('.queue-switcher .dropdown-label')?.textContent === {second_name:?}"
+        ),
+    )
+    .await?;
+    click(".queue-switcher .dropdown-field").await?;
+    wait_for(
+        "both queues listed",
+        "document.querySelectorAll('.queue-option').length === 2",
+    )
+    .await?;
+    shot("04g-queues").await?;
+
+    click(&format!(".queue-option[data-queue='{first}']")).await?;
+    let start = std::time::Instant::now();
+    loop {
+        let (state, p) = (now_playing.peek().state, *position.peek());
+        let back = queues.peek().active() == first && songs(&now_playing.peek().queue) == before;
+        if back && state == PlaybackState::Playing && p + Duration::from_secs(1) < parked_at {
+            return Err(format!("the first queue played from {p:?}, not {parked_at:?}"));
+        }
+        if back && state == PlaybackState::Playing && p > parked_at + Duration::from_millis(500) {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err("switching back didn't carry on the first queue".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!(
+        "smoke: {:>6} ms  switched back, carrying on from {:.1} s",
+        start.elapsed().as_millis(),
+        parked_at.as_secs_f64()
+    );
+    wait_for(
+        "the panel naming the first queue",
+        &format!(
+            "document.querySelector('.queue-switcher .dropdown-label')?.textContent === {first_name:?}"
+        ),
+    )
+    .await?;
+
+    // Both saved, the first played.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    crate::queue_store::save_now()?;
+    let file = crate::queue_store::path().ok_or("no smoke dir")?;
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let names: Vec<&str> = saved["queues"]
+        .as_array()
+        .ok_or("no queues saved")?
+        .iter()
+        .filter_map(|q| q["name"].as_str())
+        .collect();
+    if names != [first_name.as_str(), second_name.as_str()] || saved["active"] != 0 {
+        return Err(format!("saved {names:?}, active {}", saved["active"]));
+    }
+
+    click(".queue-switcher .dropdown-field").await?;
+    click(&format!(".queue-option[data-queue='{second}'] .remove-queue")).await?;
+    wait_for(
+        "one queue left",
+        "!document.querySelector('.queue-menu') || document.querySelectorAll('.queue-option').length === 1",
+    )
+    .await?;
+    if queues.peek().slots().len() != 1 || queues.peek().active() != first {
+        return Err("removing the other queue changed the one played".into());
+    }
+    if now_playing.peek().state != PlaybackState::Playing {
+        return Err("removing the other queue stopped playback".into());
+    }
+    if eval::<bool>("return !!document.querySelector('.queue-menu');").await? {
+        click(".dropdown-backdrop").await?;
+    }
+    click(".np-volume .queue-toggle").await?;
+    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+    // Back on the album page, where the steps after this start.
+    click(".grid .card.album").await?;
+    wait_for("album page", "document.querySelector('.tracks tr')").await
 }
 
 /// The volume slider and mute button drive the player's volume (smoke runs

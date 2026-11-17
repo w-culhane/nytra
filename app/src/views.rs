@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use player::{Command, PlaybackState, PlayerHandle, Repeat, Track};
+use player::{Command, PlaybackState, Repeat, Track};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
 use crate::album;
@@ -725,7 +725,6 @@ fn fmt_bytes(n: u64) -> String {
 #[component]
 fn AlbumGrid() -> Element {
     let client = use_client();
-    let player = use_player();
     let library = use_context::<Signal<Library>>();
     let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
@@ -775,10 +774,10 @@ fn AlbumGrid() -> Element {
                         Cover { cover: album.cover_art.clone() }
                         button { class: "play-overlay", title: "Play",
                             onclick: {
-                                let (client, player, id) = (client.clone(), player.clone(), album.id.clone());
+                                let (client, id) = (client.clone(), album.id.clone());
                                 move |e: MouseEvent| {
                                     e.stop_propagation();
-                                    spawn(play_album(client.clone(), player.clone(), popups, id.clone()));
+                                    spawn(play_album(client.clone(), popups, id.clone()));
                                 }
                             },
                             Svg { icon: Icon::Play }
@@ -837,7 +836,6 @@ fn count(n: usize) -> String {
 #[component]
 fn AlbumDetail(id: String) -> Element {
     let client = use_client();
-    let player = use_player();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let menus = use_menus();
@@ -891,19 +889,17 @@ fn AlbumDetail(id: String) -> Element {
     // Songs not synced yet can't play while the server is unreachable.
     let offline_now = (server.unreachable)();
     let artist_column = album::artist_column(a);
+    // Each plays in a new queue named after the album, unless the queue
+    // played came from it (see queues::play).
+    let (name, source) = (a.album.name.clone(), Some(format!("album:{}", a.album.id)));
     let play_from = {
-        let (player, tracks) = (player.clone(), tracks.clone());
-        move |start: usize| {
-            player.send(Command::PlayQueue {
-                tracks: tracks.clone(),
-                start,
-            })
-        }
+        let (tracks, name, source) = (tracks.clone(), name.clone(), source.clone());
+        move |start: usize| crate::queues::play(tracks.clone(), start, None, &name, source.clone())
     };
     let play = {
-        let (player, tracks) = (player.clone(), tracks.clone());
+        let tracks = tracks.clone();
         move |shuffle: bool| {
-            let (player, tracks) = (player.clone(), tracks.clone());
+            let (tracks, name, source) = (tracks.clone(), name.clone(), source.clone());
             move |_| {
                 // Play is in album order; Shuffle turns shuffle on and starts
                 // anywhere. Either way the bar's shuffle button shows which.
@@ -912,8 +908,7 @@ fn AlbumDetail(id: String) -> Element {
                 } else {
                     0
                 };
-                player.send(Command::SetShuffle(shuffle));
-                player.send(Command::PlayQueue { tracks: tracks.clone(), start });
+                crate::queues::play(tracks.clone(), start, Some(shuffle), &name, source.clone());
             }
         }
     };
@@ -1074,17 +1069,19 @@ fn TrackRow(
     }
 }
 
-async fn play_album(client: Client, player: PlayerHandle, popups: Popups, id: String) {
+async fn play_album(client: Client, popups: Popups, id: String) {
     let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &id).await {
         Ok(a) => {
             // In album order, as the album page's Play button.
-            player.send(Command::SetShuffle(false));
-            player.send(Command::PlayQueue {
-                tracks: to_tracks(&client, &offline, &a.song),
-                start: 0,
-            });
+            crate::queues::play(
+                to_tracks(&client, &offline, &a.song),
+                0,
+                Some(false),
+                &a.album.name,
+                Some(format!("album:{}", a.album.id)),
+            );
         }
         Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
     }

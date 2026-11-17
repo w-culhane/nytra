@@ -6,6 +6,7 @@ mod look;
 mod offline;
 mod queue;
 mod queue_store;
+mod queues;
 mod smoke;
 mod views;
 mod volume;
@@ -215,6 +216,7 @@ fn App() -> Element {
         })
     });
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
+    let mut queues = use_context_provider(|| Signal::new(queues::Queues::new()));
     let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
     let popups: Popups = use_context_provider(|| Signal::new(None));
     use_context_provider(|| queue::Menus(Signal::new(None)));
@@ -257,9 +259,13 @@ fn App() -> Element {
                         let mut np = now_playing.write();
                         np.track = q.current().map(|e| Track::clone(&e.track));
                         np.queue = q;
+                        if !queues.peek().settled() {
+                            queues.write().queue_seen();
+                        }
                     }
-                    // Not sent yet: nothing switches queues.
-                    Event::SwitchedOut { .. } => {}
+                    Event::SwitchedOut { token, queue, position } => {
+                        queues.write().switched_out(token, queue, position);
+                    }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
                     Event::Volume { level, muted } => {
