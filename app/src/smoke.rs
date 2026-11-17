@@ -281,6 +281,51 @@ async fn same_toolbar_places(library: &str, view: &str) -> Result<(), String> {
     }
 }
 
+/// Opening and closing the queue panel changes how many albums fit in a row,
+/// but not the art's size, and the album at the top of the view stays there
+/// (app/assets/anchor.js). Leaves the grid at the top.
+async fn queue_panel_keeps_grid() -> Result<(), String> {
+    // (first album in view, its top from the page's top, art width)
+    const MEASURE: &str = "const page = document.querySelector('main.page'); \
+        const top = page.getBoundingClientRect().top; \
+        const card = [...document.querySelectorAll('.grid .card')] \
+            .find(c => c.getBoundingClientRect().bottom > top + 1); \
+        return [card.querySelector('.title').textContent, \
+            card.getBoundingClientRect().top - top, \
+            card.querySelector('.cover').getBoundingClientRect().width];";
+    let frames = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));";
+    eval::<bool>(&format!(
+        "const page = document.querySelector('main.page'); \
+         page.scrollTop = page.scrollHeight / 3; {frames} return true;"
+    ))
+    .await?;
+    let before = eval::<(String, f64, f64)>(&format!("{frames} {MEASURE}")).await?;
+    for (what, panel) in [("opened", true), ("closed", false)] {
+        click(".np-volume .queue-toggle").await?;
+        wait_for(
+            &format!("queue panel {what}"),
+            &format!("!!document.querySelector('.queue-panel') === {panel}"),
+        )
+        .await?;
+        let now = eval::<(String, f64, f64)>(&format!("{frames} {MEASURE}")).await?;
+        if now.2 != before.2 {
+            return Err(format!("art {} px wide with the panel {what}, not {} px", now.2, before.2));
+        }
+        if now.0 != before.0 || (now.1 - before.1).abs() > 2.0 {
+            return Err(format!(
+                "with the panel {what}, {:?} at {:.0} px is first in view, not {:?} at {:.0} px",
+                now.0, now.1, before.0, before.1
+            ));
+        }
+        if panel {
+            shot("02c-grid-with-queue").await?;
+        }
+    }
+    eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
+    println!("smoke:            grid kept its art size and place");
+    Ok(())
+}
+
 /// Sort dropdown and search field: open/pick, type/clear.
 async fn toolbar_controls() -> Result<(), String> {
     const FIRST_TITLE: &str = "document.querySelector('.grid .card.album .title')?.textContent";
@@ -415,6 +460,7 @@ async fn scenario() -> Result<(), String> {
     }
     check_toolbar_drag_area().await?;
     toolbar_controls().await?;
+    queue_panel_keeps_grid().await?;
 
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;

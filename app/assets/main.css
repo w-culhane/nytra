@@ -292,7 +292,12 @@ input:focus-visible { outline: none; }
 .settings p { margin: 0; font-size: 13px; }
 
 /* ---- Album grid -------------------------------------------------------- */
-.grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+/* Art keeps one size: a narrower page (the queue panel open, a smaller
+   window) fits fewer columns, and spare width goes between them rather than
+   into the art, which would otherwise grow and shrink as the panel opens.
+   anchor.js keeps the albums in view when the columns change. */
+.grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, 180px);
+  justify-content: space-between; }
 .card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;

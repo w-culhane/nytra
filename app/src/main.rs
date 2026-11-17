@@ -21,6 +21,8 @@ use subsonic::Client;
 const CSS: &str = include_str!("../assets/main.css");
 /// Scrolls further per mouse-wheel click than WebKitGTK does (see the file).
 const WHEEL_JS: &str = include_str!("../assets/wheel.js");
+/// Keeps your place in the album grid when it reflows (see the file).
+const ANCHOR_JS: &str = include_str!("../assets/anchor.js");
 
 /// The desktop look at startup, read before the window opens so the first frame
 /// (and the native background) already match it.
@@ -53,7 +55,7 @@ fn main() {
             dioxus::desktop::Config::new()
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
-                .with_custom_head(format!("<script>{WHEEL_JS}</script>"))
+                .with_custom_head(format!("<script>{WHEEL_JS}</script><script>{ANCHOR_JS}</script>"))
                 // X11 shows this; Wayland uses the installed icon for APP_ID.
                 .with_icon(
                     dioxus::desktop::icon_from_memory(include_bytes!("../assets/nytra.png"))
