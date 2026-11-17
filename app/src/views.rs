@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use player::{Command, PlaybackState, PlayerHandle};
+use player::{Command, PlaybackState, PlayerHandle, Repeat, Track};
 use subsonic::{AlbumListType, Client, Credentials, Song};
 
 use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
+use crate::queue::{Target, use_menus};
 use crate::offline::{
     self, Background, LibrarySync, MetadataStep, Offline, Server, SyncState, load_album, to_tracks,
     tracks_from, use_offline,
@@ -716,6 +717,7 @@ fn AlbumGrid() -> Element {
     let catalog = use_context::<Signal<Catalog>>();
     let saved = (use_context::<LibrarySync>().saved)();
     let offline_now = (use_context::<Server>().unreachable)();
+    let menus = use_menus();
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
@@ -749,6 +751,10 @@ fn AlbumGrid() -> Element {
                     onclick: {
                         let id = album.id.clone();
                         move |_| view.set(View::Album(id.clone()))
+                    },
+                    oncontextmenu: {
+                        let (id, name) = (album.id.clone(), album.name.clone());
+                        move |e: MouseEvent| menus.open(&e, Target::Album { id: id.clone(), name: name.clone() })
                     },
                     div { class: "art",
                         Cover { cover: album.cover_art.clone() }
@@ -819,6 +825,7 @@ fn AlbumDetail(id: String) -> Element {
     let player = use_player();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
+    let menus = use_menus();
     let popups = use_context::<Popups>();
     let offline = use_offline();
     let server = use_context::<Server>();
@@ -883,11 +890,15 @@ fn AlbumDetail(id: String) -> Element {
         move |shuffle: bool| {
             let (player, tracks) = (player.clone(), tracks.clone());
             move |_| {
-                let mut tracks = tracks.clone();
-                if shuffle {
-                    catalog::shuffle(&mut tracks, catalog::seed());
-                }
-                player.send(Command::PlayQueue { tracks, start: 0 });
+                // Play is in album order; Shuffle turns shuffle on and starts
+                // anywhere. Either way the bar's shuffle button shows which.
+                let start = if shuffle {
+                    (catalog::seed() % tracks.len().max(1) as u64) as usize
+                } else {
+                    0
+                };
+                player.send(Command::SetShuffle(shuffle));
+                player.send(Command::PlayQueue { tracks: tracks.clone(), start });
             }
         }
     };
@@ -979,6 +990,11 @@ fn AlbumDetail(id: String) -> Element {
                                     let play_from = play_from.clone();
                                     move |_| play_from(i)
                                 },
+                                on_menu: {
+                                    let one: Vec<Track> = tracks.get(i).cloned().into_iter().collect();
+                                    let name = s.title.clone();
+                                    move |e: MouseEvent| menus.open(&e, Target::Tracks { tracks: one.clone(), name: name.clone() })
+                                },
                             }
                         }
                     }
@@ -1014,11 +1030,14 @@ fn TrackRow(
     /// Not synced yet, and the server can't be reached.
     unavailable: bool,
     on_play: EventHandler<()>,
+    /// Right-click: the queue menu.
+    on_menu: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
         tr { class: if playing { "playing" }, class: if unavailable { "unavailable" },
             title: if unavailable { "Not synced yet: can't play while offline" },
             ondoubleclick: move |_| on_play.call(()),
+            oncontextmenu: move |e| on_menu.call(e),
             td { class: "num",
                 span { class: "n", {song.track.map(|t| t.to_string()).unwrap_or_default()} }
                 button { class: "row-play", title: "Play", onclick: move |_| on_play.call(()),
@@ -1044,10 +1063,14 @@ async fn play_album(client: Client, player: PlayerHandle, popups: Popups, id: St
     let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &id).await {
-        Ok(a) => player.send(Command::PlayQueue {
-            tracks: to_tracks(&client, &offline, &a.song),
-            start: 0,
-        }),
+        Ok(a) => {
+            // In album order, as the album page's Play button.
+            player.send(Command::SetShuffle(false));
+            player.send(Command::PlayQueue {
+                tracks: to_tracks(&client, &offline, &a.song),
+                start: 0,
+            });
+        }
         Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
     }
 }
@@ -1086,7 +1109,13 @@ fn Cover(
 fn NowPlayingBar() -> Element {
     let np = use_context::<Signal<NowPlaying>>();
     let player = use_player();
-    let NowPlaying { track, state, .. } = np();
+    let NowPlaying { track, state, queue } = np();
+    let (shuffle, repeat) = (queue.shuffle(), queue.repeat());
+    let (repeat_title, next_repeat) = match repeat {
+        Repeat::Off => ("Repeat: off", Repeat::All),
+        Repeat::All => ("Repeat: all", Repeat::One),
+        Repeat::One => ("Repeat: this track", Repeat::Off),
+    };
     let send = {
         let player = player.clone();
         move |cmd: Command| {
@@ -1114,6 +1143,9 @@ fn NowPlayingBar() -> Element {
             }
             div { class: "np-center",
                 div { class: "np-controls",
+                    button { class: "icon-button flat toggle mode shuffle", title: "Shuffle",
+                        aria_pressed: "{shuffle}",
+                        onclick: send(Command::SetShuffle(!shuffle)), Svg { icon: Icon::Shuffle } }
                     button { class: "icon-button", title: "Previous", disabled: idle,
                         onclick: send(Command::Previous), Svg { icon: Icon::SkipBack } }
                     button { class: "icon-button primary play", title: "Play/Pause", disabled: idle,
@@ -1126,6 +1158,11 @@ fn NowPlayingBar() -> Element {
                     }
                     button { class: "icon-button", title: "Next", disabled: idle,
                         onclick: send(Command::Next), Svg { icon: Icon::SkipForward } }
+                    button { class: "icon-button flat toggle mode repeat", title: repeat_title,
+                        aria_pressed: "{repeat != Repeat::Off}",
+                        onclick: send(Command::SetRepeat(next_repeat)),
+                        if repeat == Repeat::One { Svg { icon: Icon::RepeatOne } } else { Svg { icon: Icon::Repeat } }
+                    }
                 }
                 SeekBar { duration: track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) }
             }

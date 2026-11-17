@@ -402,6 +402,28 @@ input:focus-visible { outline: none; }
 .np-controls { display: flex; gap: 6px; }
 .np-controls .icon { fill: currentColor; }
 .np-controls .play .icon { width: 15px; height: 15px; }
+/* Shuffle and repeat: line icons, in the accent colour while on. */
+.np-controls .mode .icon { fill: none; width: 16px; height: 16px; }
+.np-controls .mode[aria-pressed="true"] { color: var(--accent); }
+
+/* ---- Queue menu and messages ------------------------------------------- */
+.menu-backdrop { position: fixed; inset: 0; z-index: 60; }
+/* Looks like the dropdown menu. --menu-h: its height, to keep it in the window. */
+.context-menu { --menu-w: 180px; --menu-h: 62px; position: fixed; z-index: 61;
+  width: var(--menu-w); display: flex; flex-direction: column;
+  background: var(--tile); border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
+.menu-item { justify-content: flex-start; height: 30px; padding: 0 10px; border-radius: 0;
+  background: transparent; color: var(--text); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible {
+  background: var(--accent); color: var(--on-accent); filter: none; outline: none; }
+.toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 55;
+  max-width: min(560px, calc(100vw - 32px)); padding: 8px 14px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; background: var(--tile);
+  border: 1px solid var(--border); border-radius: var(--r-control);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .35); animation: toast-in .15s ease-out; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
 .seek { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 12px;
   font-variant-numeric: tabular-nums; }
 .seek span { min-width: 38px; text-align: center; }

@@ -4,6 +4,7 @@ mod catalog;
 mod icons;
 mod look;
 mod offline;
+mod queue;
 mod smoke;
 mod views;
 mod widgets;
@@ -214,6 +215,8 @@ fn App() -> Element {
     let mut now_playing = use_context_provider(|| Signal::new(NowPlaying::default()));
     let Position(mut position) = use_context_provider(|| Position(Signal::new(Duration::ZERO)));
     let popups: Popups = use_context_provider(|| Signal::new(None));
+    use_context_provider(|| queue::Menus(Signal::new(None)));
+    use_context_provider(|| queue::Toasts(Signal::new(None)));
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {
         Signal::new(Library {
@@ -306,6 +309,8 @@ fn App() -> Element {
             } else {
                 views::Login {}
             }
+            queue::ToastLayer {}
+            queue::MenuLayer {}
             // Over everything, but the page stays mounted underneath.
             views::PopupLayer {}
         }

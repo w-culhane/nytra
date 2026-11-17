@@ -433,11 +433,135 @@ async fn scenario() -> Result<(), String> {
     }
     shot("04-playing").await?;
     seek_holds_steady().await?;
+    queue_controls().await?;
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
     offline().await?;
     settings_and_sign_out().await
+}
+
+/// Right-clicks the first element matching `selector`, as the mouse would.
+async fn open_menu(selector: &str) -> Result<(), String> {
+    let found = eval::<bool>(&format!(
+        "const el = document.querySelector({selector:?}); if (!el) return false; \
+         const r = el.getBoundingClientRect(); \
+         el.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, \
+             clientX: r.left + 20, clientY: r.top + r.height / 2}})); return true;"
+    ))
+    .await?;
+    if !found {
+        return Err(format!("no element {selector}"));
+    }
+    wait_for(
+        "menu open, first item focused",
+        "document.activeElement?.classList.contains('play-next-item')",
+    )
+    .await
+}
+
+/// Polls the player's queue (as the UI last heard it) until `ok`.
+async fn wait_for_queue(
+    what: &str,
+    ok: impl Fn(&player::Queue) -> bool,
+) -> Result<std::sync::Arc<player::Queue>, String> {
+    use dioxus::prelude::*;
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let start = std::time::Instant::now();
+    loop {
+        let q = now_playing.peek().queue.clone();
+        if ok(&q) {
+            println!("smoke: {:>6} ms  {what}", start.elapsed().as_millis());
+            return Ok(q);
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!("timed out waiting for {what}"));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Right-click menus add to the queue, with a message saying so: the playing
+/// song again, to play next (the same song may be queued twice), then a whole
+/// album from the grid. Escape closes a menu. The bar's shuffle and repeat
+/// buttons switch the modes. Ends back on the album page, still playing.
+async fn queue_controls() -> Result<(), String> {
+    let before = wait_for_queue("a current track", |q| q.current().is_some()).await?;
+    let current = before.current().ok_or("nothing current")?.clone();
+
+    // The first row is the playing track (it was double-clicked).
+    open_menu(".tracks tr:not(.disc)").await?;
+    shot("04b-track-menu").await?;
+    click(".context-menu .play-next-item").await?;
+    wait_for(
+        "message: playing next",
+        "document.querySelector('.toast')?.textContent.startsWith('Playing next: ')",
+    )
+    .await?;
+    let q = wait_for_queue("the track queued next", |q| q.len() == before.len() + 1).await?;
+    let i = q.current_index().ok_or("nothing current after queueing")?;
+    let next = q.entries().get(i + 1).ok_or("nothing after the current entry")?;
+    if q.current_id() != Some(current.id) {
+        return Err("queueing changed the current track".into());
+    }
+    if next.track.song.id != current.track.song.id || next.id == current.id {
+        return Err("the next entry isn't a second copy of the playing song".into());
+    }
+    shot("04c-queued").await?;
+
+    open_menu(".tracks tr:not(.disc)").await?;
+    eval::<bool>(
+        "document.activeElement.dispatchEvent(\
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for("menu closed by Escape", "!document.querySelector('.context-menu')").await?;
+
+    const SHUFFLE: &str = "document.querySelector('.np-controls .shuffle').ariaPressed";
+    click(".np-controls .shuffle").await?;
+    wait_for("shuffle on", &format!("{SHUFFLE} === 'true'")).await?;
+    wait_for_queue("the queue shuffled", |q| q.shuffle()).await?;
+    click(".np-controls .shuffle").await?;
+    wait_for("shuffle off", &format!("{SHUFFLE} === 'false'")).await?;
+    wait_for_queue("the queue unshuffled", |q| !q.shuffle()).await?;
+    for (title, pressed) in [
+        ("Repeat: all", true),
+        ("Repeat: this track", true),
+        ("Repeat: off", false),
+    ] {
+        click(".np-controls .repeat").await?;
+        wait_for(
+            &format!("repeat button: {title}"),
+            &format!(
+                "(b => b.title === {title:?} && b.ariaPressed === '{pressed}')\
+                 (document.querySelector('.np-controls .repeat'))"
+            ),
+        )
+        .await?;
+    }
+    wait_for_queue("repeat off", |q| q.repeat() == player::Repeat::Off).await?;
+
+    let len = q.len();
+    click("button.back").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    open_menu(".grid .card.album").await?;
+    click(".context-menu .add-to-queue-item").await?;
+    wait_for(
+        "message: added to queue",
+        "document.querySelector('.toast')?.textContent.startsWith('Added to queue: ')",
+    )
+    .await?;
+    let q = wait_for_queue("the album queued at the end", |q| q.len() > len).await?;
+    if q.current_id() != Some(current.id) {
+        return Err("adding an album changed the current track".into());
+    }
+    if q.entries().last().map(|e| &e.track.song.album_id) != Some(&current.track.song.album_id) {
+        return Err("the album's tracks aren't at the end".into());
+    }
+
+    click(".grid .card.album").await?;
+    wait_for("track list", "document.querySelector('.tracks tr')").await?;
+    Ok(())
 }
 
 /// Settings shows the account; Sign out returns to the login form with the
