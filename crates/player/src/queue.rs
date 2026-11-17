@@ -110,6 +110,13 @@ impl Queue {
         self.repeat
     }
 
+    /// With shuffle on, the unshuffled order as indices into [`entries`](Self::entries),
+    /// to save and [`restore`](Self::restore) it.
+    pub fn unshuffled_indices(&self) -> Option<Vec<usize>> {
+        let order = self.unshuffled.as_ref()?;
+        order.iter().map(|&id| self.index_of(id)).collect()
+    }
+
     /// What follows the current entry: when it ends (`auto`), or on Next.
     pub fn next(&self, auto: bool) -> Option<EntryId> {
         let i = self.current_index()?;
@@ -151,6 +158,30 @@ impl Queue {
             self.shuffle_from(1);
         }
         start
+    }
+
+    /// Replaces everything with a saved queue: `tracks` in play order, the
+    /// current one, the unshuffled order if shuffled (as from
+    /// [`unshuffled_indices`](Self::unshuffled_indices); one that doesn't list
+    /// every track exactly once means unshuffled), and the repeat mode.
+    pub fn restore(
+        &mut self,
+        tracks: Vec<Track>,
+        current: Option<usize>,
+        unshuffled: Option<Vec<usize>>,
+        repeat: Repeat,
+    ) {
+        self.entries = self.make_entries(tracks);
+        self.current = current.and_then(|i| self.entries.get(i)).map(|e| e.id);
+        self.unshuffled = unshuffled.and_then(|order| {
+            let mut seen = vec![false; self.entries.len()];
+            let ok = order.len() == seen.len()
+                && order
+                    .iter()
+                    .all(|&i| i < seen.len() && !std::mem::replace(&mut seen[i], true));
+            ok.then(|| order.iter().map(|&i| self.entries[i].id).collect())
+        });
+        self.repeat = repeat;
     }
 
     /// Adds `tracks` in order at `place`. Returns their ids.
@@ -442,6 +473,36 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(order(&q), (0..10).collect::<Vec<_>>());
         assert_eq!(current_song(&q), Some(6));
+    }
+
+    #[test]
+    fn saves_and_restores() {
+        let mut q = Queue::new(9);
+        q.replace(tracks(8), 3);
+        q.set_shuffle(true);
+        q.set_repeat(Repeat::One);
+        let saved: Vec<Track> = q.entries().iter().map(|e| Track::clone(&e.track)).collect();
+        let (current, order) = (q.current_index(), q.unshuffled_indices());
+
+        let mut r = Queue::new(1);
+        r.restore(saved.clone(), current, order, Repeat::One);
+        assert_eq!(order_of(&r), order_of(&q));
+        assert_eq!(current_song(&r), current_song(&q));
+        assert!(r.shuffle());
+        assert_eq!(r.repeat(), Repeat::One);
+        r.set_shuffle(false);
+        assert_eq!(order_of(&r), (0..8).collect::<Vec<_>>());
+
+        // A broken unshuffled order (not each index once) means unshuffled.
+        for bad in [vec![0, 0, 1, 2, 3, 4, 5, 6], vec![0, 1], vec![0, 1, 2, 3, 4, 5, 6, 99]] {
+            r.restore(saved.clone(), Some(99), Some(bad), Repeat::Off);
+            assert!(!r.shuffle());
+            assert_eq!(r.current_id(), None, "out-of-range current");
+        }
+    }
+
+    fn order_of(q: &Queue) -> Vec<usize> {
+        order(q)
     }
 
     #[test]

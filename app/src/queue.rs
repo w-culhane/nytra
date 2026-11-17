@@ -4,12 +4,14 @@
 
 use std::time::Duration;
 
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use player::{Command, Place, PlayerHandle, Track};
+use player::{Command, Entry, EntryId, Place, PlayerHandle, Track};
 use subsonic::Client;
 
+use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server, load_album, to_tracks};
-use crate::{Popup, Popups, show_popup, use_client, use_player};
+use crate::{NowPlaying, Popup, Popups, show_popup, use_client, use_player};
 
 /// What a menu adds.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +50,7 @@ impl Menus {
 
 /// A short message near the bottom of the window; the newest replaces any
 /// other. The number tells messages apart, so an old one's timer can't clear a
-/// newer one.
+/// newer one. [`ToastLayer`] shows it and clears it after a while.
 #[derive(Clone, Copy)]
 pub struct Toasts(pub Signal<Option<(u64, String)>>);
 
@@ -59,12 +61,6 @@ impl Toasts {
     pub fn show(mut self, text: String) {
         let n = self.0.peek().as_ref().map_or(0, |(n, _)| n + 1);
         self.0.set(Some((n, text)));
-        dioxus::dioxus_core::spawn_forever(async move {
-            tokio::time::sleep(TOAST_FOR).await;
-            if self.0.peek().as_ref().is_some_and(|(m, _)| *m == n) {
-                self.0.set(None);
-            }
-        });
     }
 }
 
@@ -166,11 +162,260 @@ pub fn MenuLayer() -> Element {
 /// The current message, if any.
 #[component]
 pub fn ToastLayer() -> Element {
-    let Toasts(toast) = use_context::<Toasts>();
+    let Toasts(mut toast) = use_context::<Toasts>();
+    // Each new message clears itself. The timer runs in this component, which
+    // sits under the one owning the signal (a detached task would trip
+    // Dioxus's ownership warnings).
+    use_effect(move || {
+        if let Some((n, _)) = *toast.read() {
+            spawn(async move {
+                tokio::time::sleep(TOAST_FOR).await;
+                if toast.peek().as_ref().is_some_and(|(m, _)| *m == n) {
+                    toast.set(None);
+                }
+            });
+        }
+    });
     match toast() {
         Some((n, text)) => rsx! {
             div { key: "{n}", class: "toast", role: "status", "{text}" }
         },
         None => rsx! {},
+    }
+}
+
+// ---- Queue panel -----------------------------------------------------------
+
+/// Whether the queue panel is open.
+#[derive(Clone, Copy)]
+pub struct QueueOpen(pub Signal<bool>);
+
+/// A row held down: which entry, where it started, the row the pointer is over
+/// now, and whether it has left its own row (only then is it a drag, so a
+/// double-click still just plays it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drag {
+    id: EntryId,
+    from: usize,
+    to: usize,
+    moved: bool,
+}
+
+/// Where a row stands relative to the current entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Played,
+    Current,
+    Upcoming,
+}
+
+/// How a row looks during a drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    None,
+    /// The row being moved.
+    Dragged,
+    /// It will land just above this row,
+    Above,
+    /// or just below it.
+    Below,
+}
+
+/// Pixels per step (about 60 a second) when a drag holds at the list's edge.
+const EDGE_SCROLL: i32 = 14;
+
+/// Beside the page: the whole queue, in play order. Double-click plays an
+/// entry, × removes it, and dragging a row (anywhere on it) moves it; holding
+/// a drag at the top or bottom edge scrolls. Played entries are dimmed; the
+/// current one is in the accent colour and scrolled to.
+#[component]
+pub fn QueuePanel() -> Element {
+    let QueueOpen(mut open) = use_context::<QueueOpen>();
+    let np = use_context::<Signal<NowPlaying>>();
+    let player = use_player();
+    let mut drag = use_signal(|| None::<Drag>);
+    // -1 / 1 while a drag holds at the top / bottom edge.
+    let mut edge = use_signal(|| 0_i32);
+    use_effect(move || {
+        let dir = edge();
+        if dir != 0 {
+            spawn(async move {
+                while *edge.peek() == dir {
+                    _ = dioxus::document::eval(&format!(
+                        "document.querySelector('.queue-list')?.scrollBy(0, {});",
+                        dir * EDGE_SCROLL
+                    ));
+                    tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                }
+            });
+        }
+    });
+    if !open() {
+        return rsx! {};
+    }
+    let queue = np.read().queue.clone();
+    let current = queue.current_index();
+    let total: u64 = queue
+        .entries()
+        .iter()
+        .map(|e| u64::from(e.track.song.duration.unwrap_or(0)))
+        .sum();
+    let n = queue.len();
+    let summary = format!(
+        "{n} {} · {}",
+        if n == 1 { "track" } else { "tracks" },
+        crate::album::length(total.min(u64::from(u32::MAX)) as u32, n as u32),
+    );
+    let dragging = drag().filter(|d| d.moved);
+    let mut end_drag = move || {
+        drag.set(None);
+        edge.set(0);
+    };
+    let drop = {
+        let player = player.clone();
+        move |_| {
+            if let Some(d) = drag()
+                && d.moved
+                && d.from != d.to
+            {
+                player.send(Command::Move { id: d.id, to: d.to });
+            }
+            end_drag();
+        }
+    };
+
+    rsx! {
+        aside { class: "panel queue-panel", aria_label: "Queue",
+            div { class: "queue-head",
+                h2 { "Queue" }
+                span { class: "muted queue-summary", if n > 0 { "{summary}" } }
+                button { class: "flat clear-queue", disabled: n == 0,
+                    onclick: {
+                        let player = player.clone();
+                        move |_| player.send(Command::Clear)
+                    },
+                    "Clear"
+                }
+                button { class: "icon-button flat", title: "Close the queue",
+                    onclick: move |_| open.set(false),
+                    Svg { icon: Icon::Close }
+                }
+            }
+            if n == 0 {
+                p { class: "muted queue-empty", "Nothing queued. Right-click a track or an album to add it." }
+            } else {
+                div { class: "queue-body", class: if dragging.is_some() { "dragging" },
+                    onmouseup: drop,
+                    // Let go outside: no move.
+                    onmouseleave: move |_| {
+                        if drag.peek().is_some() {
+                            end_drag();
+                        }
+                    },
+                    ol { class: "queue-list",
+                        for (i, e) in queue.entries().iter().enumerate() {
+                            QueueRow { key: "{e.id}",
+                                entry: e.clone(),
+                                index: i,
+                                standing: match current {
+                                    Some(c) if i < c => Standing::Played,
+                                    Some(c) if i == c => Standing::Current,
+                                    _ => Standing::Upcoming,
+                                },
+                                mark: match dragging {
+                                    Some(d) if d.from == i => Mark::Dragged,
+                                    Some(d) if d.to == i && d.from < i => Mark::Below,
+                                    Some(d) if d.to == i && d.from > i => Mark::Above,
+                                    _ => Mark::None,
+                                },
+                                drag,
+                            }
+                        }
+                    }
+                    if dragging.is_some() {
+                        div { class: "queue-edge top",
+                            onmouseenter: move |_| edge.set(-1),
+                            onmouseleave: move |_| edge.set(0),
+                        }
+                        div { class: "queue-edge bottom",
+                            onmouseenter: move |_| edge.set(1),
+                            onmouseleave: move |_| edge.set(0),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn QueueRow(
+    entry: Entry,
+    index: usize,
+    standing: Standing,
+    mark: Mark,
+    drag: Signal<Option<Drag>>,
+) -> Element {
+    let player = use_player();
+    let id = entry.id;
+    let song = &entry.track.song;
+    let class = match standing {
+        Standing::Played => "played",
+        Standing::Current => "current",
+        Standing::Upcoming => "",
+    };
+    let mark = match mark {
+        Mark::None => "",
+        Mark::Dragged => "dragged",
+        Mark::Above => "drop-above",
+        Mark::Below => "drop-below",
+    };
+
+    rsx! {
+        li { class: "queue-row {class} {mark}",
+            "data-entry": "{id}",
+            onmounted: move |e| async move {
+                // Bring the current entry into view when the panel opens or
+                // the queue is replaced.
+                if standing == Standing::Current {
+                    _ = e.scroll_to(ScrollBehavior::Instant).await;
+                }
+            },
+            onmousedown: move |e: MouseEvent| {
+                if e.trigger_button() == Some(MouseButton::Primary) {
+                    // No text selection or native drag while reordering.
+                    e.prevent_default();
+                    drag.set(Some(Drag { id, from: index, to: index, moved: false }));
+                }
+            },
+            onmouseover: move |_| {
+                let held = *drag.peek();
+                if let Some(d) = held
+                    && d.to != index
+                {
+                    drag.set(Some(Drag { to: index, moved: true, ..d }));
+                }
+            },
+            ondoubleclick: {
+                let player = player.clone();
+                move |_| player.send(Command::Jump(id))
+            },
+            span { class: "grip", title: "Drag to reorder", Svg { icon: Icon::Grip } }
+            crate::views::Cover { cover: song.cover_art.clone(), size: 96, album: song.album_id.clone() }
+            div { class: "queue-text",
+                div { class: "title", title: "{song.title}", "{song.title}" }
+                div { class: "muted", {song.artist.clone().unwrap_or_default()} }
+            }
+            span { class: "muted dur", {crate::fmt_duration(song.duration.unwrap_or(0))} }
+            button { class: "icon-button flat remove", title: "Remove from queue",
+                // A press here is a click, not the start of a drag.
+                onmousedown: |e| e.stop_propagation(),
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    player.send(Command::Remove(vec![id]));
+                },
+                Svg { icon: Icon::Close }
+            }
+        }
     }
 }

@@ -435,6 +435,8 @@ async fn scenario() -> Result<(), String> {
     seek_holds_steady().await?;
     queue_controls().await?;
     volume_controls().await?;
+    queue_panel().await?;
+    queue_remembered().await?;
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
@@ -563,6 +565,263 @@ async fn queue_controls() -> Result<(), String> {
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     Ok(())
+}
+
+/// The queue panel lists every entry with the current one marked; dragging a
+/// row's grip moves it, × removes it, double-click plays it. Leaves the panel
+/// open.
+async fn queue_panel() -> Result<(), String> {
+    let q = wait_for_queue("a queue of 3 or more", |q| {
+        q.len() >= 3 && q.current().is_some()
+    })
+    .await?;
+    let cur = q.current_id().ok_or("nothing current")?;
+    click(".np-volume .queue-toggle").await?;
+    wait_for(
+        "queue panel with every entry",
+        &format!(
+            "document.querySelectorAll('.queue-panel .queue-row').length === {}",
+            q.len()
+        ),
+    )
+    .await?;
+    wait_for(
+        "current entry marked",
+        &format!("document.querySelector('.queue-row.current')?.dataset.entry === '{cur}'"),
+    )
+    .await?;
+    shot("04d-queue-panel").await?;
+
+    // Pressing a row and letting go without leaving it moves nothing.
+    let order = |q: &player::Queue| q.entries().iter().map(|e| e.id).collect::<Vec<_>>();
+    eval::<bool>(
+        "const t = document.querySelector('.queue-row .queue-text'); \
+         t.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
+         t.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;",
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = wait_for_queue("the queue", |_| true).await?;
+    if order(&now) != order(&q) {
+        return Err("a press without a drag reordered the queue".into());
+    }
+
+    // Drag the last entry, by its title, over the first row, and let go.
+    let last = q.entries().last().ok_or("empty queue")?.id;
+    eval::<bool>(
+        "const rows = document.querySelectorAll('.queue-row'); \
+         rows[rows.length - 1].querySelector('.queue-text').dispatchEvent(\
+             new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
+         return true;",
+    )
+    .await?;
+    eval::<bool>(
+        "document.querySelector('.queue-row .title').dispatchEvent(\
+             new MouseEvent('mouseover', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "drop mark above the first row, the dragged one dimmed, edge zones",
+        &format!(
+            "document.querySelector('.queue-row').classList.contains('drop-above') \
+                && document.querySelector(\".queue-row.dragged\")?.dataset.entry === '{last}' \
+                && document.querySelectorAll('.queue-edge').length === 2"
+        ),
+    )
+    .await?;
+    shot("04e-queue-drag").await?;
+    eval::<bool>(
+        "document.querySelector('.queue-row').dispatchEvent(\
+             new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;",
+    )
+    .await?;
+    wait_for_queue("the entry moved to the top", |q| {
+        q.entries().first().map(|e| e.id) == Some(last) && q.current_id() == Some(cur)
+    })
+    .await?;
+    wait_for(
+        "the panel showing it first, no drop mark",
+        &format!(
+            "document.querySelector('.queue-row').dataset.entry === '{last}' \
+                && !document.querySelector('.drop-above, .drop-below, .dragged, .queue-edge')"
+        ),
+    )
+    .await?;
+
+    click(&format!(".queue-row[data-entry='{last}'] .remove")).await?;
+    wait_for_queue("the entry removed", |q| q.get(last).is_none()).await?;
+    wait_for(
+        "the panel without it",
+        &format!("!document.querySelector(\".queue-row[data-entry='{last}']\")"),
+    )
+    .await?;
+
+    let q = wait_for_queue("the queue", |_| true).await?;
+    let target = q
+        .entries()
+        .iter()
+        .find(|e| Some(e.id) != q.current_id())
+        .ok_or("no other entry")?
+        .id;
+    eval::<bool>(&format!(
+        "document.querySelector(\".queue-row[data-entry='{target}']\")\
+             .dispatchEvent(new MouseEvent('dblclick', {{bubbles: true}})); return true;"
+    ))
+    .await?;
+    wait_for_queue("double-click played it", |q| q.current_id() == Some(target)).await?;
+    wait_for(
+        "marked current",
+        &format!("document.querySelector('.queue-row.current')?.dataset.entry === '{target}'"),
+    )
+    .await?;
+
+    // A long queue: holding a drag at the bottom edge scrolls the list, and
+    // letting go outside the panel moves nothing.
+    use dioxus::prelude::*;
+    let player = try_consume_context::<player::PlayerHandle>().ok_or("no player")?;
+    let q = wait_for_queue("the queue", |_| true).await?;
+    let track = player::Track::clone(&q.current().ok_or("nothing current")?.track);
+    player.send(player::Command::Add {
+        tracks: vec![track; 40],
+        place: player::Place::End,
+    });
+    let q = wait_for_queue("40 more entries", |now| now.len() == q.len() + 40).await?;
+    wait_for(
+        "the panel listing them",
+        &format!("document.querySelectorAll('.queue-row').length === {}", q.len()),
+    )
+    .await?;
+    eval::<bool>(
+        "const l = document.querySelector('.queue-list'); l.scrollTop = 0; \
+         const rows = l.querySelectorAll('.queue-row'); \
+         rows[0].querySelector('.queue-text').dispatchEvent(\
+             new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
+         rows[1].dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for("dragging", "document.querySelector('.queue-edge.bottom')").await?;
+    eval::<bool>(
+        "document.querySelector('.queue-edge.bottom').dispatchEvent(new MouseEvent('mouseenter')); \
+         return true;",
+    )
+    .await?;
+    wait_for(
+        "the list scrolling at the edge",
+        "document.querySelector('.queue-list').scrollTop > 200",
+    )
+    .await?;
+    eval::<bool>(
+        "document.querySelector('.queue-edge.bottom').dispatchEvent(new MouseEvent('mouseleave')); \
+         document.querySelector('.queue-body').dispatchEvent(new MouseEvent('mouseleave')); \
+         return true;",
+    )
+    .await?;
+    wait_for("drag ended", "!document.querySelector('.queue-edge, .dragged')").await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = wait_for_queue("the queue", |_| true).await?;
+    let ids = |q: &player::Queue| q.entries().iter().map(|e| e.id).collect::<Vec<_>>();
+    if ids(&now) != ids(&q) {
+        return Err("a drag let go outside the panel reordered the queue".into());
+    }
+    Ok(())
+}
+
+/// The queue survives a restart: saved, then (as if the app started again)
+/// restored, stopped on the same entry and position, and Play carries on from
+/// there. Clearing the queue is saved too. Closes the panel.
+async fn queue_remembered() -> Result<(), String> {
+    use dioxus::prelude::*;
+    use player::{Command, PlaybackState, PlayerHandle};
+
+    let player = try_consume_context::<PlayerHandle>().ok_or("no player")?;
+    let client = try_consume_context::<crate::Session>()
+        .and_then(|s| s.peek().clone())
+        .ok_or("not logged in")?;
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let crate::Position(position) = try_consume_context::<crate::Position>().ok_or("no position")?;
+
+    // Paused a few seconds in, so the position holds still.
+    let start = std::time::Instant::now();
+    while now_playing.peek().state != PlaybackState::Playing || *position.peek() < Duration::from_secs(2) {
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err("not playing".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    player.send(Command::TogglePause);
+    while now_playing.peek().state != PlaybackState::Paused {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err("didn't pause".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = now_playing.peek().queue.clone();
+    let at = *position.peek();
+
+    crate::queue_store::save_now()?;
+    let file = dir().ok_or("no smoke dir")?.join("state").join("queue.json");
+    let saved = std::fs::read(&file).map_err(|e| format!("no saved queue: {e}"))?;
+
+    click(".queue-panel .clear-queue").await?;
+    wait_for("cleared: the panel says so", "document.querySelector('.queue-empty')").await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    if !text.contains("\"songs\":[]") {
+        return Err("clearing the queue wasn't saved".into());
+    }
+
+    // "Restart": the saved queue is what the next start would find.
+    std::fs::write(&file, saved).map_err(|e| e.to_string())?;
+    if !crate::queue_store::restore(&client, &crate::offline::Offline(None), &player) {
+        return Err("nothing restored".into());
+    }
+    let q = wait_for_queue("the queue restored", |q| q.len() == before.len()).await?;
+    let songs = |q: &player::Queue| {
+        q.entries()
+            .iter()
+            .map(|e| e.track.song.id.clone())
+            .collect::<Vec<_>>()
+    };
+    if songs(&q) != songs(&before) || q.current_index() != before.current_index() {
+        return Err("the restored queue differs".into());
+    }
+    if q.shuffle() != before.shuffle() || q.repeat() != before.repeat() {
+        return Err("shuffle or repeat not restored".into());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let shown = *position.peek();
+    if now_playing.peek().state != PlaybackState::Stopped || shown.abs_diff(at) > Duration::from_millis(500) {
+        return Err(format!(
+            "restored as {:?} at {shown:?}, not stopped at {at:?}",
+            now_playing.peek().state
+        ));
+    }
+    println!("smoke:            queue restored, stopped at {:.1} s", at.as_secs_f64());
+    shot("04f-queue-restored").await?;
+
+    click(".np-controls .play").await?;
+    let start = std::time::Instant::now();
+    loop {
+        let p = *position.peek();
+        if now_playing.peek().state == PlaybackState::Playing && p + Duration::from_secs(1) < at {
+            return Err(format!("played from {p:?}, not the saved {at:?}"));
+        }
+        if now_playing.peek().state == PlaybackState::Playing && p > at + Duration::from_millis(500) {
+            if p > at + Duration::from_secs(6) {
+                return Err(format!("resumed at {p:?}, not near {at:?}"));
+            }
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err("Play didn't resume the restored queue".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("smoke: {:>6} ms  resumed where it was", start.elapsed().as_millis());
+
+    click(".np-volume .queue-toggle").await?;
+    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await
 }
 
 /// The volume slider and mute button drive the player's volume (smoke runs

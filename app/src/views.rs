@@ -92,7 +92,14 @@ fn WindowControls() -> Element {
             button { class: "icon-button flat", title: "Maximize",
                 onclick: move |_| w_max.toggle_maximized(), Svg { icon: Icon::Maximize } }
             button { class: "icon-button flat close", title: "Close",
-                onclick: move |_| w_close.close(), Svg { icon: Icon::Close } }
+                onclick: move |_| {
+                    // Closing this way may skip CloseRequested (see main.rs).
+                    if let Err(e) = crate::queue_store::save_now() {
+                        tracing::warn!("couldn't save the queue: {e}");
+                    }
+                    w_close.close();
+                },
+                Svg { icon: Icon::Close } }
         }
     }
 }
@@ -341,18 +348,25 @@ pub fn Shell() -> Element {
         let client = client.clone();
         || spawn(offline::watch_reconnect(client, server))
     });
-    use_hook(|| spawn(catalog::load(client, catalog, popups)));
+    use_hook({
+        let client = client.clone();
+        || spawn(catalog::load(client, catalog, popups))
+    });
+    crate::queue_store::use_queue_store(client, offline);
     rsx! {
         match view() {
             View::Albums => rsx! { LibraryToolbar {} },
             View::Album(_) | View::Settings => rsx! { BackToolbar {} },
         }
-        main { class: "page",
-            match view() {
-                View::Albums => rsx! { AlbumGrid {} },
-                View::Album(id) => rsx! { AlbumDetail { id } },
-                View::Settings => rsx! { Settings {} },
+        div { class: "workspace",
+            main { class: "page",
+                match view() {
+                    View::Albums => rsx! { AlbumGrid {} },
+                    View::Album(id) => rsx! { AlbumDetail { id } },
+                    View::Settings => rsx! { Settings {} },
+                }
             }
+            crate::queue::QueuePanel {}
         }
         NowPlayingBar {}
     }
@@ -1089,7 +1103,7 @@ fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
 
 /// `album` names an album whose cover may stand in when offline.
 #[component]
-fn Cover(
+pub(crate) fn Cover(
     cover: Option<String>,
     #[props(default = 300)] size: u32,
     #[props(default)] album: Option<String>,
@@ -1125,6 +1139,7 @@ fn NowPlayingBar() -> Element {
         }
     };
     let mut volume = use_context::<Signal<Volume>>();
+    let crate::queue::QueueOpen(mut queue_open) = use_context();
     let Volume { level, muted } = volume();
     // Muted shows as an empty slider; the level comes back on unmuting.
     let shown = if muted { 0.0 } else { level };
@@ -1170,6 +1185,11 @@ fn NowPlayingBar() -> Element {
                 SeekBar { duration: track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) }
             }
             div { class: "np-volume",
+                button { class: "icon-button flat toggle queue-toggle", title: "Queue",
+                    aria_pressed: "{queue_open}",
+                    onclick: move |_| queue_open.toggle(),
+                    Svg { icon: Icon::Queue }
+                }
                 button { class: "icon-button flat mute", title: if muted { "Unmute" } else { "Mute" },
                     aria_pressed: "{muted}",
                     onclick: {

@@ -21,6 +21,15 @@ fn summary(cmd: &Command) -> String {
             format!("PlayQueue({} tracks, start {start})", tracks.len())
         }
         Command::Add { tracks, place } => format!("Add({} tracks, {place:?})", tracks.len()),
+        Command::Restore {
+            tracks,
+            current,
+            position,
+            ..
+        } => format!(
+            "Restore({} tracks, current {current:?} at {position:?})",
+            tracks.len()
+        ),
         other => format!("{other:?}"),
     }
 }
@@ -79,6 +88,8 @@ pub struct Engine {
     /// The user wants audio (vs paused/stopped). Buffering may temporarily pause
     /// the pipeline without changing this.
     want_playing: bool,
+    /// A restored entry and where it had got to: playing it starts there.
+    resume: Option<(EntryId, Duration)>,
     /// Volume and mute as last reported, to report only changes.
     reported_volume: Option<(f32, bool)>,
     /// The app set the volume or mute; until then the mixer may not show it yet.
@@ -145,6 +156,7 @@ impl Engine {
             queue: Queue::new(seed),
             pending: None,
             generation: 0,
+            resume: None,
             reported_volume: None,
             volume_set_until: None,
             state: PlaybackState::Stopped,
@@ -160,7 +172,12 @@ impl Engine {
         loop {
             match rx.recv_timeout(TICK) {
                 Ok(Msg::Cmd(cmd)) => {
-                    tracing::debug!(cmd = %summary(&cmd), "player command");
+                    // A slider being dragged sends these at every step.
+                    if matches!(cmd, Command::SetVolume(_) | Command::Seek(_)) {
+                        tracing::trace!(cmd = %summary(&cmd), "player command");
+                    } else {
+                        tracing::debug!(cmd = %summary(&cmd), "player command");
+                    }
                     self.command(cmd);
                 }
                 Ok(Msg::Bus(msg)) => self.bus(&msg),
@@ -240,6 +257,21 @@ impl Engine {
                     self.load(id);
                 }
             }
+            Command::Restore {
+                tracks,
+                current,
+                unshuffled,
+                repeat,
+                position,
+            } => {
+                self.stop();
+                self.queue.restore(tracks, current, unshuffled, repeat);
+                self.resume = self.queue.current_id().map(|id| (id, position));
+                self.edited();
+                if self.resume.is_some() {
+                    self.emit(Event::Position(position));
+                }
+            }
             Command::Clear => {
                 self.stop();
                 self.queue.clear();
@@ -312,13 +344,16 @@ impl Engine {
             return self.end();
         };
         self.reset();
+        // A restored entry resumes where it was (seeking once it plays).
+        self.resume = self.resume.filter(|(r, _)| *r == id);
+        let start = self.resume.map_or(Duration::ZERO, |(_, p)| p);
         self.playbin.set_property("uri", &track.stream_url);
         self.queue.set_current(Some(id));
         self.pending = Some(Pending::Loaded);
         self.want_playing = true;
         self.update_next_up();
         self.emit_queue();
-        self.emit(Event::Position(Duration::ZERO));
+        self.emit(Event::Position(start));
         self.set_state(PlaybackState::Loading);
         self.pipeline(gst::State::Playing);
     }
@@ -389,6 +424,12 @@ impl Engine {
             M::StateChanged(sc) if msg.src() == Some(self.playbin.upcast_ref()) => {
                 if sc.current() == gst::State::Playing && self.want_playing {
                     self.set_state(PlaybackState::Playing);
+                    if let Some((id, pos)) = self.resume.take()
+                        && self.queue.current_id() == Some(id)
+                        && !pos.is_zero()
+                    {
+                        self.seek(pos);
+                    }
                 }
             }
             M::Buffering(b) => {

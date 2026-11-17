@@ -53,6 +53,15 @@ pub enum Command {
     Jump(EntryId),
     /// Stop and empty the queue.
     Clear,
+    /// Replace the queue with a saved one, stopped: Play starts the current
+    /// entry at `position`. See [`Queue::restore`] for the rest.
+    Restore {
+        tracks: Vec<Track>,
+        current: Option<usize>,
+        unshuffled: Option<Vec<usize>>,
+        repeat: Repeat,
+        position: Duration,
+    },
     SetShuffle(bool),
     SetRepeat(Repeat),
     TogglePause,

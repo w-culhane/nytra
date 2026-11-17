@@ -5,6 +5,7 @@ mod icons;
 mod look;
 mod offline;
 mod queue;
+mod queue_store;
 mod smoke;
 mod views;
 mod volume;
@@ -218,6 +219,18 @@ fn App() -> Element {
     let popups: Popups = use_context_provider(|| Signal::new(None));
     use_context_provider(|| queue::Menus(Signal::new(None)));
     use_context_provider(|| queue::Toasts(Signal::new(None)));
+    use_context_provider(|| queue::QueueOpen(Signal::new(false)));
+    // However the window closes, the queue and its position are saved first.
+    dioxus::desktop::use_wry_event_handler(|event, _| {
+        if let dioxus::desktop::tao::event::Event::WindowEvent {
+            event: dioxus::desktop::tao::event::WindowEvent::CloseRequested,
+            ..
+        } = event
+            && let Err(e) = queue_store::save_now()
+        {
+            tracing::warn!("couldn't save the queue: {e}");
+        }
+    });
     let mut volume = use_context_provider(|| Signal::new(volume::Volume::initial()));
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {

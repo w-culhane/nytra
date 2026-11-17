@@ -675,3 +675,43 @@ async fn jump_move_shuffle_clear() {
     .await;
     wait_for(&mut rx, "emptied", |e| queue(e).is_some_and(|q| q.is_empty())).await;
 }
+
+/// A restored queue waits, stopped, on its current entry; Play resumes that
+/// entry where it was.
+#[tokio::test]
+#[ignore]
+async fn restore_resumes_where_it_was() {
+    let client = client();
+    let tracks = album_tracks(&client, 2).await;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::Restore {
+        tracks: tracks.clone(),
+        current: Some(1),
+        unshuffled: None,
+        repeat: player::Repeat::All,
+        position: Duration::from_secs(30),
+    });
+    let e = wait_for(&mut rx, "the restored queue", |e| queue(e).is_some()).await;
+    let q = queue(&e).unwrap();
+    assert_eq!(q.len(), tracks.len());
+    assert_eq!(current(&e).unwrap(), (1, tracks[1].song.id.clone()));
+    assert_eq!(q.repeat(), player::Repeat::All);
+    wait_for(&mut rx, "the saved position shown", |e| {
+        *e == Event::Position(Duration::from_secs(30))
+    })
+    .await;
+
+    player.send(Command::TogglePause);
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    wait_for(&mut rx, "playing from 30 s", |e| match e {
+        Event::Position(p) if *p > Duration::from_secs(1) && *p < Duration::from_secs(29) => {
+            panic!("played from {p:?}, not the saved position")
+        }
+        Event::Position(p) => *p >= Duration::from_secs(31) && *p < Duration::from_secs(36),
+        _ => false,
+    })
+    .await;
+}

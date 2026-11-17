@@ -202,8 +202,54 @@ input:focus-visible { outline: none; }
 /* Wide enough for the longest order name, so the toolbar holds still. */
 .sort { width: 160px; }
 
-.page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+/* The page, and the queue panel beside it when open. */
+.workspace { flex: 1; min-height: 0; display: flex; gap: var(--section); }
+.page { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
   gap: var(--section); padding-right: 4px; }
+
+/* ---- Queue panel ------------------------------------------------------- */
+.queue-panel { flex: none; width: 340px; display: flex; flex-direction: column; min-height: 0;
+  padding: 0; overflow: hidden; }
+.queue-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 6px 8px 14px; }
+.queue-head h2 { font-size: 17px; }
+.queue-summary { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.clear-queue { height: 26px; padding: 0 10px; }
+.queue-empty { margin: 0; padding: 4px 14px 14px; font-size: 13px; }
+.queue-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.queue-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0;
+  padding: 0 6px 8px; }
+/* Rows off screen skip layout and painting: long queues stay quick. */
+.queue-row { position: relative; display: grid; align-items: center; gap: 8px;
+  grid-template-columns: 14px 36px minmax(0, 1fr) auto 24px; height: 48px; padding: 0 4px;
+  border-radius: var(--r-control); content-visibility: auto; contain-intrinsic-size: auto 48px;
+  -webkit-user-select: none; user-select: none; }
+.queue-row:hover { background: var(--tile); }
+.queue-row .cover { width: 36px; }
+.queue-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-text .muted { font-size: 12px; }
+.queue-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }
+.queue-row.played > :not(.remove) { opacity: .5; }
+.queue-row.current .title { color: var(--accent); }
+/* A hint: the whole row drags. */
+.queue-row .grip { display: flex; color: var(--muted); opacity: 0; }
+.queue-row .grip .icon { width: 14px; height: 14px; }
+.queue-row .remove { width: 24px; height: 24px; opacity: 0; }
+.queue-row .remove .icon { width: 14px; height: 14px; }
+.queue-row:hover :is(.grip, .remove), .queue-row .remove:focus-visible { opacity: 1; }
+.queue-body.dragging, .queue-body.dragging * { cursor: grabbing; }
+.queue-body.dragging .queue-row:hover { background: transparent; }
+.queue-body.dragging .queue-row :is(.grip, .remove) { opacity: 0; }
+.queue-row.dragged { background: var(--tile); opacity: .45; }
+/* Where the dragged row will land. */
+.queue-row:is(.drop-above, .drop-below)::after { content: ""; position: absolute; left: 4px;
+  right: 4px; height: 2px; background: var(--accent); }
+.queue-row.drop-above::after { top: -1px; }
+.queue-row.drop-below::after { bottom: -1px; }
+/* Holding a drag here scrolls the list. */
+.queue-edge { position: absolute; left: 0; right: 0; height: 28px; z-index: 1; }
+.queue-edge.top { top: 0; }
+.queue-edge.bottom { bottom: 0; }
 
 /* ---- Login ------------------------------------------------------------- */
 .login { justify-content: center; align-items: center; }
