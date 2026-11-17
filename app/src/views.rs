@@ -13,6 +13,7 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
 use crate::queue::{Target, use_menus};
+use crate::volume::Volume;
 use crate::offline::{
     self, Background, LibrarySync, MetadataStep, Offline, Server, SyncState, load_album, to_tracks,
     tracks_from, use_offline,
@@ -1123,8 +1124,10 @@ fn NowPlayingBar() -> Element {
             move |_| player.send(cmd.clone())
         }
     };
-    let mut volume = use_signal(|| 1.0_f32);
-    let mut muted_from = use_signal(|| None::<f32>);
+    let mut volume = use_context::<Signal<Volume>>();
+    let Volume { level, muted } = volume();
+    // Muted shows as an empty slider; the level comes back on unmuting.
+    let shown = if muted { 0.0 } else { level };
     let idle = track.is_none();
 
     rsx! {
@@ -1167,28 +1170,29 @@ fn NowPlayingBar() -> Element {
                 SeekBar { duration: track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) }
             }
             div { class: "np-volume",
-                button { class: "icon-button flat", title: "Mute",
+                button { class: "icon-button flat mute", title: if muted { "Unmute" } else { "Mute" },
+                    aria_pressed: "{muted}",
                     onclick: {
                         let player = player.clone();
                         move |_| {
-                            let v = match muted_from() {
-                                Some(prev) => { muted_from.set(None); prev }
-                                None => { muted_from.set(Some(volume())); 0.0 }
-                            };
-                            volume.set(v);
-                            player.send(Command::SetVolume(v));
+                            volume.write().muted = !muted;
+                            player.send(Command::SetMuted(!muted));
                         }
                     },
-                    if volume() == 0.0 { Svg { icon: Icon::Muted } } else { Svg { icon: Icon::Volume } }
+                    if shown == 0.0 { Svg { icon: Icon::Muted } } else { Svg { icon: Icon::Volume } }
                 }
                 input {
-                    class: "slider", r#type: "range", min: "0", max: "1", step: "0.01",
-                    value: "{volume}", style: "--fill: {volume() * 100.0}%",
+                    class: "slider volume", r#type: "range", min: "0", max: "1", step: "0.01",
+                    title: "Volume: {shown * 100.0:.0}%",
+                    value: "{shown}", style: "--fill: {shown * 100.0}%",
                     oninput: move |e| {
                         if let Ok(v) = e.value().parse::<f32>() {
-                            volume.set(v);
-                            muted_from.set(None);
+                            volume.set(Volume { level: v, muted: false });
+                            if muted {
+                                player.send(Command::SetMuted(false));
+                            }
                             player.send(Command::SetVolume(v));
+                            crate::volume::remember(v);
                         }
                     },
                 }

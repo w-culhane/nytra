@@ -7,6 +7,7 @@ mod offline;
 mod queue;
 mod smoke;
 mod views;
+mod volume;
 mod widgets;
 
 use dioxus::prelude::*;
@@ -217,6 +218,7 @@ fn App() -> Element {
     let popups: Popups = use_context_provider(|| Signal::new(None));
     use_context_provider(|| queue::Menus(Signal::new(None)));
     use_context_provider(|| queue::Toasts(Signal::new(None)));
+    let mut volume = use_context_provider(|| Signal::new(volume::Volume::initial()));
     use_context_provider(|| Signal::new(View::Albums));
     use_context_provider(|| {
         Signal::new(Library {
@@ -245,6 +247,10 @@ fn App() -> Element {
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
+                    Event::Volume { level, muted } => {
+                        volume.set(volume::Volume { level, muted });
+                        volume::remember(level);
+                    }
                     Event::Error {
                         title,
                         detail,

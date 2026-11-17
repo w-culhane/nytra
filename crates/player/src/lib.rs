@@ -60,8 +60,11 @@ pub enum Command {
     /// Restarts the current track if past the first few seconds, else goes back one.
     Previous,
     Seek(Duration),
-    /// Linear gain, 0.0..=1.0.
+    /// 0.0..=1.0 on the cubic scale desktop volume controls show, so 0.5
+    /// here is 50% in GNOME's mixer. Sets this app's volume in the system
+    /// mixer (not a separate one in the app).
     SetVolume(f32),
+    SetMuted(bool),
     Stop,
 }
 
@@ -73,6 +76,10 @@ pub enum Event {
     StateChanged(PlaybackState),
     /// Emitted a few times a second while playing, and after a seek.
     Position(Duration),
+    /// This app's volume in the system mixer (cubic, as `SetVolume`), when it
+    /// is first known (once audio is playing, since the system restores it per
+    /// app) and whenever it changes, from here or the desktop's mixer.
+    Volume { level: f32, muted: bool },
     /// Something went wrong. Playback errors have already stopped playback.
     Error {
         title: String,

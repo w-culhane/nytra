@@ -402,3 +402,58 @@ async fn start_latency() {
         );
     }
 }
+
+/// The volume reported is this app's in the system mixer (as GNOME's mixer
+/// shows it), once audio plays. Needs a desktop audio session, not a server:
+/// plays a silent WAV to the real output under the app's name, and only reads
+/// the volume, so the user's setting is left alone. Compare with `pactl list
+/// sink-inputs` (`application.name = "com.nytra.desktop"`).
+/// `cargo test -p player --test live reports_system_volume -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn reports_system_volume() {
+    gstreamer::glib::set_prgname(Some("com.nytra.desktop"));
+    gstreamer::glib::set_application_name("com.nytra.desktop");
+    // 3 s of 16-bit stereo silence at 44.1 kHz.
+    let data_len: u32 = 44_100 * 4 * 3;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // channels
+    wav.extend_from_slice(&44_100u32.to_le_bytes());
+    wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    let path = std::env::temp_dir().join(format!("nytra-silence-{}.wav", std::process::id()));
+    std::fs::write(&path, wav).unwrap();
+
+    let (player, mut rx) = player::spawn(Output::Device);
+    player.send(Command::PlayQueue {
+        tracks: vec![Track {
+            song: subsonic::Song {
+                id: "silence".into(),
+                title: "Silence".into(),
+                ..Default::default()
+            },
+            stream_url: format!("file://{}", path.display()),
+        }],
+        start: 0,
+    });
+    let e = wait_for(&mut rx, "the system volume", |e| {
+        matches!(e, Event::Volume { .. })
+    })
+    .await;
+    player.send(Command::Stop);
+    std::fs::remove_file(&path).unwrap();
+    let Event::Volume { level, muted } = e else {
+        unreachable!()
+    };
+    println!("system volume: {:.0}%, muted {muted}", level * 100.0);
+    assert!((0.0..=1.0).contains(&level));
+}

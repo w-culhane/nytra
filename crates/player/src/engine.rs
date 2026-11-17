@@ -48,6 +48,8 @@ fn redact(text: &str) -> String {
 const TICK: Duration = Duration::from_millis(200);
 /// Longest a seek may hold back position reports if ASYNC_DONE never comes.
 const SEEK_SETTLE: Duration = Duration::from_secs(2);
+/// After the app sets the volume, how long the mixer may still report the old one.
+const VOLUME_SETTLE: Duration = Duration::from_millis(600);
 /// `Previous` restarts the current track if we're further in than this.
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
@@ -77,6 +79,10 @@ pub struct Engine {
     /// The user wants audio (vs paused/stopped). Buffering may temporarily pause
     /// the pipeline without changing this.
     want_playing: bool,
+    /// Volume and mute as last reported, to report only changes.
+    reported_volume: Option<(f32, bool)>,
+    /// The app set the volume or mute; until then the mixer may not show it yet.
+    volume_set_until: Option<Instant>,
     /// A seek is in flight until this deadline (or GStreamer's ASYNC_DONE): position
     /// queries may still answer with the old position, so they aren't reported.
     seeking_until: Option<Instant>,
@@ -97,7 +103,10 @@ impl Engine {
             .build()
             .map_err(|e| format!("playbin3 unavailable: {e}"))?;
         // Audio only (embedded cover art would otherwise become a video stream).
-        playbin.set_property_from_str("flags", "audio+soft-volume");
+        // No soft-volume: volume is the output stream's own (pulsesink's), the
+        // one the desktop's mixer shows and the system restores per app, so
+        // there's one volume, not the app's times the mixer's.
+        playbin.set_property_from_str("flags", "audio");
         if output == Output::Null {
             // Consumes buffers at real-time pace and discards them.
             let sink = gst::ElementFactory::make("fakesink")
@@ -136,6 +145,8 @@ impl Engine {
             queue: Queue::new(seed),
             pending: None,
             generation: 0,
+            reported_volume: None,
+            volume_set_until: None,
             state: PlaybackState::Stopped,
             want_playing: false,
             seeking_until: None,
@@ -270,9 +281,15 @@ impl Engine {
                 _ => self.seek(Duration::ZERO),
             },
             Command::Seek(pos) => self.seek(pos),
-            Command::SetVolume(v) => self
-                .playbin
-                .set_property("volume", f64::from(v.clamp(0.0, 1.0))),
+            Command::SetVolume(v) => {
+                let v = v.clamp(0.0, 1.0);
+                self.playbin.set_property("volume", f64::from(v).powi(3));
+                self.volume_set(|r| r.0 = v);
+            }
+            Command::SetMuted(m) => {
+                self.playbin.set_property("mute", m);
+                self.volume_set(|r| r.1 = m);
+            }
             Command::Stop => self.stop(),
         }
     }
@@ -420,7 +437,40 @@ impl Engine {
         });
     }
 
+    /// The app changed volume or mute: that is what's reported until the mixer
+    /// has caught up, so a slider being dragged isn't pulled back.
+    fn volume_set(&mut self, change: impl FnOnce(&mut (f32, bool))) {
+        if let Some(r) = &mut self.reported_volume {
+            change(r);
+        }
+        self.volume_set_until = Some(Instant::now() + VOLUME_SETTLE);
+    }
+
+    /// Reports volume and mute when they change. Only while a stream is open:
+    /// before that, the sink only knows what it was last told, not what the
+    /// system will restore. (pulsesink doesn't notify of restores or of mixer
+    /// changes, hence polling.)
+    fn report_volume(&mut self) {
+        if !matches!(self.state, PlaybackState::Playing | PlaybackState::Paused)
+            || self.volume_set_until.is_some_and(|t| Instant::now() < t)
+        {
+            return;
+        }
+        self.volume_set_until = None;
+        let linear: f64 = self.playbin.property("volume");
+        let muted: bool = self.playbin.property("mute");
+        let level = linear.max(0.0).cbrt() as f32;
+        let changed = self
+            .reported_volume
+            .is_none_or(|(l, m)| (l - level).abs() > 0.005 || m != muted);
+        if changed {
+            self.reported_volume = Some((level, muted));
+            self.emit(Event::Volume { level, muted });
+        }
+    }
+
     fn tick(&mut self) {
+        self.report_volume();
         if self.seeking_until.is_some_and(|t| Instant::now() < t) {
             return;
         }

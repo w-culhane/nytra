@@ -434,6 +434,7 @@ async fn scenario() -> Result<(), String> {
     shot("04-playing").await?;
     seek_holds_steady().await?;
     queue_controls().await?;
+    volume_controls().await?;
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
@@ -562,6 +563,49 @@ async fn queue_controls() -> Result<(), String> {
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     Ok(())
+}
+
+/// The volume slider and mute button drive the player's volume (smoke runs
+/// play to a silent output, which the player still reports the volume of).
+async fn volume_controls() -> Result<(), String> {
+    use dioxus::prelude::*;
+    let volume =
+        try_consume_context::<Signal<crate::volume::Volume>>().ok_or("no volume")?;
+    // A slider drag: input events with the new value.
+    eval::<bool>(
+        "const s = document.querySelector('.np-volume .slider'); \
+         s.value = '0.4'; s.dispatchEvent(new Event('input', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "slider at 40%",
+        "document.querySelector('.np-volume .slider').title === 'Volume: 40%'",
+    )
+    .await?;
+    // Past the settle time, the player's own report must agree.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let v = *volume.peek();
+    if (v.level - 0.4).abs() > 0.01 || v.muted {
+        return Err(format!("player reports {v:?} after setting 40%"));
+    }
+    click(".np-volume .mute").await?;
+    wait_for(
+        "muted: empty slider",
+        "document.querySelector('.np-volume .mute').ariaPressed === 'true' \
+            && document.querySelector('.np-volume .slider').value === '0'",
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    if !volume.peek().muted {
+        return Err("player doesn't report muted".into());
+    }
+    click(".np-volume .mute").await?;
+    wait_for(
+        "unmuted: 40% again",
+        "document.querySelector('.np-volume .mute').ariaPressed === 'false' \
+            && document.querySelector('.np-volume .slider').value === '0.4'",
+    )
+    .await
 }
 
 /// Settings shows the account; Sign out returns to the login form with the
