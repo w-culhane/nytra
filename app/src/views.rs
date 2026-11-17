@@ -404,7 +404,7 @@ fn ToolbarActions() -> Element {
     let in_settings = view() == View::Settings;
     rsx! {
         button { class: "icon-button", class: if refreshing { "spinning" },
-            title: if refreshing { "Updating the library…" } else { "Refresh library" },
+            title: if refreshing { "Refreshing metadata…" } else { "Refresh library" },
             disabled: busy,
             onclick: move |_| {
                 consume_context::<Background>().spawn(catalog::refresh(client.clone(), catalog, popups));
@@ -579,19 +579,19 @@ fn sync_status(state: &SyncState, refreshing: bool, metadata: MetadataStep) -> O
         )),
         SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
         _ if refreshing || *state == SyncState::Listing => Some(match metadata {
-            MetadataStep::Starting => "Updating the library…".to_owned(),
+            MetadataStep::Starting => "Refreshing metadata…".to_owned(),
             MetadataStep::Songs { done, total } => format!(
-                "Updating the library… {} of {} songs",
+                "Refreshing metadata… {} of {} songs",
                 count(done),
                 count(total)
             ),
-            MetadataStep::Saving => "Saving the library…".to_owned(),
+            MetadataStep::Saving => "Saving metadata…".to_owned(),
         }),
         _ => None,
     }
 }
 
-/// In every toolbar's status slot while something syncs: "Updating library…" during a
+/// In every toolbar's status slot while something syncs: "Refreshing…" during a
 /// metadata sync, "Syncing 120 / 5,784" (with a progress fill) during a file
 /// sync, which it can stop, and "Sync stopped" after one failed. Opens
 /// Settings, which has the details.
@@ -625,11 +625,11 @@ fn SyncIndicator() -> Element {
         }
         _ if refreshing || state == SyncState::Listing => match metadata {
             MetadataStep::Songs { done, total } => (
-                format!("Updating {} / {}", count(done), count(total)),
+                format!("Refreshing {} / {}", count(done), count(total)),
                 metadata.fraction(),
             ),
-            MetadataStep::Saving => ("Saving library…".to_owned(), None),
-            MetadataStep::Starting => ("Updating library…".to_owned(), None),
+            MetadataStep::Saving => ("Saving metadata…".to_owned(), None),
+            MetadataStep::Starting => ("Refreshing…".to_owned(), None),
         },
         // Nothing syncing: the same space says whether the server is reachable.
         _ if (server.unreachable)() => {
@@ -1205,15 +1205,15 @@ mod tests {
         assert_eq!(status(&SyncState::Idle, false, songs), None);
         assert_eq!(
             status(&SyncState::Idle, true, songs).as_deref(),
-            Some("Updating the library… 3,500 of 5,784 songs")
+            Some("Refreshing metadata… 3,500 of 5,784 songs")
         );
         assert_eq!(
             status(&SyncState::Listing, false, MetadataStep::Starting).as_deref(),
-            Some("Updating the library…")
+            Some("Refreshing metadata…")
         );
         assert_eq!(
             status(&SyncState::Idle, true, MetadataStep::Saving).as_deref(),
-            Some("Saving the library…")
+            Some("Saving metadata…")
         );
         let downloading = SyncState::Downloading {
             done: 1234,

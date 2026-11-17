@@ -176,7 +176,7 @@ input:focus-visible { outline: none; }
 .toolbar .tools.actions { flex: none; }
 /* The sync status's own space, the same width on every view, so Refresh and
    Settings never move; the pill sits at its right end, next to them. */
-.toolbar .status-slot { flex: none; width: 210px; height: 22px; display: flex; justify-content: flex-end;
+.toolbar .status-slot { flex: none; width: 230px; height: 22px; display: flex; justify-content: flex-end;
   align-items: center; min-width: 0; }
 .status-slot > * { max-width: 100%; }
 /* The pill takes the whole slot, so its ring, text and stop button stay put

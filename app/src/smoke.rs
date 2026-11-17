@@ -525,28 +525,44 @@ async fn wait_until(what: &str, timeout: Duration, cond: &str) -> Result<(), Str
 }
 
 /// Refresh keeps going when its page is left (it once stopped, leaving
-/// "Updating library…" stuck), and can be stopped from the toolbar.
+/// "Refreshing…" stuck), and can be stopped from the toolbar.
 async fn refresh_in_background() -> Result<(), String> {
     click("button.back").await?;
     wait_until("no sync running", SYNC_TIMEOUT, NO_SYNC).await?;
     click("button[title='Refresh library']").await?;
     wait_for(
         "refresh under way",
-        "/^Updating/.test(document.querySelector('.toolbar .sync-pill-label')?.textContent) \
-            && document.querySelector('button.spinning[title^=Updating]')",
+        "/^Refreshing/.test(document.querySelector('.toolbar .sync-pill-label')?.textContent) \
+            && document.querySelector('button.spinning[title^=Refreshing]')",
     )
     .await?;
     // Progress, not just a spinner: songs listed of the total, and a ring
     // that fills (on to Saving, which has no measure, if the server is quick).
     wait_for(
         "refresh progress in the toolbar",
-        "(/^Updating [\\d,]+ \\/ [\\d,]+$/.test(\
+        "(/^Refreshing [\\d,]+ \\/ [\\d,]+$/.test(\
                 document.querySelector('.toolbar .sync-pill-label')?.textContent) \
             && document.querySelector('.toolbar .progress-ring:not(.indeterminate)[aria-valuenow]')) \
-            || document.querySelector('.toolbar .sync-pill-label')?.textContent === 'Saving library…'",
+            || document.querySelector('.toolbar .sync-pill-label')?.textContent === 'Saving metadata…'",
     )
     .await?;
     shot("04b-refresh-progress").await?;
+    // The longest labels (a five-digit library) fit the pill uncut.
+    let cut = eval::<Vec<String>>(
+        "const label = document.querySelector('.toolbar .sync-pill-label'); \
+         const probe = label.cloneNode(); probe.style.cssText = 'position:absolute;visibility:hidden'; \
+         label.after(probe); \
+         const room = label.parentElement.clientWidth - (label.offsetLeft - label.parentElement.offsetLeft) \
+             - parseFloat(getComputedStyle(label.parentElement).paddingRight); \
+         const cut = ['Refreshing 12,345 / 12,345', 'Syncing 12,345 / 12,345', 'Saving metadata…'] \
+             .filter(t => { probe.textContent = t; return probe.scrollWidth > room; }) \
+             .map(t => `${t} (${probe.scrollWidth} px, room ${room})`); \
+         probe.remove(); return cut;",
+    )
+    .await?;
+    if !cut.is_empty() {
+        return Err(format!("sync pill labels cut off: {}", cut.join("; ")));
+    }
     // The ring and stop button hold still while the text changes.
     let pill_at = "return ['.sync-pill .progress-ring', '.sync-pill-stop'].map(s => \
         document.querySelector('.toolbar ' + s)?.getBoundingClientRect().left).join(',');";
@@ -626,7 +642,7 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     click(".offline-settings .sync-now").await?;
     wait_for(
         "sync indicator in the toolbar",
-        "/^(Updating library…|Saving library…|(Updating|Syncing) [\\d,]+ \\/ [\\d,]+)$/.test(\
+        "/^(Refreshing…|Saving metadata…|(Refreshing|Syncing) [\\d,]+ \\/ [\\d,]+)$/.test(\
             document.querySelector('.toolbar .sync-pill.running .sync-pill-label')?.textContent) \
             && document.querySelector('.offline-settings .sync-now').disabled \
             && document.querySelector('.offline-settings .stop-sync')",
