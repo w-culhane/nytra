@@ -329,8 +329,12 @@ pub fn Shell() -> Element {
             total: None,
         })
     });
-    use_context_provider(LibrarySync::new);
+    let sync = use_context_provider(LibrarySync::new);
     use_context_provider(|| Background(dioxus::core::current_scope_id()));
+    use_hook({
+        let offline = offline.clone();
+        || spawn(sync.refresh_saved(offline))
+    });
     use_hook({
         let client = client.clone();
         || spawn(offline::watch_reconnect(client, server))
@@ -710,6 +714,8 @@ fn AlbumGrid() -> Element {
     let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
     let catalog = use_context::<Signal<Catalog>>();
+    let saved = (use_context::<LibrarySync>().saved)();
+    let offline_now = (use_context::<Server>().unreachable)();
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
@@ -737,7 +743,7 @@ fn AlbumGrid() -> Element {
     }
 
     rsx! {
-        div { class: "grid",
+        div { class: "grid", class: if offline_now { "offline" },
             for album in order.read().iter().map(|&i| &albums[i]) {
                 div { key: "{album.id}", class: "card album", tabindex: "0",
                     onclick: {
@@ -759,7 +765,10 @@ fn AlbumGrid() -> Element {
                     }
                     div { class: "caption",
                         div { class: "title", title: "{album.name}", "{album.name}" }
-                        div { class: "muted", {album.artist.clone().unwrap_or_default()} }
+                        div { class: "muted byline",
+                            span { {album.artist.clone().unwrap_or_default()} }
+                            if saved.contains(&album.id) { SavedBadge {} }
+                        }
                     }
                 }
             }
@@ -829,11 +838,12 @@ fn AlbumDetail(id: String) -> Element {
     });
 
     // Which songs are synced, looked up (SQLite, and a check that each file
-    // is there) only when the album loads or the sync makes progress.
+    // is there) only when the album loads or the saved songs change (every
+    // few seconds during a file sync, after a Refresh).
     let files = use_memo({
         let offline = offline.clone();
         move || {
-            let _ = (sync.state)();
+            let _ = (sync.saved)();
             let binding = loaded.read();
             let Some(Ok(a)) = &*binding else {
                 return Vec::new();
@@ -894,7 +904,7 @@ fn AlbumDetail(id: String) -> Element {
         if n == 1 { "track" } else { "tracks" },
         album::length(a.album.duration, n),
     ));
-    let columns = if artist_column { 4 } else { 3 };
+    let columns = if artist_column { 5 } else { 4 };
 
     // Side by side: the release on the left stays put while the tracks scroll.
     rsx! {
@@ -941,13 +951,14 @@ fn AlbumDetail(id: String) -> Element {
                 }
             }
             section { class: "panel album-tracks",
-                table { class: "tracks",
+                table { class: "tracks", class: if offline_now { "offline" },
                     // Fixed layout takes widths from the first row, which may be a
                     // disc heading spanning them all, so the columns set them.
                     colgroup {
                         col { class: "num" }
                         col { class: "title" }
                         if artist_column { col { class: "artist" } }
+                        col { class: "saved" }
                         col { class: "dur" }
                     }
                     for disc in album::discs(a) {
@@ -962,6 +973,7 @@ fn AlbumDetail(id: String) -> Element {
                                 guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
                                 artist_column,
                                 playing: playing_id.as_deref() == Some(s.id.as_str()),
+                                saved: files.get(i).is_some_and(Option::is_some),
                                 unavailable: offline_now && files.get(i).is_none_or(Option::is_none),
                                 on_play: {
                                     let play_from = play_from.clone();
@@ -976,6 +988,19 @@ fn AlbumDetail(id: String) -> Element {
     }
 }
 
+/// Marks an album or track kept on this computer. Muted, as every one is once
+/// the library is synced; in the accent colour while offline, when it says
+/// what will play.
+#[component]
+fn SavedBadge() -> Element {
+    rsx! {
+        span { class: "saved-badge", title: "Saved on this computer",
+            role: "img", aria_label: "Saved on this computer",
+            Svg { icon: Icon::Saved }
+        }
+    }
+}
+
 /// One track: number (a play button on hover), title with any guest artist, the
 /// artist when the album has an artist column, and duration. Double-click plays.
 #[component]
@@ -984,6 +1009,8 @@ fn TrackRow(
     guest: Option<String>,
     artist_column: bool,
     playing: bool,
+    /// Downloaded: plays without the server.
+    saved: bool,
     /// Not synced yet, and the server can't be reached.
     unavailable: bool,
     on_play: EventHandler<()>,
@@ -1007,6 +1034,7 @@ fn TrackRow(
             if artist_column {
                 td { class: "muted artist", {song.artist.clone().unwrap_or_default()} }
             }
+            td { class: "saved", if saved { SavedBadge {} } }
             td { class: "muted dur", {fmt_duration(song.duration.unwrap_or(0))} }
         }
     }

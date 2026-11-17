@@ -696,6 +696,11 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     // Sorted by Recently added (toolbar_controls): the newest album, synced first.
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
+    wait_for(
+        "saved badge on the downloaded track",
+        "document.querySelector('.tracks tr:not(.disc) td.saved .saved-badge')",
+    )
+    .await?;
 
     eval::<bool>(
         "document.querySelector('.tracks tr:not(.disc)')\
@@ -791,6 +796,11 @@ async fn offline() -> Result<(), String> {
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
     click(".grid .card.album").await?;
     wait_for("saved album page", "document.querySelector('.tracks tr')").await?;
+    wait_for(
+        "saved badge, from the saved library",
+        "document.querySelector('.tracks tr:not(.disc) .saved-badge')",
+    )
+    .await?;
     for size in crate::offline::COVER_SIZES {
         let got = fetch_cover(&cover, size, None).await?;
         if !got.starts_with("image/") {
@@ -849,6 +859,18 @@ async fn offline() -> Result<(), String> {
     // Nothing contacts the server until Refresh, which finds it gone.
     click("button[title='Refresh library']").await?;
     wait_for("Offline badge", "document.querySelector('.offline-badge')").await?;
+    // Every album with all its songs downloaded has a badge, and only those.
+    let saved = store.saved_albums().map_err(|e| e.to_string())?.len();
+    wait_until(
+        "saved badges on the albums downloaded",
+        Duration::from_secs(5),
+        &format!(
+            "document.querySelector('.grid.offline') \
+                && document.querySelectorAll('.grid .card.album .saved-badge').length === {saved}"
+        ),
+    )
+    .await?;
+    println!("smoke:            {saved} album(s) saved");
     shot("08b-offline-library").await
 }
 

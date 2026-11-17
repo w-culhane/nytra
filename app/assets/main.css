@@ -236,6 +236,14 @@ input:focus-visible { outline: none; }
 .caption { text-align: center; padding-top: 6px; }
 .caption > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .caption .muted { font-size: 13px; }
+/* The artist, then the saved badge, which stays whole when the name is cut. */
+.caption .byline { display: flex; justify-content: center; align-items: center; gap: 5px; }
+.caption .byline > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+/* Saved on this computer: muted, as nearly everything is once synced; in the
+   accent colour while offline, when it's what will play. */
+.saved-badge { display: inline-flex; flex: none; color: var(--muted); }
+.saved-badge .icon { width: 13px; height: 13px; }
+.offline .saved-badge { color: var(--accent); }
 .play-overlay { position: absolute; right: 8px; bottom: 8px; width: 38px; height: 38px;
   padding: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent);
   opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;
@@ -359,6 +367,9 @@ input:focus-visible { outline: none; }
 .tracks col.artist { width: 40%; }
 .tracks col.dur { width: 80px; }
 .tracks col.num { width: 40px; }
+.tracks col.saved { width: 22px; }
+.tracks td.saved { padding: 0; text-align: center; }
+.tracks td.saved .saved-badge { vertical-align: middle; }
 .tracks td.dur { text-align: right; font-variant-numeric: tabular-nums; }
 .tracks td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tracks tr { border-radius: var(--r-control); }
@@ -371,7 +382,7 @@ input:focus-visible { outline: none; }
 .tracks tr:hover .n { display: none; }
 .tracks tr:hover .row-play { display: inline-flex; }
 .tracks tr.playing .title, .tracks tr.playing .num { color: var(--accent); }
-.tracks tr.unavailable td { opacity: 0.45; }
+.tracks tr.unavailable td { opacity: 0.35; }
 .tracks .guest { margin-left: 8px; }
 .tracks tr.playing .guest { color: var(--muted); }
 /* Disc headings: a muted label with room above, except the first. */

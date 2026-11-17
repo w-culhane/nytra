@@ -2,6 +2,7 @@
 //! open, whether the server is reachable, album loading that falls back to the
 //! store, syncing the whole library, and cover art served from disk.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -143,6 +144,9 @@ pub struct LibrarySync {
     pub usage: Signal<Option<library::Usage>>,
     /// Songs the last sync couldn't download: how many, and the first reason.
     pub skipped: Signal<Option<(usize, String)>>,
+    /// Albums with every song downloaded, for their badges. Also changes
+    /// when songs are (see [`LibrarySync::refresh_saved`]).
+    pub saved: Signal<Arc<HashSet<String>>>,
 }
 
 impl LibrarySync {
@@ -153,6 +157,7 @@ impl LibrarySync {
             stop: Signal::new(false),
             usage: Signal::new(None),
             skipped: Signal::new(None),
+            saved: Signal::new(Arc::default()),
         }
     }
 
@@ -169,8 +174,28 @@ impl LibrarySync {
         self.stop
     }
 
-    /// Measures the offline library again (off the UI thread).
+    /// Looks up which albums are saved again (off the UI thread). Called
+    /// when songs come or go: after a sync, a Refresh, and every few seconds
+    /// during a file sync. Albums shown with badges change only if it did.
+    pub async fn refresh_saved(mut self, offline: Offline) {
+        let Some(store) = offline.0 else {
+            return;
+        };
+        match tokio::task::spawn_blocking(move || store.saved_albums()).await {
+            Ok(Ok(saved)) => {
+                if **self.saved.peek() != saved {
+                    self.saved.set(Arc::new(saved));
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("saved albums: {e}"),
+            Err(e) => tracing::warn!("saved albums: {e}"),
+        }
+    }
+
+    /// Measures the offline library again, and which albums are saved (off
+    /// the UI thread).
     pub async fn refresh_usage(mut self, offline: Offline) {
+        self.refresh_saved(offline.clone()).await;
         let Some(store) = offline.0.clone() else {
             return;
         };
@@ -367,6 +392,9 @@ pub async fn run_sync(
     // Progress counts this sync's bytes; what was on disk before comes first.
     sync.refresh_usage(offline.clone()).await;
     let before = sync.usage.peek().as_ref().map_or(0, |u| u.bytes);
+    // Badges follow the download, a few times a minute (each look-up
+    // redraws the grid's albums).
+    let mut badges_at = std::time::Instant::now();
     let result = on_worker(
         {
             let (store, client) = (store.clone(), client.clone());
@@ -385,6 +413,10 @@ pub async fn run_sync(
                     total,
                     bytes: before + bytes,
                 });
+                if badges_at.elapsed() >= SAVED_BADGES_EVERY {
+                    badges_at = std::time::Instant::now();
+                    sync.refresh_saved(offline.clone()).await;
+                }
             }
         },
         Some(stop),
@@ -421,6 +453,9 @@ pub async fn run_sync(
     }
     sync.refresh_usage(offline).await;
 }
+
+/// How often a file sync updates which albums show as saved.
+const SAVED_BADGES_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How often to check whether an unreachable server is back.
 const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);

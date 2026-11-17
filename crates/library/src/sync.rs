@@ -461,6 +461,20 @@ impl Store {
         Ok(jobs)
     }
 
+    /// Albums with every song downloaded (as far as the database knows: a file
+    /// deleted by hand is noticed when it's next played or synced).
+    pub fn saved_albums(&self) -> Result<std::collections::HashSet<String>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT song.album_id FROM song LEFT JOIN file ON file.song_id = song.id
+             GROUP BY song.album_id HAVING count(file.song_id) = count(*)",
+        )?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     /// The offline library's size and state. Reads every song and lists the
     /// covers: call off the UI thread.
     pub fn usage(&self, kbps: u32) -> Result<Usage> {
@@ -622,6 +636,17 @@ mod tests {
             names(store.jobs(Some(2)).unwrap()),
             ["al-new", "n2", "al-old", "o1"]
         );
+
+        assert!(store.saved_albums().unwrap().is_empty());
+        fake_file(&store, &songs[3]);
+        assert_eq!(
+            store.saved_albums().unwrap(),
+            std::collections::HashSet::from(["new".to_owned()])
+        );
+        store
+            .db()
+            .execute("DELETE FROM file WHERE song_id = 'n2'", [])
+            .unwrap();
 
         let usage = store.usage(128).unwrap();
         assert_eq!((usage.songs, usage.offline, usage.bytes), (4, 1, 4));
