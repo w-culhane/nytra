@@ -269,6 +269,26 @@ async fn toolbar_motion_costs() -> Result<(), String> {
     Ok(())
 }
 
+/// For 2 s, without scrolling: when the Refresh icon's turn changes, frame
+/// to frame (12 steps a second should be 83 ms apart), and the frame gaps.
+async fn spinner_steps() -> Result<String, String> {
+    let [steps, frames] = eval::<[Vec<f64>; 2]>(
+        "const icon = document.querySelector('.icon-button.spinning .icon'); \
+         if (!icon) return [[], []]; \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         const steps = [], frames = []; \
+         let t0 = performance.now(), last = t0, lastStep = t0, \
+             was = getComputedStyle(icon).transform; \
+         while (performance.now() - t0 < 2000) { \
+             await frame(); const now = performance.now(); frames.push(now - last); last = now; \
+             const tf = getComputedStyle(icon).transform; \
+             if (tf !== was) { steps.push(now - lastStep); lastStep = now; was = tf; } } \
+         return [steps.slice(1), frames];",
+    )
+    .await?;
+    Ok(format!("steps {}\nperf:   frames {}", stats(steps), stats(frames)))
+}
+
 /// Logs in (fresh library: a metadata sync runs first), then measures idle,
 /// during a file sync, and during a Refresh.
 pub(super) async fn run() -> Result<(), String> {
@@ -280,6 +300,17 @@ pub(super) async fn run() -> Result<(), String> {
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
     wait_until("first metadata sync done", SYNC_TIMEOUT, NO_SYNC).await?;
     measure("idle").await?;
+    eval::<bool>(
+        "document.querySelector(\"button[title='Refresh library']\").classList.add('spinning'); \
+         return true;",
+    )
+    .await?;
+    println!("perf: spinner, idle          {}", spinner_steps().await?);
+    eval::<bool>(
+        "document.querySelector(\"button[title='Refresh library']\").classList.remove('spinning'); \
+         return true;",
+    )
+    .await?;
     toolbar_motion_costs().await?;
 
     click("button[title=Settings]").await?;
@@ -314,6 +345,7 @@ pub(super) async fn run() -> Result<(), String> {
         "document.querySelector('.toolbar .sync-pill.running')",
     )
     .await?;
+    println!("perf: spinner, Refresh       {}", spinner_steps().await?);
     measure("during a Refresh").await?;
     let still =
         eval::<bool>("return !!document.querySelector('.toolbar .sync-pill.running');").await?;

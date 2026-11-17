@@ -396,9 +396,13 @@ input:focus-visible { outline: none; }
 .sync-pill-stop .icon { width: 10px; height: 10px; fill: currentColor; }
 .sync-pill.failed { color: #e8a33d; background: color-mix(in srgb, #e8a33d 16%, transparent); }
 /* Refresh while the library updates: disabled (faded, like any disabled
-   button), its icon turning (in steps, as the ring above). */
-.icon-button.spinning .icon { animation: spin 1s steps(8) infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+   button), its icon turning in steps, as the ring above, but finer ones: 12 a
+   second of 15° each. 12 a second is a whole number of frames (5 at 60 Hz),
+   so every step lasts as long as the last; 8 (7.5 frames) alternated 7 and 8
+   frames, and with 45° steps that looked like stuttering. The icon looks the
+   same after half a turn, so a cycle is half a turn. */
+.icon-button.spinning .icon { animation: spin-half 1s steps(12) infinite; }
+@keyframes spin-half { to { transform: rotate(180deg); } }
 @media (prefers-reduced-motion: reduce) {
   .progress-ring.indeterminate, .icon-button.spinning .icon { animation: none; }
 }
