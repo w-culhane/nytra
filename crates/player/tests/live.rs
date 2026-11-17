@@ -457,3 +457,221 @@ async fn reports_system_volume() {
     println!("system volume: {:.0}%, muted {muted}", level * 100.0);
     assert!((0.0..=1.0).contains(&level));
 }
+
+/// The first album with at least `n` tracks, as stream tracks.
+async fn album_tracks(client: &Client, n: usize) -> Vec<Track> {
+    let candidates = client
+        .album_list(AlbumListType::AlphabeticalByName, 50, 0)
+        .await
+        .unwrap();
+    let id = &candidates
+        .iter()
+        .find(|a| a.song_count as usize >= n)
+        .unwrap_or_else(|| panic!("an album with {n}+ tracks"))
+        .id;
+    client
+        .album(id)
+        .await
+        .unwrap()
+        .song
+        .iter()
+        .map(|s| Track {
+            song: s.clone(),
+            stream_url: client.stream_url(&s.id).to_string(),
+        })
+        .collect()
+}
+
+fn duration(t: &Track) -> Duration {
+    Duration::from_secs(t.song.duration.expect("duration").into())
+}
+
+/// Seeks to the last 2 s of `track` and waits until playback is there.
+async fn near_end(player: &player::PlayerHandle, rx: &mut UnboundedReceiver<Event>, track: &Track) {
+    let dur = duration(track);
+    player.send(Command::Seek(dur - Duration::from_secs(2)));
+    wait_for(rx, "near the end", |e| {
+        matches!(e, Event::Position(p) if *p + Duration::from_secs(3) >= dur)
+    })
+    .await;
+}
+
+/// The queue in `e`, if it is a snapshot.
+fn queue(e: &Event) -> Option<std::sync::Arc<player::Queue>> {
+    match e {
+        Event::QueueChanged(q) => Some(q.clone()),
+        _ => None,
+    }
+}
+
+/// Repeat-one plays the track again when it ends (playbin is handed the same
+/// URI for the gapless switch), keeping the same entry current.
+#[tokio::test]
+#[ignore]
+async fn repeat_one_replays() {
+    let client = client();
+    let tracks = album_tracks(&client, 2).await;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::SetRepeat(player::Repeat::One));
+    player.send(Command::PlayQueue {
+        tracks: tracks.clone(),
+        start: 0,
+    });
+    let e = wait_for(&mut rx, "playing", |e| {
+        queue(e).is_some_and(|q| q.repeat() == player::Repeat::One && q.current().is_some())
+    })
+    .await;
+    let entry = queue(&e).unwrap().current_id();
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    near_end(&player, &mut rx, &tracks[0]).await;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            match rx.recv().await.expect("engine alive") {
+                Event::Position(p) if p < Duration::from_secs(2) => {}
+                Event::QueueChanged(q) => {
+                    assert_eq!(q.current_id(), entry, "moved off the repeated entry");
+                    continue;
+                }
+                Event::StateChanged(PlaybackState::Stopped) => panic!("stopped instead of repeating"),
+                Event::Error { title, detail, .. } => panic!("{title}: {detail}"),
+                _ => continue,
+            }
+            break;
+        }
+    })
+    .await
+    .expect("the track to start again");
+    wait_for(&mut rx, "playing it again", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1) && *p < Duration::from_secs(5))
+    })
+    .await;
+}
+
+/// Repeat-all goes from the last entry back to the first.
+#[tokio::test]
+#[ignore]
+async fn repeat_all_wraps() {
+    let client = client();
+    let tracks = album_tracks(&client, 2).await;
+    let last = tracks.len() - 1;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::SetRepeat(player::Repeat::All));
+    player.send(Command::PlayQueue {
+        tracks: tracks.clone(),
+        start: last,
+    });
+    wait_for(&mut rx, "playing the last track", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    near_end(&player, &mut rx, &tracks[last]).await;
+    let e = wait_for(&mut rx, "the first track", |e| {
+        current(e).is_some_and(|(i, _)| i == 0)
+    })
+    .await;
+    assert_eq!(current(&e).unwrap().1, tracks[0].song.id);
+    wait_for(&mut rx, "playing it", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1) && *p < Duration::from_secs(5))
+    })
+    .await;
+}
+
+/// The same song queued twice in a row plays twice: the second entry becomes
+/// current (same URI handed over), then the next song follows.
+#[tokio::test]
+#[ignore]
+async fn same_song_twice_in_a_row() {
+    let client = client();
+    let tracks = album_tracks(&client, 2).await;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: vec![tracks[0].clone(), tracks[0].clone(), tracks[1].clone()],
+        start: 0,
+    });
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    near_end(&player, &mut rx, &tracks[0]).await;
+    let e = wait_for(&mut rx, "the second copy", |e| {
+        current(e).is_some_and(|(i, _)| i != 0)
+    })
+    .await;
+    assert_eq!(current(&e).unwrap(), (1, tracks[0].song.id.clone()));
+    wait_for(&mut rx, "playing it", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1) && *p < Duration::from_secs(5))
+    })
+    .await;
+    near_end(&player, &mut rx, &tracks[0]).await;
+    let e = wait_for(&mut rx, "the next song", |e| {
+        current(e).is_some_and(|(i, _)| i != 1)
+    })
+    .await;
+    assert_eq!(current(&e).unwrap(), (2, tracks[1].song.id.clone()));
+}
+
+/// Jump plays an entry; Move reorders without interrupting it; shuffling keeps
+/// it playing and current; Clear stops and empties the queue.
+#[tokio::test]
+#[ignore]
+async fn jump_move_shuffle_clear() {
+    let client = client();
+    let tracks = album_tracks(&client, 3).await;
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: tracks.clone(),
+        start: 0,
+    });
+    let e = wait_for(&mut rx, "the queue", |e| queue(e).is_some()).await;
+    let ids: Vec<_> = queue(&e).unwrap().entries().iter().map(|en| en.id).collect();
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+
+    player.send(Command::Jump(ids[2]));
+    let e = wait_for(&mut rx, "jumped", |e| {
+        queue(e).is_some_and(|q| q.current_id() == Some(ids[2]))
+    })
+    .await;
+    assert_eq!(current(&e).unwrap().1, tracks[2].song.id);
+    wait_for(&mut rx, "playing it", |e| {
+        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1))
+    })
+    .await;
+
+    // Moving the playing entry to the front: still current, still playing,
+    // position carries on (no reload).
+    player.send(Command::Move { id: ids[2], to: 0 });
+    let e = wait_for(&mut rx, "moved", |e| {
+        queue(e).is_some_and(|q| q.entries()[0].id == ids[2])
+    })
+    .await;
+    assert_eq!(queue(&e).unwrap().current_id(), Some(ids[2]));
+    wait_for(&mut rx, "carrying on", |e| match e {
+        Event::Position(p) if *p < Duration::from_secs(1) => panic!("restarted after a move"),
+        Event::Position(p) => *p >= Duration::from_secs(2),
+        _ => false,
+    })
+    .await;
+
+    player.send(Command::SetShuffle(true));
+    let e = wait_for(&mut rx, "shuffled", |e| queue(e).is_some_and(|q| q.shuffle())).await;
+    assert_eq!(queue(&e).unwrap().current_id(), Some(ids[2]));
+    wait_for(&mut rx, "still playing", |e| match e {
+        Event::Position(p) if *p < Duration::from_secs(1) => panic!("restarted after shuffling"),
+        Event::Position(p) => *p >= Duration::from_secs(3),
+        _ => false,
+    })
+    .await;
+
+    player.send(Command::Clear);
+    wait_for(&mut rx, "stopped", |e| {
+        *e == Event::StateChanged(PlaybackState::Stopped)
+    })
+    .await;
+    wait_for(&mut rx, "emptied", |e| queue(e).is_some_and(|q| q.is_empty())).await;
+}
