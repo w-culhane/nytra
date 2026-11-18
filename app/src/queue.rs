@@ -327,7 +327,8 @@ const EDGE_SCROLL: i32 = 14;
 /// Beside the page: the whole queue, in play order. Double-click plays an
 /// entry, × removes it, and dragging a row (anywhere on it) moves it; holding
 /// a drag at the top or bottom edge scrolls. Played entries are dimmed; the
-/// current one is in the accent colour and scrolled to.
+/// current one is in the accent colour and scrolled to. At the bottom, "Clear
+/// all queues" leaves one, empty.
 #[component]
 pub fn QueuePanel() -> Element {
     let QueueOpen(open) = use_context::<QueueOpen>();
@@ -354,11 +355,11 @@ pub fn QueuePanel() -> Element {
     if !open() {
         return rsx! {};
     }
-    let (active, several) = {
-        let qs = queues.read();
-        (qs.active(), qs.slots().len() > 1)
-    };
     let queue = np.read().queue.clone();
+    let (active, several, clearable) = {
+        let qs = queues.read();
+        (qs.active(), qs.slots().len() > 1, qs.clearable(queue.len()))
+    };
     let current = queue.current_index();
     let total: u64 = queue
         .entries()
@@ -406,9 +407,7 @@ pub fn QueuePanel() -> Element {
                     span { class: "muted queue-summary", "{summary}" }
                 }
             }
-            if n == 0 {
-                p { class: "muted queue-empty", "Nothing queued. Right-click a track or an album to add it." }
-            } else {
+            if n > 0 {
                 div { class: "queue-body", class: if dragging.is_some() { "dragging" },
                     onmouseup: drop,
                     // Let go outside: no move.
@@ -447,6 +446,13 @@ pub fn QueuePanel() -> Element {
                             onmouseleave: move |_| edge.set(0),
                         }
                     }
+                }
+            }
+            div { class: "queue-foot",
+                button { class: "queue-clear-all", r#type: "button",
+                    disabled: !clearable,
+                    onclick: move |_| crate::queues::clear_all(),
+                    "Clear all queues"
                 }
             }
         }

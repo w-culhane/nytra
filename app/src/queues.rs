@@ -279,6 +279,22 @@ impl Queues {
         }
     }
 
+    /// Whether there's anything for [`Queues::clear_all`] to clear, with
+    /// `played_len` songs in the queue played.
+    pub fn clearable(&self, played_len: usize) -> bool {
+        self.slots.len() > 1 || played_len > 0 || self.active_slot().name != DEFAULT_NAME
+    }
+
+    /// Drops every parked queue and keeps the one played, renamed as the
+    /// first queue is: the caller clears the player's queue. A queue still
+    /// on its way back from a switch is dropped when it arrives.
+    pub fn clear_all(&mut self) {
+        let active = self.active;
+        self.slots.retain(|s| s.id == active);
+        self.played = vec![active];
+        self.rename_active(DEFAULT_NAME, None);
+    }
+
     /// Replaces everything with restored queues: `active` is an index into
     /// `slots` (whose ids are ignored and reassigned). Nothing if `slots` is
     /// empty.
@@ -403,6 +419,14 @@ pub fn remove(id: QueueId) {
         }),
         Removed::Cleared => player.send(Command::Clear),
     }
+}
+
+/// Drops every queue but one, emptied, and stops the player.
+pub fn clear_all() {
+    let player = consume_context::<PlayerHandle>();
+    let mut queues = consume_context::<Signal<Queues>>();
+    queues.write().clear_all();
+    player.send(Command::Clear);
 }
 
 #[cfg(test)]
@@ -561,6 +585,32 @@ mod tests {
         assert_eq!(qs.get(b).unwrap().parked.as_ref().unwrap().queue.len(), 5);
         assert!(!qs.add_to_parked(a, more), "the played one isn't parked");
         assert_eq!(names(&qs), ["Queue", "Help!"]);
+    }
+
+    #[test]
+    fn clearing_all() {
+        let mut qs = Queues::new();
+        assert!(!qs.clearable(0));
+        assert!(qs.clearable(3));
+        start(&mut qs, "A", "album:a", 0);
+        start(&mut qs, "B", "album:b", 2);
+        // A switch the player hasn't answered yet.
+        let token = qs.start("C", Some("album:c".into()));
+        let c = qs.active();
+        assert!(qs.clearable(0));
+        qs.clear_all();
+        assert_eq!(names(&qs), ["Queue"]);
+        assert_eq!(qs.active(), c);
+        assert_eq!(qs.active_slot().source, None);
+        assert!(!qs.clearable(0));
+        // The queue switched away from comes back: it's gone, so it's dropped.
+        qs.switched_out(token, parked(2), Duration::ZERO);
+        qs.queue_seen();
+        assert_eq!(qs.slots().len(), 1);
+        assert!(qs.settled());
+        let b = c;
+        // Removing the one left still just empties it.
+        assert_eq!(qs.remove(b), Removed::Cleared);
     }
 
     #[test]

@@ -565,6 +565,7 @@ async fn scenario() -> Result<(), String> {
     queue_panel().await?;
     queue_remembered().await?;
     several_queues().await?;
+    clear_all_queues().await?;
     now_playing_view().await?;
     playback_error().await?;
     refresh_in_background().await?;
@@ -1074,7 +1075,11 @@ async fn queue_remembered() -> Result<(), String> {
 
     // The only queue: removing it empties it.
     click(".queue-panel .remove-active-queue").await?;
-    wait_for("cleared: the panel says so", "document.querySelector('.queue-empty')").await?;
+    wait_for(
+        "cleared: the panel lists nothing",
+        "document.querySelector('.queue-panel') && !document.querySelector('.queue-panel .queue-row')",
+    )
+    .await?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
     if !text.contains("\"songs\":[]") {
@@ -1393,6 +1398,107 @@ async fn several_queues() -> Result<(), String> {
     // Back on the album page, where the steps after this start.
     click(".grid .card.album").await?;
     wait_for("album page", "document.querySelector('.tracks tr')").await
+}
+
+/// "Clear all queues", at the queue panel's bottom, leaves one empty queue and
+/// stops the player. Starts on an album page, playing; ends there playing the
+/// same songs again (in that one queue), for the steps after.
+async fn clear_all_queues() -> Result<(), String> {
+    use dioxus::prelude::*;
+    use player::PlaybackState;
+
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
+
+    let (tracks, current, name) = {
+        let np = now_playing.peek();
+        let tracks: Vec<player::Track> =
+            np.queue.entries().iter().map(|e| (*e.track).clone()).collect();
+        let current = np.queue.current_index().unwrap_or(0);
+        (tracks, current, queues.peek().active_slot().name.clone())
+    };
+
+    // Another album's queue beside the one playing, so there are two.
+    click("button.back").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    eval::<bool>(
+        "document.querySelectorAll('.grid .card.album')[2].querySelector('.play-overlay').click();          return true;",
+    )
+    .await?;
+    let start = std::time::Instant::now();
+    while !(queues.peek().slots().len() >= 2 && queues.peek().settled()) {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(format!("no second queue ({} queues)", queues.peek().slots().len()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    click(".np-volume .queue-toggle").await?;
+    wait_for(
+        "Clear all queues offered, at the panel's bottom",
+        "(() => { const b = document.querySelector('.queue-panel .queue-clear-all:not(:disabled)'); \
+            if (!b) return false; \
+            const p = document.querySelector('.queue-panel').getBoundingClientRect(); \
+            return p.bottom - b.getBoundingClientRect().bottom < 30; })()",
+    )
+    .await?;
+    shot("04j-clear-all-queues").await?;
+    click(".queue-clear-all").await?;
+    wait_for(
+        "one empty queue",
+        "document.querySelector('.queue-switcher .dropdown-label')?.textContent === 'Queue' \
+            && !document.querySelector('.queue-panel .queue-row')",
+    )
+    .await?;
+    let start = std::time::Instant::now();
+    loop {
+        let (qs, np) = (queues.peek(), now_playing.peek());
+        if qs.slots().len() == 1
+            && qs.settled()
+            && np.queue.is_empty()
+            && np.state != PlaybackState::Playing
+        {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!(
+                "not cleared: {} queues, {} songs, {:?}",
+                qs.slots().len(),
+                np.queue.len(),
+                np.state
+            ));
+        }
+        drop((qs, np));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Nothing left to clear; still at the bottom.
+    wait_for(
+        "Clear all queues disabled, at the panel's bottom",
+        "(() => { const b = document.querySelector('.queue-panel .queue-clear-all:disabled'); \
+            if (!b) return false; \
+            const p = document.querySelector('.queue-panel').getBoundingClientRect(); \
+            return p.bottom - b.getBoundingClientRect().bottom < 30; })()",
+    )
+    .await?;
+    shot("04k-queues-cleared").await?;
+    click(".np-volume .queue-toggle").await?;
+    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+
+    // The same songs again, for the steps after, from the album page they start on.
+    crate::queues::play(tracks, current, None, &name, None);
+    click(".grid .card.album").await?;
+    wait_for("album page", "document.querySelector('.tracks tr')").await?;
+    let start = std::time::Instant::now();
+    while now_playing.peek().state != PlaybackState::Playing {
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err("playback didn't start again after clearing".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if queues.peek().slots().len() != 1 {
+        return Err("playing after clearing started another queue".into());
+    }
+    Ok(())
 }
 
 /// The bar's cover opens the now playing view over the page: the song, and up

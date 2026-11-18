@@ -31,6 +31,7 @@ pub enum Command {
     Settings,
     Refresh,
     Queue,
+    ClearQueues,
     NowPlaying,
     Left,
     Right,
@@ -140,6 +141,8 @@ pub struct State {
     pub can_refresh: bool,
     /// Something is in the queue.
     pub playing: bool,
+    /// There are queues to clear (see `Queues::clearable`).
+    pub queues: bool,
     /// The now playing view is open.
     pub now_playing: bool,
     pub help: bool,
@@ -167,6 +170,9 @@ pub fn commands(s: &State) -> Vec<Entry> {
         (Settings, ", / Ctrl+,", "Settings"),
         (Queue, "w", "Show / hide queue"),
     ];
+    if s.queues {
+        c.push((ClearQueues, "", "Clear all queues"));
+    }
     // Searching and refreshing are the album grid's, as in soltra (its
     // library page's): elsewhere they'd be noise.
     if s.page == Page::Albums && !s.now_playing {
@@ -467,6 +473,7 @@ struct Ctx {
     library: Signal<Library>,
     catalog: Signal<Catalog>,
     np: Signal<NowPlaying>,
+    queues: Signal<crate::queues::Queues>,
     np_open: Signal<bool>,
     queue_open: Signal<bool>,
     volume: Signal<Volume>,
@@ -486,6 +493,7 @@ fn use_ctx() -> Ctx {
         library: use_context(),
         catalog: use_context(),
         np: use_context(),
+        queues: use_context(),
         np_open: use_context::<crate::now_playing::NowPlayingOpen>().0,
         queue_open: use_context::<crate::queue::QueueOpen>().0,
         volume: use_context(),
@@ -526,6 +534,7 @@ impl Ctx {
                 && !*get!(self.server.refreshing)
                 && !get!(self.sync.state).running(),
             playing: get!(self.np).track.is_some(),
+            queues: get!(self.queues).clearable(get!(self.np).queue.len()),
             now_playing: *get!(self.np_open),
             help: *get!(self.keys.help),
             palette: get!(self.keys.palette).is_some(),
@@ -644,6 +653,7 @@ impl Ctx {
                 self.popups,
             )),
             Queue => queue_open.toggle(),
+            ClearQueues => crate::queues::clear_all(),
             NowPlaying => np_open.toggle(),
             Left => nav("left"),
             Right => nav("right"),
@@ -1119,6 +1129,16 @@ mod tests {
         };
         assert!(has(&np, Down) && !has(&np, Left) && !has(&np, Sort));
         assert!(has(&np, PlayPause) && has(&np, SeekBack));
+        assert!(!has(&s, ClearQueues), "nothing to clear");
+        let queues = State {
+            queues: true,
+            ..grid()
+        };
+        assert!(has(&queues, ClearQueues));
+        assert!(
+            !help_rows(&queues).iter().any(|r| r.1 == "Clear all queues"),
+            "palette only"
+        );
     }
 
     #[test]

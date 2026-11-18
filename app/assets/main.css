@@ -239,9 +239,10 @@ input:focus-visible { outline: none; }
 .queue-option.waiting { opacity: .5; }
 .queue-option .remove-queue { width: 24px; height: 24px; color: inherit; }
 .queue-option .remove-queue .icon { width: 13px; height: 13px; }
+/* Pinned to the panel's bottom, however short the list (or with none). */
+.queue-foot { flex: none; margin-top: auto; display: flex; justify-content: center; padding: 10px 14px; border-top: 1px solid var(--border); }
 .queue-summary { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-.queue-empty { margin: 0; padding: 4px 14px 14px; font-size: 13px; }
 .queue-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .queue-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0;
   padding: 0 6px 8px; }
