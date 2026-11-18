@@ -330,8 +330,9 @@ const EDGE_SCROLL: i32 = 14;
 /// current one is in the accent colour and scrolled to.
 #[component]
 pub fn QueuePanel() -> Element {
-    let QueueOpen(mut open) = use_context::<QueueOpen>();
+    let QueueOpen(open) = use_context::<QueueOpen>();
     let np = use_context::<Signal<NowPlaying>>();
+    let queues = use_context::<Signal<Queues>>();
     let player = use_player();
     let mut drag = use_signal(|| None::<Drag>);
     // -1 / 1 while a drag holds at the top / bottom edge.
@@ -353,6 +354,10 @@ pub fn QueuePanel() -> Element {
     if !open() {
         return rsx! {};
     }
+    let (active, several) = {
+        let qs = queues.read();
+        (qs.active(), qs.slots().len() > 1)
+    };
     let queue = np.read().queue.clone();
     let current = queue.current_index();
     let total: u64 = queue
@@ -386,25 +391,19 @@ pub fn QueuePanel() -> Element {
 
     rsx! {
         aside { class: "panel queue-panel", aria_label: "Queue",
-            // The queue's name (the switcher) and Close; under them, its
-            // length and Clear, when there's something in it.
+            // The queue's name (the switcher) and × to remove it (the bar's
+            // queue button closes the panel); under them, its length.
             div { class: "queue-head",
                 QueueSwitcher {}
-                button { class: "icon-button flat", title: "Close the queue",
-                    onclick: move |_| open.set(false),
+                button { class: "icon-button flat remove-active-queue", title: "Remove this queue",
+                    disabled: n == 0 && !several,
+                    onclick: move |_| crate::queues::remove(active),
                     Svg { icon: Icon::Close }
                 }
             }
             if n > 0 {
                 div { class: "queue-subhead",
                     span { class: "muted queue-summary", "{summary}" }
-                    button { class: "flat clear-queue",
-                        onclick: {
-                            let player = player.clone();
-                            move |_| player.send(Command::Clear)
-                        },
-                        "Clear"
-                    }
                 }
             }
             if n == 0 {

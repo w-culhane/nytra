@@ -842,7 +842,8 @@ async fn queue_remembered() -> Result<(), String> {
     let file = crate::queue_store::path().ok_or("no smoke dir")?;
     let saved = std::fs::read(&file).map_err(|e| format!("no saved queue: {e}"))?;
 
-    click(".queue-panel .clear-queue").await?;
+    // The only queue: removing it empties it.
+    click(".queue-panel .remove-active-queue").await?;
     wait_for("cleared: the panel says so", "document.querySelector('.queue-empty')").await?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -907,8 +908,9 @@ async fn queue_remembered() -> Result<(), String> {
 /// Playing another album starts a second queue named after it; the first is
 /// kept where it was. Switching back (from the panel's switcher) carries on
 /// the first from there; both are saved. Right-click menus then add to the
-/// queue not played, and to a new one; removing those keeps the first
-/// playing. Ends on the first album's page.
+/// queue not played, and to a new one. The panel's × removes the queue shown
+/// (the first comes back, paused); removing another from the switcher keeps
+/// the first playing. Ends on the first album's page.
 async fn several_queues() -> Result<(), String> {
     use dioxus::prelude::*;
     use player::PlaybackState;
@@ -1096,8 +1098,51 @@ async fn several_queues() -> Result<(), String> {
         return Err("the new queue is played, or empty".into());
     }
 
+    // The panel's × removes the queue shown: switch to the new one, remove
+    // it, and the first (used most recently) comes back, paused where it was.
     click(".queue-switcher .dropdown-field").await?;
-    click(&format!(".queue-option[data-queue='{third}'] .remove-queue")).await?;
+    click(&format!(".queue-option[data-queue='{third}']")).await?;
+    let start = std::time::Instant::now();
+    while queues.peek().active() != third || !queues.peek().settled() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("didn't switch to the new queue".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    click(".queue-panel .remove-active-queue").await?;
+    let start = std::time::Instant::now();
+    loop {
+        let back = queues.peek().active() == first
+            && queues.peek().settled()
+            && songs(&now_playing.peek().queue) == before;
+        if back {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("removing the queue shown didn't bring back the first".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if queues.peek().get(third).is_some() || now_playing.peek().state == PlaybackState::Playing {
+        return Err("the removed queue is still kept, or the first came back playing".into());
+    }
+    wait_for(
+        "the panel naming the first queue again",
+        &format!(
+            "document.querySelector('.queue-switcher .dropdown-label')?.textContent === {first_name:?}"
+        ),
+    )
+    .await?;
+    click(".np-controls .play").await?;
+    let start = std::time::Instant::now();
+    while now_playing.peek().state != PlaybackState::Playing {
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err("the first queue didn't play again".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    click(".queue-switcher .dropdown-field").await?;
     click(&format!(".queue-option[data-queue='{second}'] .remove-queue")).await?;
     wait_for(
         "one queue left",

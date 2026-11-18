@@ -219,7 +219,7 @@ input:focus-visible { outline: none; }
 .queue-panel { flex: none; width: var(--queue-w, 340px); display: flex; flex-direction: column; min-height: 0;
   padding: 0; overflow: hidden; }
 .queue-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 6px 2px 14px; }
-.queue-subhead { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 6px 4px 14px; }
+.queue-subhead { flex: none; display: flex; align-items: center; gap: 8px; padding: 2px 6px 6px 14px; }
 /* The queue played, by name; open, every queue. */
 .queue-switcher { flex: 1; min-width: 0; }
 .queue-switcher .dropdown-field { height: 28px; font-size: 15px; font-weight: 600; }
@@ -237,9 +237,6 @@ input:focus-visible { outline: none; }
 .queue-option .remove-queue .icon { width: 13px; height: 13px; }
 .queue-summary { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-.clear-queue { height: 24px; padding: 0 8px; font-size: 13px; background: transparent;
-  color: var(--muted); }
-.clear-queue:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 .queue-empty { margin: 0; padding: 4px 14px 14px; font-size: 13px; }
 .queue-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .queue-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0;

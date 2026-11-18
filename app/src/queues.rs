@@ -57,6 +57,8 @@ pub struct Queues {
     /// The player answered a switch, but hasn't sent the new queue yet: until
     /// it does, `NowPlaying` still shows the old one.
     view_stale: bool,
+    /// Queues in the order they were last played, the most recent last.
+    played: Vec<QueueId>,
 }
 
 impl Default for Queues {
@@ -81,6 +83,7 @@ impl Queues {
             clock: 1,
             in_flight: 0,
             view_stale: false,
+            played: vec![1],
         }
     }
 
@@ -149,6 +152,7 @@ impl Queues {
         let id = self.push(name, source, None);
         let token = self.active;
         self.active = id;
+        self.played.push(id);
         self.in_flight += 1;
         token
     }
@@ -190,6 +194,7 @@ impl Queues {
                 break;
             };
             self.slots.retain(|s| s.id != oldest);
+            self.played.retain(|&p| p != oldest);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -215,6 +220,8 @@ impl Queues {
         let parked = slot.parked.take().expect("checked");
         slot.used = used;
         let token = std::mem::replace(&mut self.active, id);
+        self.played.retain(|&p| p != id);
+        self.played.push(id);
         self.in_flight += 1;
         Some((token, parked))
     }
@@ -239,25 +246,30 @@ impl Queues {
         }
     }
 
-    /// Removes queue `id`. If it's the one played, the most recently used
-    /// parked queue takes its place: the switch to send is returned (the
+    /// Removes queue `id`. If it's the one played, the parked queue played
+    /// most recently (or, if none was, used most recently) takes its place:
+    /// the switch to send is returned (the
     /// removed queue comes back tagged with a token no longer kept, and is
     /// dropped). If it's the only queue, it stays, emptied and renamed: the
     /// caller clears the player's queue (`Removed::Cleared`).
     pub fn remove(&mut self, id: QueueId) -> Removed {
         if id != self.active {
             self.slots.retain(|s| s.id != id);
+            self.played.retain(|&p| p != id);
             return Removed::Parked;
         }
-        let next = self
-            .slots
-            .iter()
-            .filter(|s| s.parked.is_some())
-            .max_by_key(|s| s.used)
-            .map(|s| s.id);
+        let parked = |q: &QueueId| self.get(*q).is_some_and(|s| s.parked.is_some());
+        let next = self.played.iter().rev().copied().find(parked).or_else(|| {
+            self.slots
+                .iter()
+                .filter(|s| s.parked.is_some())
+                .max_by_key(|s| s.used)
+                .map(|s| s.id)
+        });
         match next.and_then(|n| self.switch_to(n)) {
             Some((token, parked)) => {
                 self.slots.retain(|s| s.id != token);
+                self.played.retain(|&p| p != token);
                 Removed::Switch(token, parked)
             }
             None => {
@@ -290,6 +302,12 @@ impl Queues {
         self.active = active as QueueId + 1;
         self.next_id = self.slots.len() as QueueId + 1;
         self.clock = self.slots.iter().map(|s| s.used).max().unwrap_or(0) + 1;
+        // Last played, as near as is saved: by when last used.
+        let mut by_use: Vec<&Slot> = self.slots.iter().collect();
+        by_use.sort_by_key(|s| s.used);
+        self.played = by_use.iter().map(|s| s.id).collect();
+        self.played.retain(|&p| p != self.active);
+        self.played.push(self.active);
     }
 }
 
@@ -506,6 +524,27 @@ mod tests {
         assert_eq!(qs.remove(b), Removed::Cleared);
         assert_eq!(names(&qs), [DEFAULT_NAME]);
         assert_eq!(qs.active_slot().source, None);
+    }
+
+    #[test]
+    fn removing_the_played_one_goes_back_to_the_one_played_before() {
+        let mut qs = Queues::new();
+        let a = qs.active();
+        let b = start(&mut qs, "B", "album:b", 1);
+        // Back to A, then to B again: A was played before B.
+        let (t, _) = qs.switch_to(a).unwrap();
+        qs.switched_out(t, parked(1), Duration::ZERO);
+        qs.queue_seen();
+        let (t, _) = qs.switch_to(b).unwrap();
+        qs.switched_out(t, parked(1), Duration::ZERO);
+        qs.queue_seen();
+        // C: added to (used) after A was played, but never played.
+        let c = qs.park_new("C", None, Queue::new(1));
+        assert!(qs.add_to_parked(c, Vec::new()));
+        let Removed::Switch(_, _) = qs.remove(b) else {
+            panic!("expected a switch");
+        };
+        assert_eq!(qs.active(), a, "A, played before B, not C");
     }
 
     #[test]
