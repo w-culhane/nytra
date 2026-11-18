@@ -358,7 +358,9 @@ pub fn Shell() -> Element {
             View::Albums => rsx! { LibraryToolbar {} },
             View::Album(_) | View::Settings => rsx! { BackToolbar {} },
         }
+        // Sizes the queue panel from here on (app/assets/queue-fit.js).
         div { class: "workspace",
+            onmounted: |_| { _ = dioxus::document::eval("window.__fitQueue?.();"); },
             main { class: "page",
                 match view() {
                     View::Albums => rsx! { AlbumGrid {} },

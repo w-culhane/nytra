@@ -281,25 +281,27 @@ async fn same_toolbar_places(library: &str, view: &str) -> Result<(), String> {
     }
 }
 
-/// Opening and closing the queue panel changes how many albums fit in a row,
-/// but not the art's size, and the album at the top of the view stays there
-/// (app/assets/anchor.js). Leaves the grid at the top.
+/// Opening and closing the queue panel takes two columns away and gives them
+/// back, without resizing the art (app/assets/queue-fit.js), and the album at
+/// the top of the view stays there (app/assets/anchor.js). Leaves the grid at
+/// the top.
 async fn queue_panel_keeps_grid() -> Result<(), String> {
-    // (first album in view, its top from the page's top, art width)
+    // (first album in view, its top from the page's top, art width, columns)
     const MEASURE: &str = "const page = document.querySelector('main.page'); \
         const top = page.getBoundingClientRect().top; \
         const card = [...document.querySelectorAll('.grid .card')] \
             .find(c => c.getBoundingClientRect().bottom > top + 1); \
         return [card.querySelector('.title').textContent, \
             card.getBoundingClientRect().top - top, \
-            card.querySelector('.cover').getBoundingClientRect().width];";
+            card.querySelector('.cover').getBoundingClientRect().width, \
+            getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length];";
     let frames = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));";
     eval::<bool>(&format!(
         "const page = document.querySelector('main.page'); \
          page.scrollTop = page.scrollHeight / 3; {frames} return true;"
     ))
     .await?;
-    let before = eval::<(String, f64, f64)>(&format!("{frames} {MEASURE}")).await?;
+    let before = eval::<(String, f64, f64, usize)>(&format!("{frames} {MEASURE}")).await?;
     for (what, panel) in [("opened", true), ("closed", false)] {
         click(".np-volume .queue-toggle").await?;
         wait_for(
@@ -307,9 +309,13 @@ async fn queue_panel_keeps_grid() -> Result<(), String> {
             &format!("!!document.querySelector('.queue-panel') === {panel}"),
         )
         .await?;
-        let now = eval::<(String, f64, f64)>(&format!("{frames} {MEASURE}")).await?;
-        if now.2 != before.2 {
-            return Err(format!("art {} px wide with the panel {what}, not {} px", now.2, before.2));
+        let now = eval::<(String, f64, f64, usize)>(&format!("{frames} {MEASURE}")).await?;
+        let columns = if panel { before.3 - 2 } else { before.3 };
+        if (now.2 - before.2).abs() > 0.5 || now.3 != columns {
+            return Err(format!(
+                "with the panel {what}: {} columns of {:.1} px art, not {columns} of {:.1} px",
+                now.3, now.2, before.2
+            ));
         }
         if now.0 != before.0 || (now.1 - before.1).abs() > 2.0 {
             return Err(format!(
@@ -322,7 +328,12 @@ async fn queue_panel_keeps_grid() -> Result<(), String> {
         }
     }
     eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
-    println!("smoke:            grid kept its art size and place");
+    println!(
+        "smoke:            grid kept its {:.1} px art and its place ({} columns, {} with the queue)",
+        before.2,
+        before.3,
+        before.3 - 2
+    );
     Ok(())
 }
 

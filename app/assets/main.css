@@ -34,6 +34,10 @@
   --section: 10px;      /* between page sections */
   --gap: 4px;           /* inside panels */
   --control-h: 31px;
+  /* Album grid: the narrowest a cover gets, and the space between columns.
+     queue-fit.js reads both to size the queue panel. */
+  --card-min: 170px;
+  --card-gap: 14px;
   --r-control: 2px;
   --r-panel: 6px;
   color-scheme: dark;
@@ -210,7 +214,9 @@ input:focus-visible { outline: none; }
   gap: var(--section); padding-right: 4px; }
 
 /* ---- Queue panel ------------------------------------------------------- */
-.queue-panel { flex: none; width: 340px; display: flex; flex-direction: column; min-height: 0;
+/* Two album columns wide (queue-fit.js), or 340px when the window is too
+   narrow to spare them. */
+.queue-panel { flex: none; width: var(--queue-w, 340px); display: flex; flex-direction: column; min-height: 0;
   padding: 0; overflow: hidden; }
 .queue-head { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 6px 2px 14px; }
 .queue-subhead { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 6px 4px 14px; }
@@ -292,12 +298,11 @@ input:focus-visible { outline: none; }
 .settings p { margin: 0; font-size: 13px; }
 
 /* ---- Album grid -------------------------------------------------------- */
-/* Art keeps one size: a narrower page (the queue panel open, a smaller
-   window) fits fewer columns, and spare width goes between them rather than
-   into the art, which would otherwise grow and shrink as the panel opens.
+/* Art stretches to fill the row, so it resizes with the window. The queue
+   panel is sized to take whole columns (queue-fit.js), so opening it doesn't;
    anchor.js keeps the albums in view when the columns change. */
-.grid { display: grid; gap: 18px 14px; grid-template-columns: repeat(auto-fill, 180px);
-  justify-content: space-between; }
+.grid { display: grid; gap: 18px var(--card-gap);
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
 .card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
