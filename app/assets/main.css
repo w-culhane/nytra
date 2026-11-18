@@ -303,7 +303,7 @@ input:focus-visible { outline: none; }
 .card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
-  border-radius: var(--r-control); background: var(--tile); }
+  border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }
 .card:hover .cover { filter: brightness(1.08); }
 .caption { text-align: center; padding-top: 6px; }
 .caption > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -347,8 +347,10 @@ input:focus-visible { outline: none; }
    title, details and Play always show. */
 .album-side { flex: none; width: clamp(260px, 24vw, 400px); min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; gap: 14px; }
+/* Its stand-in (a smaller size, until this one arrives) sits where the
+   contained image does. */
 .album-side > .cover { flex: 0 1 auto; min-height: 120px; object-fit: contain;
-  object-position: left top; background: none; }
+  object-position: left top; background: transparent left top / contain no-repeat; }
 /* Only as tall as its rows (a single is one row), up to the page's height. */
 .album-tracks { flex: 1; min-width: 0; align-self: flex-start; max-height: 100%; overflow-y: auto; }
 /* Three groups: title with artist, the details, then the buttons. */

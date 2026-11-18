@@ -352,6 +352,7 @@ pub fn Shell() -> Element {
         let client = client.clone();
         || spawn(catalog::load(client, catalog, popups))
     });
+    crate::now_playing::use_cover_prefetch(client.clone(), offline.clone());
     crate::queue_store::use_queue_store(client, offline);
     rsx! {
         match view() {
@@ -936,11 +937,12 @@ fn AlbumDetail(id: String) -> Element {
             // The cover, blurred into a wash of its colours behind the page.
             if let Some(cover) = &a.album.cover_art {
                 div { class: "album-backdrop",
-                    img { src: offline::cover_src(cover, 600, None), draggable: "false" }
+                    // Blurred, the grid's size (likely loaded already) looks the same.
+                    img { src: offline::cover_src(cover, 300, None), draggable: "false" }
                 }
             }
             div { class: "album-side",
-                Cover { cover: a.album.cover_art.clone(), size: 600 }
+                Cover { cover: a.album.cover_art.clone(), size: 600, placeholder: 300 }
                 div { class: "album-info",
                     div { class: "album-heading",
                         if release.is_some() || year.is_some() {
@@ -1107,13 +1109,25 @@ pub(crate) fn Cover(
     cover: Option<String>,
     #[props(default = 300)] size: u32,
     #[props(default)] album: Option<String>,
+    /// A smaller size the app likely has already (the grid's, the bar's),
+    /// shown at once behind this one: the server can take a second or more
+    /// to make a size it hasn't before, and this one paints over it when it
+    /// arrives.
+    #[props(default)]
+    placeholder: Option<u32>,
 ) -> Element {
     match cover {
-        Some(id) => rsx! {
-            img { class: "cover", loading: "lazy", draggable: "false",
-                src: offline::cover_src(&id, size, album.as_deref()),
+        Some(id) => {
+            let behind = placeholder.map(|p| {
+                format!("background-image: url('{}');", offline::cover_src(&id, p, album.as_deref()))
+            });
+            rsx! {
+                img { class: "cover", loading: "lazy", draggable: "false",
+                    src: offline::cover_src(&id, size, album.as_deref()),
+                    style: behind,
+                }
             }
-        },
+        }
         None => rsx! { div { class: "cover placeholder" } },
     }
 }

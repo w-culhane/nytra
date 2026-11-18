@@ -8,9 +8,45 @@
 use dioxus::prelude::*;
 use player::{Command, Entry, Repeat};
 
+use subsonic::Client;
+
 use crate::icons::{Icon, Svg};
+use crate::offline::{Offline, Server};
 use crate::views::{Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls};
 use crate::{NowPlaying, View, fmt_duration, use_player};
+
+/// The size the view's cover is fetched at: 600 px (the album page's, and
+/// downloaded albums') shows sharp at the size it's drawn, up to about 600 px;
+/// a scaled-up (HiDPI) display needs more.
+pub fn cover_size() -> u32 {
+    if dioxus::desktop::window().scale_factor() > 1.25 {
+        1000
+    } else {
+        600
+    }
+}
+
+/// For the signed-in shell: fetches the view's cover for the song playing and
+/// the one after it as soon as they're lined up, so opening the view, or
+/// moving on with it open, doesn't wait on the server making that size.
+pub fn use_cover_prefetch(client: Client, offline: Offline) {
+    let np = use_context::<Signal<NowPlaying>>();
+    let server = use_context::<Server>();
+    let wanted = use_memo(move || {
+        let q = np.read().queue.clone();
+        [q.current_id(), q.next(false)]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| q.get(id)?.track.song.cover_art.clone())
+            .collect::<Vec<_>>()
+    });
+    use_effect(move || {
+        let size = cover_size();
+        for id in wanted() {
+            crate::offline::prefetch_cover(&client, &offline, server, &id, size);
+        }
+    });
+}
 
 /// Whether the now playing view is open.
 #[derive(Clone, Copy)]
@@ -100,7 +136,9 @@ pub fn NowPlayingView() -> Element {
             }
             div { class: "np-view-main",
                 div { class: "np-view-art",
-                    Cover { cover: song.cover_art.clone(), size: 1000, album: song.album_id.clone() }
+                    // The bar's size, which it has, until this one comes.
+                    Cover { cover: song.cover_art.clone(), size: cover_size(), album: song.album_id.clone(),
+                        placeholder: 96 }
                 }
                 div { class: "np-view-side",
                     div { class: "np-view-song",

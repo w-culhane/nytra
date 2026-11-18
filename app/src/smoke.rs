@@ -1208,6 +1208,21 @@ async fn now_playing_view() -> Result<(), String> {
     };
     let song = now_playing.peek().track.clone().ok_or("nothing playing")?.song;
 
+    // The view's cover for the song playing is fetched ahead, before the view
+    // ever opens (the server can take a second or more to make that size).
+    let size = crate::now_playing::cover_size();
+    let cover = song.cover_art.clone().ok_or("the song has no cover")?;
+    let lib = dir().ok_or("no smoke dir")?.join("library");
+    let store = library::Store::open(&lib, &lib.join("cache")).map_err(|e| e.to_string())?;
+    let start = std::time::Instant::now();
+    while store.cover(&cover, size).is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!("the playing song's {size} px cover wasn't fetched ahead"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("smoke:            playing song's {size} px cover fetched ahead");
+
     click(".np-open").await?;
     wait_for(
         "the view open, showing the song, focused",
@@ -1228,6 +1243,15 @@ async fn now_playing_view() -> Result<(), String> {
     .await?;
     if shown != expected || expected.is_empty() {
         return Err(format!("up next shows {shown:?}, not {expected:?}"));
+    }
+    // The bar's cover shows behind the view's until that arrives.
+    let cover_ok = eval::<bool>(&format!(
+        "const c = document.querySelector('.np-view-art .cover'); \
+         return c.src.includes('size={size}') && c.style.backgroundImage.includes('size=96');"
+    ))
+    .await?;
+    if !cover_ok {
+        return Err("the view's cover has no stand-in behind it".into());
     }
     wait_for(
         "the backdrop in the cover's colours",
@@ -1316,7 +1340,8 @@ async fn now_playing_view() -> Result<(), String> {
         "closed, on the album's page",
         &format!(
             "!document.querySelector('.np-view') \
-                && document.querySelector('.album-info h1')?.textContent === {album:?}"
+                && document.querySelector('.album-info h1')?.textContent === {album:?} \
+                && document.querySelector('.album-side > .cover')?.style.backgroundImage.includes('size=300')"
         ),
     )
     .await?;

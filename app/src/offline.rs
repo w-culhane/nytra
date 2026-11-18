@@ -659,6 +659,19 @@ fn stand_in_sizes(size: u32) -> Vec<u32> {
     sizes
 }
 
+/// Fetches a cover at `size` into the cache in the background, unless it's
+/// saved already or the server can't be reached: so it shows at once when
+/// it's wanted.
+pub fn prefetch_cover(client: &Client, offline: &Offline, server: Server, id: &str, size: u32) {
+    let Some(store) = offline.0.clone() else {
+        return;
+    };
+    if *server.unreachable.peek() || store.cover(id, size).is_some() {
+        return;
+    }
+    fetch_cover_later(client.clone(), store, id.to_owned(), size);
+}
+
 /// Fetches a cover into the cache in the background, once at a time per cover
 /// and size.
 fn fetch_cover_later(client: Client, store: Arc<Store>, id: String, size: u32) {
