@@ -34,10 +34,13 @@
   --section: 10px;      /* between page sections */
   --gap: 4px;           /* inside panels */
   --control-h: 31px;
-  /* Album grid: the narrowest a cover gets, and the space between columns.
-     queue-fit.js reads both to size the queue panel. */
-  --card-min: 170px;
-  --card-gap: 14px;
+  /* Album grid: the narrowest a card gets, and the space between columns.
+     queue-fit.js reads both to size the queue panel. Cards are soltra's
+     tiles, padded by --card-pad, so covers are 2 × that narrower and further
+     apart (170px at least, 14px apart, as before tiles). */
+  --card-pad: 6px;
+  --card-min: 182px;
+  --card-gap: 2px;
   --r-control: 2px;
   --r-panel: 6px;
   color-scheme: dark;
@@ -315,7 +318,7 @@ input:focus-visible { outline: none; }
 /* Art stretches to fill the row, so it resizes with the window. The queue
    panel is sized to take whole columns (queue-fit.js), so opening it doesn't;
    anchor.js keeps the albums in view when the columns change. */
-.grid { display: grid; gap: 18px var(--card-gap);
+.grid { display: grid; gap: 6px var(--card-gap);
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
 /* Cards off screen skip layout and painting: otherwise each cover arriving
    as the grid scrolls in (every one, the first time after starting) relaid
@@ -323,20 +326,23 @@ input:focus-visible { outline: none; }
    mostly janky; now 17 (measured: NYTRA_SMOKE_PERF=scroll). Until a card has
    been drawn it's taken to be about as tall as one: its cover (~180-200 px)
    and caption. */
-.card { position: relative; min-width: 0; cursor: pointer; border-radius: var(--r-control);
-  content-visibility: auto; contain-intrinsic-size: auto 230px; }
+.card { position: relative; min-width: 0; cursor: pointer; padding: var(--card-pad);
+  border-radius: 8px; content-visibility: auto; contain-intrinsic-size: auto 242px;
+  /* A selected card shows clear of the page's edge when scrolled to. */
+  scroll-margin: 8px; }
 .card .art { position: relative; }
-/* The keyboard's selection (html.keyboard: keys in use, app/assets/keys.js):
-   soltra's 2px accent border, inside the card (content-visibility clips
-   whatever is drawn outside it), and over the cover, which (positioned)
-   would paint over an outline. */
+/* soltra's tiles: hovered, a card shows its tile (background.weak); selected
+   from the keyboard (html.keyboard: keys in use, app/assets/keys.js), the
+   tile and a 2px accent border at its edge, clear of the cover and text. The
+   border is drawn inside the card (content-visibility clips anything outside
+   it) and over the cover (positioned, it would paint over an outline). */
+.card:hover, .card:focus-visible, .keyboard .card:focus { background: var(--tile); }
 .card:focus-visible, .keyboard .card:focus { outline: none; }
 :is(.card:focus-visible, .keyboard .card:focus)::after { content: ""; position: absolute;
   inset: 0; z-index: 1; pointer-events: none; border: 2px solid var(--accent);
-  border-radius: var(--r-control); }
+  border-radius: inherit; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
   border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }
-.card:hover .cover { filter: brightness(1.08); }
 .caption { text-align: center; padding-top: 6px; }
 .caption > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .caption .muted { font-size: 13px; }
@@ -493,10 +499,11 @@ input:focus-visible { outline: none; }
 .tracks td.saved .saved-badge { vertical-align: middle; }
 .tracks td.dur { text-align: right; font-variant-numeric: tabular-nums; }
 .tracks td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.tracks tr { border-radius: var(--r-control); }
+/* Rounded as the album grid's tiles, for the hover and the selection. */
+.tracks tr { --row-r: 6px; border-radius: var(--row-r); }
 .tracks tr:not(.disc):hover { background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent); }
-.tracks tr td:first-child { border-radius: var(--r-control) 0 0 var(--r-control); }
-.tracks tr td:last-child { border-radius: 0 var(--r-control) var(--r-control) 0; }
+.tracks tr td:first-child { border-radius: var(--row-r) 0 0 var(--row-r); }
+.tracks tr td:last-child { border-radius: 0 var(--row-r) var(--row-r) 0; }
 .row-play { display: none; width: 24px; height: 24px; padding: 0; background: transparent;
   color: var(--text); margin-left: auto; }
 .row-play .icon { width: 14px; height: 14px; fill: currentColor; }
@@ -696,9 +703,13 @@ kbd { font: inherit; }
 .keys-palette-row.selected { background: var(--accent); color: var(--on-accent); }
 .keys-palette-row kbd { font-size: 13px; opacity: .75; }
 
-/* The selected track (j/k): a ring in the accent, as a selected album's,
-   drawn on its cells. */
+/* The selected track (j/k): as a hovered one, ringed in the accent as a
+   selected album is, the ring drawn on its cells (and over the playing
+   track's marker). */
 .tracks tr:focus { outline: none; }
+.tracks tr { scroll-margin: 6px; }
+:is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) {
+  background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent); }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:first-child { box-shadow: inset 2px 2px var(--accent), inset 0 -2px var(--accent); }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:last-child { box-shadow: inset -2px 2px var(--accent), inset 0 -2px var(--accent); }
