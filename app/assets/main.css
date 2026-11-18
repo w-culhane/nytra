@@ -300,7 +300,14 @@ input:focus-visible { outline: none; }
    anchor.js keeps the albums in view when the columns change. */
 .grid { display: grid; gap: 18px var(--card-gap);
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
-.card { min-width: 0; cursor: pointer; border-radius: var(--r-control); }
+/* Cards off screen skip layout and painting: otherwise each cover arriving
+   as the grid scrolls in (every one, the first time after starting) relaid
+   all of them, and the first scroll through the library ran at 33 ms a frame,
+   mostly janky; now 17 (measured: NYTRA_SMOKE_PERF=scroll). Until a card has
+   been drawn it's taken to be about as tall as one: its cover (~180-200 px)
+   and caption. */
+.card { min-width: 0; cursor: pointer; border-radius: var(--r-control);
+  content-visibility: auto; contain-intrinsic-size: auto 230px; }
 .card .art { position: relative; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
   border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }

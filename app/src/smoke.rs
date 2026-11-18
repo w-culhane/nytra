@@ -211,9 +211,15 @@ async fn click(selector: &str) -> Result<(), String> {
     }
 }
 
-/// Lazy images below the fold never load, so only wait for ones in the viewport.
-const IMAGES_LOADED: &str = "[...document.images].every(i => i.complete || \
-    i.getBoundingClientRect().top > innerHeight || i.getBoundingClientRect().bottom < 0)";
+/// Lazy images out of view never load, so only wait for ones in view: in the
+/// window, and in the page where they're in it (the page scrolls, and ends
+/// above the bar). Ones in cards skipped off screen (`content-visibility`)
+/// aren't laid out at all: an empty box.
+const IMAGES_LOADED: &str = "[...document.images].every(i => { \
+    const r = i.getBoundingClientRect(); \
+    const page = i.closest('main.page')?.getBoundingClientRect(); \
+    const [top, bottom] = page ? [page.top, page.bottom] : [0, innerHeight]; \
+    return i.complete || r.top >= bottom || r.bottom <= top || (r.width === 0 && r.height === 0); })";
 
 async fn shot(name: &str) -> Result<(), String> {
     // Let layout and image decoding settle before capturing.
