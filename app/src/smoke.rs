@@ -680,6 +680,28 @@ async fn keyboard() -> Result<(), String> {
         "document.activeElement?.dataset?.track === '0'",
     )
     .await?;
+    // Help there lists the album page's keys, not the grid's.
+    press("?").await?;
+    wait_for("help on the album page", "document.querySelector('.keys-help .keys-rows')").await?;
+    let rows = eval::<Vec<String>>(
+        "return [...document.querySelectorAll('.keys-help .keys-row span')].map(s => s.textContent);",
+    )
+    .await?;
+    for (label, wanted) in [
+        ("Select track", true),
+        ("Play album", true),
+        ("Select album", false),
+        ("Search albums", false),
+        ("Refresh library", false),
+        ("Next sort order", false),
+    ] {
+        if rows.iter().any(|r| r == label) != wanted {
+            return Err(format!("album page help: \"{label}\" listed: {}", !wanted));
+        }
+    }
+    shot("03a-album-help").await?;
+    press("Escape").await?;
+    wait_for("help closed, the track selected again", "document.activeElement?.dataset?.track === '0'").await?;
     press("Escape").await?;
     wait_for(
         "back on the albums, that album selected",

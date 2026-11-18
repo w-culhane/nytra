@@ -164,12 +164,16 @@ pub fn commands(s: &State) -> Vec<Entry> {
         (Back, "Esc / Alt+←", "Back / dismiss"),
         (Help, "? / F1", "Keyboard shortcuts"),
         (Palette, ":", "Command palette"),
-        (Search, "/ · Ctrl+F", "Search albums"),
         (Settings, ", / Ctrl+,", "Settings"),
         (Queue, "w", "Show / hide queue"),
     ];
-    if s.can_refresh {
-        c.push((Refresh, "r / F5", "Refresh library"));
+    // Searching and refreshing are the album grid's, as in soltra (its
+    // library page's): elsewhere they'd be noise.
+    if s.page == Page::Albums && !s.now_playing {
+        c.push((Search, "/ · Ctrl+F", "Search albums"));
+        if s.can_refresh {
+            c.push((Refresh, "r / F5", "Refresh library"));
+        }
     }
     let scroll = [
         (Down, "j / ↓", "Scroll down"),
@@ -624,13 +628,7 @@ impl Ctx {
                 crate::save_queues_before_close();
                 dioxus::desktop::window().close();
             }
-            Search => {
-                np_open.set(false);
-                if *view.peek() != View::Albums {
-                    view.set(View::Albums);
-                }
-                js("window.__keys.focus('.search input', false);");
-            }
+            Search => js("window.__keys.focus('.search input', false);"),
             Settings => {
                 np_open.set(false);
                 let to = if *view.peek() == View::Settings {
@@ -1097,7 +1095,14 @@ mod tests {
     fn commands_follow_the_context() {
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
         let s = grid();
-        assert!(has(&s, Left) && has(&s, Sort) && has(&s, Refresh));
+        assert!(has(&s, Left) && has(&s, Sort) && has(&s, Refresh) && has(&s, Search));
+        // Elsewhere, only what applies there.
+        for page in [Page::Album, Page::Settings] {
+            let elsewhere = State { page, ..grid() };
+            for c in [Search, Refresh, Left, Sort, ReverseSort] {
+                assert!(!has(&elsewhere, c), "{c:?} on {page:?}");
+            }
+        }
         assert!(!has(&s, Open), "nothing selected");
         assert!(!has(&s, PlayPause), "nothing playing");
         let selected = State {
