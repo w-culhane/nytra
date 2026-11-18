@@ -23,6 +23,7 @@ pub enum Icon {
     Repeat,
     RepeatOne,
     Queue,
+    AddToQueue,
     Grip,
     Volume,
     Muted,
@@ -81,6 +82,10 @@ impl Icon {
             // list-music
             Self::Queue => {
                 r#"<path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/>"#
+            }
+            // list-plus
+            Self::AddToQueue => {
+                r#"<path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/>"#
             }
             // grip-vertical
             Self::Grip => {

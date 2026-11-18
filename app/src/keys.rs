@@ -413,6 +413,8 @@ pub enum Action {
     Blur,
     /// Up and down through an open menu.
     MoveInMenu(i32),
+    /// Left in an open menu: back from the queues to pick from.
+    MenuBack,
     ScrollHelp(f64),
 }
 
@@ -533,6 +535,7 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         return match command {
             Some(Down) if !stroke.editing => Action::MoveInMenu(1),
             Some(Up) if !stroke.editing => Action::MoveInMenu(-1),
+            Some(Left) if !stroke.editing => Action::MenuBack,
             _ => Action::Nothing,
         };
     }
@@ -681,6 +684,9 @@ impl Ctx {
             Action::PendingG => keys.pending_g.set(Some(Instant::now())),
             Action::Blur => js("document.activeElement?.blur();"),
             Action::MoveInMenu(step) => js(format!("window.__keys.overlay({step});")),
+            Action::MenuBack => {
+                self.menus.back();
+            }
             Action::ScrollHelp(dy) => js(format!(
                 "document.querySelector('.keys-help .keys-rows')?.scrollBy(0, {dy});"
             )),
@@ -735,6 +741,7 @@ impl Ctx {
                 Target::Tracks {
                     tracks: crate::offline::to_tracks(&self.client, &offline, std::slice::from_ref(song)),
                     name: song.title.clone(),
+                    from: Some(crate::queue::InAlbum { album: id, index: i }),
                 }
             }
         };
@@ -758,6 +765,7 @@ impl Ctx {
                     x: at.0,
                     y: at.1,
                     target,
+                    picking: false,
                 }));
             }
         }
@@ -799,7 +807,10 @@ impl Ctx {
                 if state.help || state.palette {
                     self.close_layers(if state.help { "#keys-help-toggle" } else { "" });
                 } else if menu.peek().is_some() {
-                    menu.set(None);
+                    // Out of the queues to pick from first, then closed.
+                    if !self.menus.back() {
+                        menu.set(None);
+                    }
                 } else if state.queue_song {
                     // Out of the queue panel, back to the page.
                     js("window.__keys.leaveQueue();");
@@ -951,6 +962,7 @@ impl Ctx {
                         self.client.clone(),
                         self.popups,
                         id,
+                        false,
                     ));
                 }
                 (Page::Album, _) => {
@@ -1352,6 +1364,12 @@ mod tests {
             ..press("j")
         };
         assert_eq!(routes(&down, &s), Action::MoveInMenu(1));
+        let left = Stroke {
+            overlay: true,
+            control: true,
+            ..press("ArrowLeft")
+        };
+        assert_eq!(routes(&left, &s), Action::MenuBack);
         let other = Stroke {
             overlay: true,
             ..press("p")

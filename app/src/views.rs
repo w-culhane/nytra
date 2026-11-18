@@ -890,10 +890,20 @@ fn AlbumGrid() -> Element {
                                 let (client, id) = (client.clone(), album.id.clone());
                                 move |e: MouseEvent| {
                                     e.stop_propagation();
-                                    spawn(play_album(client.clone(), popups, id.clone()));
+                                    spawn(play_album(client.clone(), popups, id.clone(), false));
                                 }
                             },
                             Svg { icon: Icon::Play }
+                        }
+                        button { class: "enqueue-overlay", title: "Add to queue",
+                            onclick: {
+                                let (client, id, name) = (client.clone(), album.id.clone(), album.name.clone());
+                                move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    crate::queue::enqueue(client.clone(), Target::Album { id: id.clone(), name: name.clone() });
+                                }
+                            },
+                            Svg { icon: Icon::AddToQueue }
                         }
                     }
                     div { class: "caption",
@@ -1102,6 +1112,14 @@ fn AlbumDetail(id: String) -> Element {
                     div { class: "actions",
                         button { class: "primary play-album", onclick: play(false), Svg { icon: Icon::Play } "Play" }
                         button { class: "shuffle-album", onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
+                        button { class: "enqueue-album",
+                            onclick: {
+                                let (client, id, name) = (client.clone(), a.album.id.clone(), a.album.name.clone());
+                                move |_| crate::queue::enqueue(client.clone(), Target::Album { id: id.clone(), name: name.clone() })
+                            },
+                            Svg { icon: Icon::AddToQueue }
+                            "Add to queue"
+                        }
                     }
                 }
             }
@@ -1136,9 +1154,12 @@ fn AlbumDetail(id: String) -> Element {
                                     move |_| play_from(i)
                                 },
                                 on_menu: {
-                                    let one: Vec<Track> = tracks.get(i).cloned().into_iter().collect();
-                                    let name = s.title.clone();
-                                    move |e: MouseEvent| menus.open(&e, Target::Tracks { tracks: one.clone(), name: name.clone() })
+                                    let target = one_track(&tracks, i, s, &a.album.id);
+                                    move |e: MouseEvent| menus.open(&e, target.clone())
+                                },
+                                on_enqueue: {
+                                    let (client, target) = (client.clone(), one_track(&tracks, i, s, &a.album.id));
+                                    move |_| crate::queue::enqueue(client.clone(), target.clone())
                                 },
                             }
                         }
@@ -1146,6 +1167,16 @@ fn AlbumDetail(id: String) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Track `i` of an album (`tracks` as played, `song` as listed), for its menu
+/// and its add button.
+fn one_track(tracks: &[Track], i: usize, song: &Song, album: &str) -> Target {
+    Target::Tracks {
+        tracks: tracks.get(i).cloned().into_iter().collect(),
+        name: song.title.clone(),
+        from: Some(crate::queue::InAlbum { album: album.to_owned(), index: i }),
     }
 }
 
@@ -1163,7 +1194,8 @@ fn SavedBadge() -> Element {
 }
 
 /// One track: number (a play button on hover), title with any guest artist, the
-/// artist when the album has an artist column, and duration. Double-click plays.
+/// artist when the album has an artist column, and duration (an add-to-queue
+/// button beside it on hover). Double-click plays.
 #[component]
 fn TrackRow(
     /// Its place in the album, which the keyboard's selection names.
@@ -1179,6 +1211,8 @@ fn TrackRow(
     on_play: EventHandler<()>,
     /// Right-click: the queue menu.
     on_menu: EventHandler<MouseEvent>,
+    /// Its add-to-queue button.
+    on_enqueue: EventHandler<()>,
 ) -> Element {
     rsx! {
         // Selectable from the keyboard (j/k), not a Tab stop.
@@ -1203,21 +1237,35 @@ fn TrackRow(
                 td { class: "muted artist", {song.artist.clone().unwrap_or_default()} }
             }
             td { class: "saved", if saved { SavedBadge {} } }
-            td { class: "muted dur", {fmt_duration(song.duration.unwrap_or(0))} }
+            td { class: "muted dur",
+                button { class: "row-enqueue", title: "Add to queue",
+                    // Not a double-click on the row (which plays it).
+                    ondoubleclick: |e| e.stop_propagation(),
+                    onclick: move |_| on_enqueue.call(()),
+                    Svg { icon: Icon::AddToQueue }
+                }
+                {fmt_duration(song.duration.unwrap_or(0))}
+            }
         }
     }
 }
 
-pub(crate) async fn play_album(client: Client, popups: Popups, id: String) {
+/// Plays album `id`: in album order, or shuffled from anywhere in it.
+pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuffle: bool) {
     let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &id).await {
         Ok(a) => {
-            // In album order, as the album page's Play button.
+            // As the album page's Play and Shuffle buttons.
+            let start = if shuffle {
+                (catalog::seed() % a.song.len().max(1) as u64) as usize
+            } else {
+                0
+            };
             crate::queues::play(
                 to_tracks(&client, &offline, &a.song),
-                0,
-                Some(false),
+                start,
+                Some(shuffle),
                 &a.album.name,
                 Some(format!("album:{}", a.album.id)),
             );

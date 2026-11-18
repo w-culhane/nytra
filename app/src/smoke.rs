@@ -776,7 +776,7 @@ async fn open_menu(selector: &str) -> Result<(), String> {
     }
     wait_for(
         "menu open, first item focused",
-        "document.activeElement?.classList.contains('play-next-item')",
+        "document.activeElement && document.activeElement === document.querySelector('.context-menu button.menu-item')",
     )
     .await
 }
@@ -880,6 +880,42 @@ async fn queue_controls() -> Result<(), String> {
     }
     if q.entries().last().map(|e| &e.track.song.album_id) != Some(&current.track.song.album_id) {
         return Err("the album's tracks aren't at the end".into());
+    }
+
+    // Right-clicking another album while a menu is open opens that one's.
+    open_menu(".grid .card.album").await?;
+    let reopened = eval::<bool>(
+        "const card = document.querySelectorAll('.grid .card.album')[1]; \
+         const backdrop = document.querySelector('.menu-backdrop'); \
+         if (!card || !backdrop) return false; \
+         const r = card.getBoundingClientRect(); \
+         backdrop.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, \
+             clientX: r.left + r.width / 2, clientY: r.top + 20})); return true;",
+    )
+    .await?;
+    if !reopened {
+        return Err("no second album or no menu backdrop".into());
+    }
+    wait_for(
+        "the second album's menu",
+        "document.querySelector('.context-menu')?.ariaLabel \
+             === document.querySelectorAll('.grid .card.album .title')[1].textContent",
+    )
+    .await?;
+    press("Escape").await?;
+    wait_for("menu closed", "!document.querySelector('.context-menu')").await?;
+
+    // The card's add button does what the menu's "Add to queue" does.
+    let len = q.len();
+    click(".grid .card.album .enqueue-overlay").await?;
+    wait_for(
+        "card button: added to queue",
+        "document.querySelector('.toast')?.textContent.startsWith('Added to queue: ')",
+    )
+    .await?;
+    let q = wait_for_queue("the album queued again", |q| q.len() > len).await?;
+    if q.current_id() != Some(current.id) {
+        return Err("the card's add button changed the current track".into());
     }
 
     click(".grid .card.album").await?;
@@ -1286,7 +1322,7 @@ async fn several_queues() -> Result<(), String> {
         return Err(format!("saved {names:?}, active {}", saved["active"]));
     }
 
-    // With two queues, "Add to queue…" asks which: the one not played gets
+    // With two queues, "Add to other queue…" asks which: the one not played gets
     // the album at its end; "New queue" makes a third, not played.
     let parked_len = |id| {
         queues
@@ -1296,7 +1332,7 @@ async fn several_queues() -> Result<(), String> {
     };
     let len = parked_len(second).ok_or("second queue not parked")?;
     open_menu(".grid .card.album").await?;
-    click(".context-menu .add-to-queue-item").await?;
+    click(".context-menu .pick-queue-item").await?;
     wait_for(
         "the queues to pick from, the first focused",
         &format!(
@@ -1324,7 +1360,16 @@ async fn several_queues() -> Result<(), String> {
         return Err("adding to another queue changed the one played".into());
     }
     open_menu(".grid .card.album").await?;
-    click(".context-menu .add-to-queue-item").await?;
+    click(".context-menu .pick-queue-item").await?;
+    wait_for("the queues to pick from", "document.querySelector('.context-menu .queue-item')").await?;
+    // Escape steps back out of them, then closes the menu.
+    press("Escape").await?;
+    wait_for(
+        "Escape: back to the menu's own items",
+        "document.activeElement?.closest?.('.context-menu .play-item')",
+    )
+    .await?;
+    click(".context-menu .pick-queue-item").await?;
     wait_for("the queues to pick from", "document.querySelector('.context-menu .new-queue-item')").await?;
     click(".context-menu .new-queue-item").await?;
     wait_for(
@@ -1601,7 +1646,7 @@ async fn queue_keys() -> Result<(), String> {
     press_shift("F10").await?;
     wait_for(
         "Shift+F10: the track's menu, focused",
-        "document.activeElement?.closest?.('.context-menu .play-next-item')",
+        "document.activeElement?.closest?.('.context-menu .play-from-item')",
     )
     .await?;
     shot("04m-queue-menu-key").await?;

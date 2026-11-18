@@ -365,6 +365,14 @@ input:focus-visible { outline: none; }
   box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
 .play-overlay .icon { width: 16px; height: 16px; fill: currentColor; margin-left: 2px; }
 .card:hover .play-overlay, .play-overlay:focus-visible { opacity: 1; transform: none; }
+/* Beside Play, smaller and quieter: adds the album to the queue. */
+.enqueue-overlay { position: absolute; right: 54px; bottom: 11px; width: 32px; height: 32px;
+  padding: 0; border-radius: 50%; color: #fff; background: rgb(0 0 0 / .55);
+  opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;
+  box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
+.enqueue-overlay:hover:not(:disabled) { background: rgb(0 0 0 / .75); }
+.enqueue-overlay .icon { width: 16px; height: 16px; }
+.card:hover .enqueue-overlay, .enqueue-overlay:focus-visible { opacity: 1; transform: none; }
 
 /* soltra's loading screen: centered, max 480px wide, 12px apart. */
 .library-loading { flex: 1; display: flex; flex-direction: column; align-items: center;
@@ -439,6 +447,7 @@ input:focus-visible { outline: none; }
 .album-tracks { background: color-mix(in srgb, var(--panel) var(--album-panel-opacity), transparent); }
 /* Two equal halves, edge to edge with the cover. */
 .album-info .actions { display: grid; grid-template-columns: 1fr 1fr; padding-top: 2px; }
+.album-info .actions .enqueue-album { grid-column: 1 / -1; }
 @media (max-width: 899px) {
   .album-page { flex: none; flex-direction: column; }
   .album-side { width: auto; overflow: visible; flex-direction: row; gap: 20px; }
@@ -514,6 +523,12 @@ input:focus-visible { outline: none; }
 .row-play .icon { width: 14px; height: 14px; fill: currentColor; }
 .tracks tr:hover .n { display: none; }
 .tracks tr:hover .row-play { display: inline-flex; }
+/* Before the duration on hover: adds the track to the queue. */
+.row-enqueue { display: none; width: 24px; height: 24px; padding: 0; margin-right: 4px;
+  vertical-align: middle; background: transparent; color: var(--text); }
+.row-enqueue:hover:not(:disabled) { color: var(--accent); }
+.row-enqueue .icon { width: 15px; height: 15px; }
+.tracks tr:hover .row-enqueue { display: inline-flex; }
 .tracks tr.playing :is(.title, .num) { color: var(--text); font-weight: 600; }
 .tracks tr.playing .title { box-shadow: inset 2px 0 var(--accent); }
 .album-tracks .offline .saved-badge { color: var(--text); }
@@ -629,7 +644,7 @@ input:focus-visible { outline: none; }
 /* ---- Queue menu and messages ------------------------------------------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 60; }
 /* Looks like the dropdown menu. --menu-h: its height, to keep it in the window. */
-.context-menu { --menu-w: 200px; --menu-h: 62px; position: fixed; z-index: 61;
+.context-menu { --menu-w: 220px; --menu-h: 62px; position: fixed; z-index: 61;
   width: var(--menu-w); display: flex; flex-direction: column;
   background: var(--tile); border: 1px solid var(--border);
   box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
@@ -638,12 +653,18 @@ input:focus-visible { outline: none; }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible {
   background: var(--accent); color: var(--on-accent); filter: none; outline: none; }
 .context-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
-.menu-label { height: 30px; display: flex; align-items: center; padding: 0 10px; font-size: 12px; }
+/* The name of what the menu is for. */
+.menu-label { flex: none; height: 30px; line-height: 30px; padding: 0 10px; font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-sep { flex: none; height: 1px; margin: 4px 0; background: var(--border); }
+/* The key that does the same, as the help pane lists it. */
+.menu-item-key { font-size: 12px; opacity: .6; }
+.menu-back .icon { width: 14px; height: 14px; }
 .menu-item { flex: none; gap: 8px; }
 .menu-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; text-align: left; }
 .menu-item-note { font-size: 12px; opacity: .7; }
-.new-queue-item { border-top: 1px solid var(--border); }
+.queue-item ~ .new-queue-item { border-top: 1px solid var(--border); }
 .toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 55;
   max-width: min(560px, calc(100vw - 32px)); padding: 8px 14px; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; background: var(--tile);

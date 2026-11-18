@@ -1,6 +1,6 @@
-//! Adding to the play queue from anywhere: a right-click menu ("Play next",
-//! "Add to queue") shown over the page, and a short message saying what was
-//! added.
+//! Adding to the play queue from anywhere: a right-click menu for an album or
+//! a track (play it, "Play next", "Add to queue", or another queue) shown over
+//! the page, and a short message saying what was added.
 
 use std::time::Duration;
 
@@ -12,23 +12,37 @@ use subsonic::Client;
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server, load_album, to_tracks};
 use crate::queues::{QueueId, Queues};
-use crate::{NowPlaying, Popup, Popups, show_popup, use_client, use_player};
+use crate::{NowPlaying, Popup, Popups, show_popup, use_player};
 
 /// What a menu adds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    /// Tracks already at hand, and what to call them in messages.
-    Tracks { tracks: Vec<Track>, name: String },
+    /// Tracks already at hand, and what to call them in messages; `from`: the
+    /// one track's place in its album, for "Play from here".
+    Tracks {
+        tracks: Vec<Track>,
+        name: String,
+        from: Option<InAlbum>,
+    },
     /// An album, loaded when picked.
     Album { id: String, name: String },
 }
 
-/// An open menu, at window coordinates.
+/// A track's place in its album: the album's id and the track's index in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InAlbum {
+    pub album: String,
+    pub index: usize,
+}
+
+/// An open menu, at window coordinates. `picking`: showing the queues to add
+/// to, in place of its own items.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub x: f64,
     pub y: f64,
     pub target: Target,
+    pub picking: bool,
 }
 
 /// The open menu, if any. One at a time.
@@ -45,7 +59,18 @@ impl Menus {
             x: p.x,
             y: p.y,
             target,
+            picking: false,
         }));
+    }
+
+    /// Out of the queues to pick from, back to the menu's own items. False if
+    /// it wasn't showing them.
+    pub fn back(mut self) -> bool {
+        let picking = self.0.peek().as_ref().is_some_and(|m| m.picking);
+        if picking && let Some(m) = self.0.write().as_mut() {
+            m.picking = false;
+        }
+        picking
     }
 }
 
@@ -94,7 +119,7 @@ pub async fn add(
         Target::Tracks { .. } => None,
     };
     let (tracks, name) = match target {
-        Target::Tracks { tracks, name } => (tracks, name),
+        Target::Tracks { tracks, name, .. } => (tracks, name),
         Target::Album { id, name } => {
             let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
             let server = try_consume_context::<Server>();
@@ -139,43 +164,94 @@ pub async fn add(
     toasts.show(text);
 }
 
-/// Height of a menu item, and the menu's border (both sides), in px: to size
-/// the menu for keeping it in the window.
+/// Adds `target` to the end of the queue played, as the `a` key and the add
+/// buttons do.
+pub fn enqueue(client: Client, target: Target) {
+    spawn(add(
+        client,
+        consume_context::<PlayerHandle>(),
+        consume_context::<Popups>(),
+        consume_context::<Toasts>(),
+        target,
+        Dest::Played(Place::End),
+    ));
+}
+
+/// Plays a track's album from that track, as double-clicking it does.
+async fn play_from(client: Client, popups: Popups, at: InAlbum) {
+    let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+    let server = try_consume_context::<Server>();
+    match load_album(&client, &offline, server, &at.album).await {
+        Ok(a) => crate::queues::play(
+            to_tracks(&client, &offline, &a.song),
+            at.index,
+            None,
+            &a.album.name,
+            Some(format!("album:{}", a.album.id)),
+        ),
+        Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
+    }
+}
+
+/// What a menu item does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Act {
+    /// The album, from the start or shuffled.
+    Play { shuffle: bool },
+    /// The track's album, from the track.
+    PlayFrom,
+    Open,
+    Add(Dest),
+}
+
+/// Heights of a menu row (item or heading), a separator, and the menu's
+/// border (both sides), in px: to size the menu for keeping it in the window.
 const ITEM_H: usize = 30;
+const SEP_H: usize = 9;
 const MENU_BORDER: usize = 2;
 
-/// The open menu, over everything but popups. Clicking outside it, right-
-/// clicking anywhere, or Escape closes it. With several queues, "Add to
-/// queue…" shows them instead (and "New queue"), to pick which.
+/// The open menu, over everything but popups: under the name of what it's
+/// for, ways to play it, then to add it to a queue, with the keys that do the
+/// same. With several queues, "Add to other queue…" shows them instead (and
+/// "New queue"), to pick which; Back, Escape or ← return. Clicking outside it
+/// or Escape closes it; right-clicking elsewhere opens that menu instead
+/// (app/assets/context-menu.js).
 #[component]
 pub fn MenuLayer() -> Element {
-    let Menus(mut menu) = use_menus();
-    let mut picking = use_signal(|| false);
-    // A new menu starts at the top level.
-    use_effect(move || {
-        menu.read();
-        picking.set(false);
-    });
-    let Some(Menu { x, y, target }) = menu() else {
-        return rsx! {};
-    };
-    let client = use_client();
+    let menus = use_menus();
+    let Menus(mut menu) = menus;
+    // Before signing in there's no client, and no menu.
+    let session = use_context::<crate::Session>();
     let player = use_player();
     let popups = use_context::<Popups>();
     let toasts = use_context::<Toasts>();
     let queues = use_context::<Signal<Queues>>();
-    let item = move |dest: Dest| {
+    let mut view = use_context::<Signal<crate::View>>();
+    let (Some(Menu { x, y, target, picking }), Some(client)) = (menu(), session.read().clone()) else {
+        return rsx! {};
+    };
+    let (name, album, from) = match &target {
+        Target::Album { name, .. } => (name.clone(), true, false),
+        Target::Tracks { name, from, .. } => (name.clone(), false, from.is_some()),
+    };
+    let item = move |act: Act| {
         let (client, player, target) = (client.clone(), player.clone(), target.clone());
         move |_| {
             menu.set(None);
-            spawn(add(
-                client.clone(),
-                player.clone(),
-                popups,
-                toasts,
-                target.clone(),
-                dest,
-            ));
+            let (client, target) = (client.clone(), target.clone());
+            match (act, target) {
+                (Act::Add(dest), target) => {
+                    spawn(add(client, player.clone(), popups, toasts, target, dest));
+                }
+                (Act::Play { shuffle }, Target::Album { id, .. }) => {
+                    spawn(crate::views::play_album(client, popups, id, shuffle));
+                }
+                (Act::Open, Target::Album { id, .. }) => view.set(crate::View::Album(id)),
+                (Act::PlayFrom, Target::Tracks { from: Some(at), .. }) => {
+                    spawn(play_from(client, popups, at));
+                }
+                _ => {}
+            }
         }
     };
     let qs = queues.read();
@@ -188,8 +264,17 @@ pub fn MenuLayer() -> Element {
         .map(|s| (s.id, s.name.clone(), s.id == active || s.parked.is_some()))
         .collect();
     drop(qs);
-    let items = if picking() { rows.len() + 2 } else { 2 };
-    let height = items * ITEM_H + MENU_BORDER;
+    // Rows and separators, for the height.
+    let (items, seps) = if picking {
+        (rows.len() + 2, 1)
+    } else if album {
+        (7, 1)
+    } else if from {
+        (5, 1)
+    } else {
+        (4, 0)
+    };
+    let height = items * ITEM_H + seps * SEP_H + MENU_BORDER;
     let focus = |e: MountedEvent| async move {
         _ = e.set_focus(true).await;
     };
@@ -204,18 +289,17 @@ pub fn MenuLayer() -> Element {
         }
         // Kept inside the window: menus near its right or bottom edge open
         // leftward or upward of the pointer instead.
-        div { class: "context-menu", role: "menu",
+        div { class: "context-menu", role: "menu", aria_label: "{name}",
             style: "--menu-h: min({height}px, calc(100vh - 16px)); \
                     left: min({x}px, calc(100vw - var(--menu-w) - 8px)); \
                     top: min({y}px, calc(100vh - var(--menu-h) - 8px));",
-            onkeydown: move |e: KeyboardEvent| {
-                if e.key() == Key::Named(NamedKey::Escape) {
-                    e.prevent_default();
-                    menu.set(None);
+            if picking {
+                button { class: "menu-item menu-back", role: "menuitem",
+                    onclick: move |_| { menus.back(); },
+                    Svg { icon: Icon::Back }
+                    span { class: "menu-item-text", "Add to" }
                 }
-            },
-            if picking() {
-                div { class: "menu-label muted", "Add to" }
+                div { class: "menu-sep", role: "separator" }
                 for (i, (id, name, can)) in rows.into_iter().enumerate() {
                     button { key: "{id}", class: "menu-item queue-item", role: "menuitem",
                         class: if id == active { "playing" },
@@ -226,7 +310,7 @@ pub fn MenuLayer() -> Element {
                                 focus(e).await;
                             }
                         },
-                        onclick: item(Dest::Queue(id)),
+                        onclick: item(Act::Add(Dest::Queue(id))),
                         span { class: "menu-item-text", "{name}" }
                         if id == active {
                             span { class: "menu-item-note", "playing" }
@@ -234,24 +318,65 @@ pub fn MenuLayer() -> Element {
                     }
                 }
                 button { class: "menu-item new-queue-item", role: "menuitem",
-                    onclick: item(Dest::New),
+                    onclick: item(Act::Add(Dest::New)),
                     "New queue"
                 }
             } else {
+                div { class: "menu-label muted", title: "{name}", "{name}" }
+                if album {
+                    button { class: "menu-item play-item", role: "menuitem",
+                        onmounted: focus,
+                        onclick: item(Act::Play { shuffle: false }),
+                        span { class: "menu-item-text", "Play" }
+                        span { class: "menu-item-key", "p" }
+                    }
+                    button { class: "menu-item shuffle-item", role: "menuitem",
+                        onclick: item(Act::Play { shuffle: true }),
+                        span { class: "menu-item-text", "Shuffle" }
+                    }
+                    button { class: "menu-item open-item", role: "menuitem",
+                        onclick: item(Act::Open),
+                        span { class: "menu-item-text", "Open album" }
+                        span { class: "menu-item-key", "Enter" }
+                    }
+                    div { class: "menu-sep", role: "separator" }
+                } else if from {
+                    button { class: "menu-item play-from-item", role: "menuitem",
+                        onmounted: focus,
+                        onclick: item(Act::PlayFrom),
+                        span { class: "menu-item-text", "Play from here" }
+                        span { class: "menu-item-key", "Enter" }
+                    }
+                    div { class: "menu-sep", role: "separator" }
+                }
                 button { class: "menu-item play-next-item", role: "menuitem",
-                    onmounted: focus,
-                    onclick: item(Dest::Played(Place::Next)),
-                    "Play next"
+                    onmounted: move |e| async move {
+                        if !album && !from {
+                            focus(e).await;
+                        }
+                    },
+                    onclick: item(Act::Add(Dest::Played(Place::Next))),
+                    span { class: "menu-item-text", "Play next" }
+                    span { class: "menu-item-key", "A" }
+                }
+                button { class: "menu-item add-to-queue-item", role: "menuitem",
+                    onclick: item(Act::Add(Dest::Played(Place::End))),
+                    span { class: "menu-item-text", "Add to queue" }
+                    span { class: "menu-item-key", "a" }
                 }
                 if several {
-                    button { class: "menu-item add-to-queue-item", role: "menuitem",
-                        onclick: move |_| picking.set(true),
-                        "Add to queue…"
+                    button { class: "menu-item pick-queue-item", role: "menuitem",
+                        onclick: move |_| {
+                            if let Some(m) = menu.write().as_mut() {
+                                m.picking = true;
+                            }
+                        },
+                        span { class: "menu-item-text", "Add to other queue…" }
                     }
                 } else {
-                    button { class: "menu-item add-to-queue-item", role: "menuitem",
-                        onclick: item(Dest::Played(Place::End)),
-                        "Add to queue"
+                    button { class: "menu-item new-queue-item", role: "menuitem",
+                        onclick: item(Act::Add(Dest::New)),
+                        span { class: "menu-item-text", "Add to new queue" }
                     }
                 }
             }
