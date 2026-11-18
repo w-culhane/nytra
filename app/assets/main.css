@@ -374,14 +374,14 @@ input:focus-visible { outline: none; }
 .tag { font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 11px;
   background: color-mix(in srgb, var(--text) 12%, transparent); white-space: nowrap; }
 .album-facts { font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
-/* The cover blown up and blurred behind the whole window, fading out toward
-   the bottom, so each album brings its own colour. Behind everything (the
-   page is no stacking context), and the tracks panel lets it show through. */
+/* The cover's colours behind the whole window, fading out toward the bottom,
+   so each album brings its own colour. Behind everything (the page is no
+   stacking context), and the tracks panel lets it show through. Gradients
+   (backdrop.js), not the cover blurred: an image here was repainted under
+   every hovered track, 220-260 ms a time (measured in app/src/smoke.rs). */
 .album-backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
   -webkit-mask-image: linear-gradient(to bottom, #000, transparent 85%);
   mask-image: linear-gradient(to bottom, #000, transparent 85%); }
-.album-backdrop img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.15);
-  filter: blur(60px) saturate(2.4) brightness(var(--backdrop-brightness)); opacity: var(--backdrop); }
 .album-tracks { background: color-mix(in srgb, var(--panel) 72%, transparent); }
 /* Two equal halves, edge to edge with the cover. */
 .album-info .actions { display: grid; grid-template-columns: 1fr 1fr; padding-top: 2px; }

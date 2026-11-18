@@ -497,6 +497,7 @@ async fn scenario() -> Result<(), String> {
     click(".grid .card.album").await?;
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
+    album_page_repaints_cheaply().await?;
     same_toolbar_places(&places, "album page").await?;
     // Number and duration stay narrow on any album (once, a single-track album's
     // number column stretched across half the row).
@@ -543,6 +544,42 @@ async fn scenario() -> Result<(), String> {
     sync_and_play(&places).await?;
     offline().await?;
     settings_and_sign_out().await
+}
+
+/// The album page's backdrop is the cover's colours as gradients, and what
+/// changes over it repaints cheaply: an image there made each hovered track
+/// take 220-260 ms. (Script can't hover, so a class with the hover's look
+/// moves across the tracks, a row a frame.)
+async fn album_page_repaints_cheaply() -> Result<(), String> {
+    wait_for(
+        "the album backdrop in the cover's colours",
+        "getComputedStyle(document.querySelector('.album-backdrop')).backgroundImage\
+            .includes('radial-gradient')",
+    )
+    .await?;
+    let [p50, p95] = eval::<[f64; 2]>(
+        "const s = document.createElement('style'); \
+         s.textContent = '.tracks tr.hov { background: var(--tile); } \
+             .tracks tr.hov .n { display: none; } .tracks tr.hov .row-play { display: inline-flex; }'; \
+         document.head.append(s); \
+         const rows = [...document.querySelectorAll('.tracks tr:not(.disc)')]; \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         await frame(); await frame(); \
+         const gaps = []; let last = performance.now(); \
+         for (let i = 0; i < 30; i++) { \
+             rows.forEach(r => r.classList.toggle('hov', r === rows[i % rows.length] && i % 2 === 0)); \
+             await frame(); const now = performance.now(); gaps.push(now - last); last = now; } \
+         rows.forEach(r => r.classList.remove('hov')); s.remove(); \
+         gaps.sort((a, b) => a - b); \
+         const at = q => gaps[Math.round((gaps.length - 1) * q)]; \
+         return [at(.5), at(.95)];",
+    )
+    .await?;
+    println!("smoke:            album page: hover repaints at p50 {p50:.0} ms, p95 {p95:.0} ms");
+    if p50 > 35.0 {
+        return Err(format!("hovering a track takes {p50:.0} ms a frame"));
+    }
+    Ok(())
 }
 
 /// Right-clicks the first element matching `selector`, as the mouse would.
@@ -1290,7 +1327,8 @@ async fn now_playing_view() -> Result<(), String> {
         )
         .await?;
         println!("smoke:            up next scrolls at p50 {p50:.0} ms, p95 {p95:.0} ms a frame");
-        if p50 > 25.0 {
+        // About 20 normally (the offscreen window can't always keep 60 fps).
+        if p50 > 35.0 {
             return Err(format!("scrolling up next takes {p50:.0} ms a frame"));
         }
     }

@@ -934,11 +934,18 @@ fn AlbumDetail(id: String) -> Element {
     // Side by side: the release on the left stays put while the tracks scroll.
     rsx! {
         div { class: "album-page",
-            // The cover, blurred into a wash of its colours behind the page.
+            // The cover's colours as a wash behind the page, made of
+            // gradients (app/assets/backdrop.js), again for each cover.
             if let Some(cover) = &a.album.cover_art {
-                div { class: "album-backdrop",
-                    // Blurred, the grid's size (likely loaded already) looks the same.
-                    img { src: offline::cover_src(cover, 300, None), draggable: "false" }
+                div { key: "{cover}", class: "album-backdrop",
+                    onmounted: {
+                        let src = offline::cover_src(cover, 32, None);
+                        move |_| {
+                            _ = dioxus::document::eval(&format!(
+                                "window.__washFrom(document.querySelector('.album-backdrop'), {src:?});"
+                            ));
+                        }
+                    },
                 }
             }
             div { class: "album-side",

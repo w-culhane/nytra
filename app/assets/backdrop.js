@@ -1,8 +1,9 @@
-// The now playing view's backdrop: the cover's colours as a soft wash, made
-// of gradients rather than the cover blurred. A blurred image (or any image)
-// filling the window is repainted under the up-next list on every scroll
-// step, which made scrolling stutter (45-110 ms a frame, against about 20
-// with gradients; measured in app/src/smoke.rs).
+// The album page's and the now playing view's backdrop: the cover's colours
+// as a soft wash, made of gradients rather than the cover blurred. A blurred
+// image (or any image) filling the window is repainted under whatever
+// changes over it: scrolling up next took 45-110 ms a frame, and hovering
+// across an album's tracks 220-260 ms, against about 20 with gradients
+// (measured in app/src/smoke.rs).
 //
 // The colours come from a tiny copy of the cover: its overall colour as the
 // base, and each quarter's and the centre's glowing from where they sit, as
