@@ -440,7 +440,7 @@ async fn toolbar_controls() -> Result<(), String> {
     shot("02b-search").await?;
     eval::<bool>(
         "document.querySelector('.search input').dispatchEvent(\
-            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
     .await?;
     wait_for(
@@ -499,6 +499,7 @@ async fn scenario() -> Result<(), String> {
     no_browser_menu().await?;
     toolbar_controls().await?;
     queue_panel_keeps_grid().await?;
+    keyboard().await?;
 
     // Opened as a click would (pressing first), the page has its backdrop's
     // colours from the start: they're worked out from the card's cover as
@@ -570,6 +571,126 @@ async fn scenario() -> Result<(), String> {
     sync_and_play(&places).await?;
     offline().await?;
     settings_and_sign_out().await
+}
+
+/// Presses `key` where focus is, as the keyboard would (keys.js and the page's
+/// own handlers both see it). Returns whether the app claimed it.
+async fn press(key: &str) -> Result<bool, String> {
+    eval::<bool>(&format!(
+        "const e = new KeyboardEvent('keydown', {{key: {key:?}, bubbles: true, cancelable: true}}); \
+         (document.activeElement ?? document.body).dispatchEvent(e); return e.defaultPrevented;"
+    ))
+    .await
+}
+
+/// The focused album card's index in the grid, or -1 (an expression).
+const SELECTED_CARD: &str =
+    "[...document.querySelectorAll('.grid .card[data-album]')].indexOf(document.activeElement)";
+
+async fn selected_card() -> Result<i64, String> {
+    eval::<i64>(&format!("return {SELECTED_CARD};")).await
+}
+
+/// Keyboard shortcuts (keys.rs): the help pane, moving through the albums,
+/// the command palette, and opening an album and going back to it.
+async fn keyboard() -> Result<(), String> {
+    eval::<bool>(
+        "document.activeElement?.blur(); document.querySelector('main.page').scrollTop = 0; return true;",
+    )
+    .await?;
+    if !press("?").await? {
+        return Err("? wasn't claimed by the app".into());
+    }
+    wait_for(
+        "the help pane, its Close focused",
+        "document.querySelector('.keys-help .keys-rows') \
+            && document.activeElement?.id === 'keys-help-close'",
+    )
+    .await?;
+    let rows = eval::<Vec<String>>(
+        "return [...document.querySelectorAll('.keys-help .keys-row span')].map(s => s.textContent);",
+    )
+    .await?;
+    for want in ["Select album", "Open selected album", "Command palette", "Next sort order"] {
+        if !rows.iter().any(|r| r == want) {
+            return Err(format!("help doesn't list \"{want}\": {rows:?}"));
+        }
+    }
+    shot("02d-keyboard-help").await?;
+    press("Escape").await?;
+    wait_for(
+        "help closed, focus back on its button",
+        "!document.querySelector('.keys-help') && document.activeElement?.id === 'keys-help-toggle'",
+    )
+    .await?;
+    eval::<bool>("document.activeElement?.blur(); return true;").await?;
+
+    // Nothing selected: j selects the first album in view; then it moves.
+    press("j").await?;
+    wait_for("an album selected", &format!("{SELECTED_CARD} >= 0")).await?;
+    let first = selected_card().await?;
+    if first != 0 {
+        return Err(format!("j selected album {first}, not the first"));
+    }
+    press("l").await?;
+    wait_for("the next album selected", &format!("{SELECTED_CARD} === 1")).await?;
+    let cols = eval::<i64>(
+        "const c = [...document.querySelectorAll('.grid .card')]; \
+         return c.filter(e => e.getBoundingClientRect().top === c[0].getBoundingClientRect().top).length;",
+    )
+    .await?;
+    press("j").await?;
+    let moved = 1 + cols;
+    wait_for("the album below selected", &format!("{SELECTED_CARD} === {moved}")).await?;
+    println!("smoke:            hjkl moves through {cols} columns");
+
+    // The palette acts on that album, and gives focus back on closing.
+    press(":").await?;
+    wait_for(
+        "the command palette, its field focused",
+        "document.activeElement?.id === 'command-query'",
+    )
+    .await?;
+    eval::<bool>(
+        "const q = document.getElementById('command-query'); q.value = 'open'; \
+         q.dispatchEvent(new Event('input', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "the palette to filter",
+        "[...document.querySelectorAll('.keys-palette-row span')].map(s => s.textContent)\
+            .join() === 'Open selected album'",
+    )
+    .await?;
+    shot("02e-command-palette").await?;
+    press("Escape").await?;
+    wait_for(
+        "palette closed, the album selected again",
+        &format!("!document.querySelector('.keys-palette') && {SELECTED_CARD} === {moved}"),
+    )
+    .await?;
+
+    // Enter opens it; j selects its first track; Escape goes back to it.
+    let id = eval::<String>("return document.activeElement.dataset.album;").await?;
+    press("Enter").await?;
+    wait_for("the album page", "document.querySelector('.tracks tr[data-track]')").await?;
+    press("j").await?;
+    wait_for(
+        "its first track selected",
+        "document.activeElement?.dataset?.track === '0'",
+    )
+    .await?;
+    press("Escape").await?;
+    wait_for(
+        "back on the albums, that album selected",
+        &format!("document.activeElement?.dataset?.album === {id:?}"),
+    )
+    .await?;
+    eval::<bool>(
+        "document.activeElement?.blur(); document.querySelector('main.page').scrollTop = 0; return true;",
+    )
+    .await?;
+    Ok(())
 }
 
 /// The album page's backdrop is the cover's colours as gradients, and what
@@ -677,12 +798,14 @@ async fn queue_controls() -> Result<(), String> {
     shot("04c-queued").await?;
 
     open_menu(".tracks tr:not(.disc)").await?;
-    eval::<bool>(
-        "document.activeElement.dispatchEvent(\
-            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
-    )
-    .await?;
+    // The menu takes this Escape: it closes, and the page stays (the keyboard
+    // shortcuts' Back leaves it alone).
+    press("Escape").await?;
     wait_for("menu closed by Escape", "!document.querySelector('.context-menu')").await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    if eval::<bool>("return !document.querySelector('.album-page');").await? {
+        return Err("Escape closing the menu also left the album page".into());
+    }
 
     const SHUFFLE: &str = "document.querySelector('.np-controls .shuffle').ariaPressed";
     click(".np-controls .shuffle").await?;
@@ -1390,7 +1513,7 @@ async fn now_playing_view() -> Result<(), String> {
 
     eval::<bool>(
         "document.querySelector('.np-view').dispatchEvent(\
-            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
     .await?;
     wait_for("closed by Escape", "!document.querySelector('.np-view')").await?;
@@ -1552,7 +1675,7 @@ async fn playback_error() -> Result<(), String> {
 
     eval::<bool>(
         "document.activeElement.dispatchEvent(\
-            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
     .await?;
     wait_for(

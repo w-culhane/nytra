@@ -32,6 +32,7 @@ pub enum Icon {
     Offline,
     Stop,
     Warning,
+    Help,
     Saved,
     SortAscending,
     SortDescending,
@@ -98,6 +99,10 @@ impl Icon {
             // square (filled by CSS)
             Self::Stop => r#"<rect x="5" y="5" width="14" height="14" rx="2"/>"#,
             // triangle-alert
+            // soltra's ui/help (drawn for it in Lucide's style).
+            Self::Help => {
+                r#"<circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4"/><path d="M12 17h.01"/>"#
+            }
             Self::Warning => {
                 r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
             }

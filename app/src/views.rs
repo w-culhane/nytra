@@ -354,6 +354,7 @@ pub fn Shell() -> Element {
     #[cfg(target_os = "linux")]
     crate::mpris::use_cover_art(offline.clone());
     crate::queue_store::use_queue_store(client, offline);
+    use_context_provider(crate::keys::Keys::new);
     rsx! {
         match view() {
             View::Albums => rsx! { LibraryToolbar {} },
@@ -373,6 +374,7 @@ pub fn Shell() -> Element {
         }
         NowPlayingBar {}
         crate::now_playing::NowPlayingView {}
+        crate::keys::Keyboard {}
     }
 }
 
@@ -413,7 +415,8 @@ fn LibraryToolbar() -> Element {
     }
 }
 
-/// Refresh and Settings, at the right of every toolbar, in the same place.
+/// Refresh, Settings and keyboard help, at the right of every toolbar, in the
+/// same place.
 #[component]
 fn ToolbarActions() -> Element {
     let mut view = use_context::<Signal<View>>();
@@ -441,6 +444,7 @@ fn ToolbarActions() -> Element {
             onclick: move |_| view.set(if in_settings { View::Albums } else { View::Settings }),
             Svg { icon: Icon::Settings }
         }
+        crate::keys::HelpControl {}
     }
 }
 
@@ -856,6 +860,8 @@ fn AlbumGrid() -> Element {
         div { class: "grid", class: if offline_now { "offline" },
             for album in order.read().iter().map(|&i| &albums[i]) {
                 div { key: "{album.id}", class: "card album", tabindex: "0",
+                    // The keyboard's selection (app/assets/keys.js).
+                    "data-album": "{album.id}",
                     onclick: {
                         let id = album.id.clone();
                         move |_| view.set(View::Album(id.clone()))
@@ -1062,8 +1068,8 @@ fn AlbumDetail(id: String) -> Element {
                         }
                     }
                     div { class: "actions",
-                        button { class: "primary", onclick: play(false), Svg { icon: Icon::Play } "Play" }
-                        button { onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
+                        button { class: "primary play-album", onclick: play(false), Svg { icon: Icon::Play } "Play" }
+                        button { class: "shuffle-album", onclick: play(true), Svg { icon: Icon::Shuffle } "Shuffle" }
                     }
                 }
             }
@@ -1086,6 +1092,7 @@ fn AlbumDetail(id: String) -> Element {
                         }
                         for (i, s) in disc.songs {
                             TrackRow { key: "{s.id}",
+                                index: i,
                                 song: s.clone(),
                                 guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
                                 artist_column,
@@ -1127,6 +1134,8 @@ fn SavedBadge() -> Element {
 /// artist when the album has an artist column, and duration. Double-click plays.
 #[component]
 fn TrackRow(
+    /// Its place in the album, which the keyboard's selection names.
+    index: usize,
     song: Song,
     guest: Option<String>,
     artist_column: bool,
@@ -1140,7 +1149,9 @@ fn TrackRow(
     on_menu: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
+        // Selectable from the keyboard (j/k), not a Tab stop.
         tr { class: if playing { "playing" }, class: if unavailable { "unavailable" },
+            tabindex: "-1", "data-track": "{index}",
             title: if unavailable { "Not synced yet: can't play while offline" },
             ondoubleclick: move |_| on_play.call(()),
             oncontextmenu: move |e| on_menu.call(e),
@@ -1165,7 +1176,7 @@ fn TrackRow(
     }
 }
 
-async fn play_album(client: Client, popups: Popups, id: String) {
+pub(crate) async fn play_album(client: Client, popups: Popups, id: String) {
     let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &id).await {

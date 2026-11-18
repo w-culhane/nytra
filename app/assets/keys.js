@@ -1,0 +1,177 @@
+// Keyboard shortcuts (app/src/keys.rs decides what each key does).
+//
+// Reports the keys the app binds, with what had focus, and claims them before
+// the webview acts on them (Space would scroll, F5 reload). A key a field or
+// control uses itself (typing, Enter on a button, arrows on a slider), or one
+// a page handler already took (Escape closing a menu), is left alone.
+//
+// The selection is the focused album card or track row: moving it, and
+// scrolling, happen here, where the layout is.
+(() => {
+  // Keep these in step with `route` in keys.rs.
+  const PLAIN = new Set(['?', ':', '/', ',', '<', '>', '+', '=', '-', ' ',
+    'q', 'w', 'r', 'n', 'p', 's', 'S', 'm', 'h', 'j', 'k', 'l', 'g', 'G',
+    'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F5']);
+  const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r']);
+  const NAV = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    'Home', 'End', 'PageUp', 'PageDown']);
+  const TEXT = 'textarea, select, [contenteditable=""], [contenteditable="true"], '
+    + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
+  const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
+  const ITEM = '.grid .card[data-album], .tracks tr[data-track]';
+
+  const keys = window.__keys = { sink: null, last: null, saved: null };
+
+  // Caps Lock doesn't change a binding: only Shift picks a letter's case.
+  const normalize = e => e.key.length === 1 && /\p{L}/u.test(e.key)
+    ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
+
+  addEventListener('keydown', e => {
+    if (!keys.sink || e.isComposing) return;
+    const key = normalize(e);
+    const t = e.target instanceof Element ? e.target : document.body;
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    const bound = plain ? PLAIN.has(key)
+      : e.ctrlKey && !e.altKey && !e.metaKey ? CTRL.has(key.toLowerCase())
+      : e.altKey && !e.ctrlKey && !e.metaKey && key === 'ArrowLeft';
+    if (!bound) return;
+    const editing = t.matches(TEXT);
+    const search = editing && !!t.closest('.search');
+    const control = !editing && t.matches(CONTROL);
+    const captured = e.defaultPrevented
+      || (editing && plain && !['Escape', 'F1', 'F5'].includes(key)
+        && !(search && key === 'ArrowDown'))
+      || (t.matches('input[type=range]') && NAV.has(key))
+      || (control && (key === 'Enter' || key === ' '));
+    if (captured) return;
+    e.preventDefault();
+    // The selection shows while keys are in use (main.css), whether or not
+    // WebKit would ring focus that a script moved.
+    document.documentElement.classList.add('keyboard');
+    const track = t.closest('.tracks tr[data-track]');
+    keys.sink({
+      key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
+      repeat: e.repeat, editing, search, control,
+      overlay: !!t.closest('.context-menu, .dropdown.open'),
+      album: t.closest('.grid .card[data-album]')?.dataset.album ?? null,
+      track: track ? Number(track.dataset.track) : null,
+    });
+  });
+
+  addEventListener('pointerdown', () => document.documentElement.classList.remove('keyboard'), true);
+
+  addEventListener('focusin', e => {
+    const item = e.target.closest?.(ITEM);
+    if (item) keys.last = item;
+  });
+
+  const rect = el => el.getBoundingClientRect();
+  // The first of `els` that scrolls.
+  const scroller = (...els) => els.find(el => el && el.scrollHeight > el.clientHeight + 1);
+  const scrollerOf = el => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const y = getComputedStyle(p).overflowY;
+      if ((y === 'auto' || y === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p;
+    }
+    return document.querySelector('main.page');
+  };
+  const inView = el => {
+    const r = rect(el), v = rect(scrollerOf(el));
+    return r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
+  };
+  const select = el => {
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'nearest' });
+  };
+
+  // Moves the selection through `items`, `cols` to a row.
+  const pick = (items, dir) => {
+    const n = items.length;
+    const top = rect(items[0]).top;
+    let cols = 1;
+    while (cols < n && rect(items[cols]).top === top) cols++;
+    const cur = items.indexOf(document.activeElement?.closest?.(ITEM));
+    if (cur < 0) {
+      // Nothing selected: start where you were, if that's in view, else at
+      // the first in view. Which way the key points doesn't matter yet.
+      const last = items.indexOf(keys.last);
+      const first = dir === 'last' ? n - 1 : dir === 'first' ? 0
+        : last >= 0 && inView(items[last]) ? last : Math.max(0, items.findIndex(inView));
+      return select(items[first]);
+    }
+    const step = cols < n ? rect(items[cols]).top - top : rect(items[0]).height;
+    const page = cols * Math.max(1, Math.floor(scrollerOf(items[0]).clientHeight / Math.max(step, 1)));
+    const lastRow = Math.floor((n - 1) / cols);
+    const to = {
+      left: cols > 1 ? cur - 1 : cur,
+      right: cols > 1 ? cur + 1 : cur,
+      up: cur - cols,
+      // Down from above a short last row lands on its last item.
+      down: cur + cols < n ? cur + cols : Math.floor(cur / cols) < lastRow ? n - 1 : cur,
+      pageup: cur - page,
+      pagedown: cur + page,
+      first: 0,
+      last: n - 1,
+    }[dir];
+    select(items[Math.min(n - 1, Math.max(0, to ?? cur))]);
+  };
+
+  const scroll = (el, dir) => {
+    if (!el) return;
+    const page = el.clientHeight * 0.9;
+    const by = { up: -90, down: 90, pageup: -page, pagedown: page }[dir];
+    if (by !== undefined) el.scrollBy(0, by);
+    else if (dir === 'first') el.scrollTo(0, 0);
+    else if (dir === 'last') el.scrollTo(0, el.scrollHeight);
+  };
+
+  // Moves the selection, or scrolls where there's nothing to select.
+  // dir: left, right, up, down, pageup, pagedown, first, last.
+  keys.nav = dir => {
+    const np = document.querySelector('.np-view');
+    if (np) {
+      return scroll(scroller(np.querySelector('.np-view-next ol'), np.querySelector('.np-view-main')), dir);
+    }
+    const items = [...document.querySelectorAll(ITEM)];
+    if (items.length) return pick(items, dir);
+    scroll(document.querySelector('main.page'), dir);
+  };
+
+  // Moves focus `step` items through the open menu.
+  keys.overlay = step => {
+    const menu = document.activeElement?.closest?.('.context-menu, .dropdown-menu');
+    if (!menu) return;
+    const items = [...menu.querySelectorAll('button:not(:disabled)')];
+    const i = items.indexOf(document.activeElement);
+    items[(i + step + items.length) % items.length]?.focus();
+  };
+
+  // Focuses `selector` once it's on the page (a render may still be coming).
+  keys.focus = (selector, reveal = true) => {
+    let tries = 0;
+    const attempt = () => {
+      const el = document.querySelector(selector);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (reveal) el.scrollIntoView({ block: 'nearest' });
+      } else if (tries++ < 30) {
+        setTimeout(attempt, 16);
+      }
+    };
+    attempt();
+  };
+  keys.focusAlbum = id => keys.focus(`.grid .card[data-album="${CSS.escape(id)}"]`);
+
+  // Around the help pane and the palette: back to what had focus before.
+  keys.save = () => {
+    const el = document.activeElement;
+    keys.saved = el && el !== document.body ? el : null;
+  };
+  keys.restore = fallback => {
+    const el = keys.saved;
+    keys.saved = null;
+    if (el?.isConnected) el.focus({ preventScroll: true });
+    else if (fallback) keys.focus(fallback, false);
+  };
+})();

@@ -323,9 +323,17 @@ input:focus-visible { outline: none; }
    mostly janky; now 17 (measured: NYTRA_SMOKE_PERF=scroll). Until a card has
    been drawn it's taken to be about as tall as one: its cover (~180-200 px)
    and caption. */
-.card { min-width: 0; cursor: pointer; border-radius: var(--r-control);
+.card { position: relative; min-width: 0; cursor: pointer; border-radius: var(--r-control);
   content-visibility: auto; contain-intrinsic-size: auto 230px; }
 .card .art { position: relative; }
+/* The keyboard's selection (html.keyboard: keys in use, app/assets/keys.js):
+   soltra's 2px accent border, inside the card (content-visibility clips
+   whatever is drawn outside it), and over the cover, which (positioned)
+   would paint over an outline. */
+.card:focus-visible, .keyboard .card:focus { outline: none; }
+:is(.card:focus-visible, .keyboard .card:focus)::after { content: ""; position: absolute;
+  inset: 0; z-index: 1; pointer-events: none; border: 2px solid var(--accent);
+  border-radius: var(--r-control); }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
   border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }
 .card:hover .cover { filter: brightness(1.08); }
@@ -654,3 +662,43 @@ input:focus-visible { outline: none; }
 .load-failed { flex: 1; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 10px; }
 .load-failed p { margin: 0; }
+
+/* ---- Keyboard help and command palette (soltra's; app/src/keys.rs) ------ */
+.help-control { position: relative; display: flex; }
+.keys-backdrop { position: fixed; inset: 0; z-index: 56; }
+/* Drops from the help button, over the now playing view and menus' layer. */
+.keys-help { position: absolute; top: calc(100% + 6px); right: 0; z-index: 57;
+  width: 460px; max-width: calc(100vw - 2 * var(--edge)); padding: 12px;
+  display: flex; flex-direction: column; gap: 12px; cursor: default;
+  background: var(--panel); border: 1px solid var(--tile); border-radius: 5px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
+.keys-head { display: flex; align-items: center; gap: 12px; }
+.keys-head h2 { flex: 1; font-size: 16px; }
+/* Only as tall as its rows, up to soltra's 380px. */
+.keys-rows { max-height: min(380px, calc(100vh - 140px)); overflow-y: auto;
+  display: grid; grid-template-columns: 150px 1fr; gap: 10px 12px; font-size: 13px; }
+.keys-row { display: contents; }
+kbd { font: inherit; }
+.keys-row kbd { font-variant-numeric: tabular-nums; }
+
+.keys-palette-layer { position: fixed; inset: 0; z-index: 70; display: flex;
+  justify-content: center; align-items: flex-start; padding: 12vh 16px 16px;
+  background: rgb(0 0 0 / .35); }
+.keys-palette { width: min(560px, 100%); padding: 14px; display: flex;
+  flex-direction: column; gap: 10px; background: var(--panel);
+  border: 1px solid var(--tile); border-radius: 5px; box-shadow: 0 8px 32px rgb(0 0 0 / .45); }
+.keys-palette input { width: 100%; height: 36px; }
+.keys-palette-rows { display: flex; flex-direction: column; gap: 2px; }
+.keys-palette-rows p { margin: 6px 10px; }
+.keys-palette-row { justify-content: space-between; gap: 12px; height: 32px; padding: 0 10px;
+  background: transparent; color: var(--text); }
+.keys-palette-row:hover:not(.selected) { background: var(--tile); filter: none; }
+.keys-palette-row.selected { background: var(--accent); color: var(--on-accent); }
+.keys-palette-row kbd { font-size: 13px; opacity: .75; }
+
+/* The selected track (j/k): a ring in the accent, as a selected album's,
+   drawn on its cells. */
+.tracks tr:focus { outline: none; }
+:is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
+:is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:first-child { box-shadow: inset 2px 2px var(--accent), inset 0 -2px var(--accent); }
+:is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:last-child { box-shadow: inset -2px 2px var(--accent), inset 0 -2px var(--accent); }
