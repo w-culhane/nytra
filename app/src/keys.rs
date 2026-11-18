@@ -239,7 +239,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (Last, "G / End", "Last song"),
             (PageDown, "Ctrl+D / Page Down", "Next page"),
             (PageUp, "Ctrl+U / Page Up", "Previous page"),
-            (PlaySong, "Enter", "Play selected song"),
+            (PlaySong, "Enter", "Play song"),
             (RemoveSong, "x / Delete", "Remove selected song"),
             (MoveSongDown, "J", "Move selected song down"),
             (MoveSongUp, "K", "Move selected song up"),
@@ -384,8 +384,8 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
     rows.extend(
         commands(&queue)
             .into_iter()
-            .filter_map(|(command, keys, _)| match command {
-                PlaySong => Some((keys, "Play selected song in queue")),
+            .filter_map(|(command, keys, label)| match command {
+                PlaySong => Some((keys, label)),
                 RemoveSong => Some((keys, "Remove selected song from queue")),
                 MoveSongDown => Some(("J / K", "Move selected song down / up")),
                 _ => None,
