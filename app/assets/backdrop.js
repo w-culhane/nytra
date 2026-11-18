@@ -103,13 +103,22 @@
     const css = getComputedStyle(el);
     const rgb = name => css.getPropertyValue(name).trim().match(/^#([0-9a-f]{6})$/i)?.[1]
       .match(/../g).map(c => parseInt(c, 16));
-    const [bg, text, muted, rail] = ['--bg', '--text', '--muted', '--slider-track'].map(rgb);
-    const hover = parseFloat(css.getPropertyValue('--np-row-hover')) / 100;
-    const minimum = parseFloat(css.getPropertyValue('--np-art-fade'));
-    if (!bg || !text || !muted || !rail || !Number.isFinite(hover) || !Number.isFinite(minimum)) return null;
+    const percent = name => parseFloat(css.getPropertyValue(name));
+    const album = el.classList.contains('album-backdrop');
+    const [bg, text, muted] = ['--bg', '--text', '--muted'].map(rgb);
+    const panel = album && rgb('--panel');
+    const rail = !album && rgb('--slider-track');
+    const hover = percent('--wash-row-hover') / 100;
+    const minimum = album ? 0 : percent('--np-art-fade');
+    const panelOpacity = percent('--album-panel-opacity') / 100;
+    const badgeTint = percent('--album-badge-tint') / 100;
+    const tagTint = percent('--album-tag-tint') / 100;
+    if (!bg || !text || !muted || !(album ? panel : rail) || !Number.isFinite(hover)
+      || !Number.isFinite(minimum)) return null;
 
     const dark = luminance(bg) < luminance(text);
     const worst = dark ? Math.max : Math.min;
+    const strongestTint = Array(3).fill(dark ? 255 : 0);
     let bound = mix(bg, base, alpha);
     for (const glow of glows.slice().reverse()) {
       bound = mix(bound, glow, alpha).map((v, i) => worst(v, bound[i]));
@@ -122,19 +131,25 @@
     const pad = rgb => rgb.map(v => dark ? Math.min(255, v + 2) : Math.max(0, v - 2));
     for (let fade = Math.ceil(minimum); fade <= 100; fade++) {
       const surface = pad(mix(bound, bg, fade / 100));
-      const hovered = pad(mix(surface, text, hover));
-      if (contrast(text, surface) >= 4.5 && contrast(muted, hovered) >= 4.5
-        && contrast(rail, surface) >= 3) return `${fade}%`;
+      if (contrast(text, surface) < 4.5 || contrast(muted, surface) < 4.5) continue;
+      const rows = album ? pad(mix(surface, panel, panelOpacity)) : surface;
+      const hovered = pad(mix(rows, text, hover));
+      if (!(contrast(muted, rows) >= 4.5 && contrast(muted, hovered) >= 4.5)) continue;
+      if (album) {
+        // Type badges and tags add a tint over the same artwork wash.
+        const badge = pad(mix(surface, strongestTint, badgeTint));
+        const tag = pad(mix(surface, text, tagTint));
+        if (!(contrast(text, badge) >= 4.5 && contrast(text, tag) >= 4.5)) continue;
+      } else if (contrast(rail, surface) < 3) continue;
+      return `${fade}%`;
     }
     return null;
   };
 
   const paint = (el, wash) => {
-    if (el.classList.contains('np-view-backdrop')) {
-      const fade = safeFade(el, wash);
-      if (fade) el.style.setProperty('--np-safe-fade', fade);
-      else el.style.removeProperty('--np-safe-fade');
-    }
+    const fade = safeFade(el, wash);
+    if (fade) el.style.setProperty('--wash-safe-fade', fade);
+    else el.style.removeProperty('--wash-safe-fade');
     el.style.background = wash.background;
   };
 
@@ -154,11 +169,8 @@
   const fill = el => {
     const src = el.dataset.wash;
     if (!src) return;
-    const nowPlaying = el.classList.contains('np-view-backdrop');
-    if (nowPlaying) {
-      const app = el.closest('.app');
-      if (app) themeChanges.observe(app, { attributeFilter: ['class'] });
-    }
+    const app = el.closest('.app');
+    if (app) themeChanges.observe(app, { attributeFilter: ['class'] });
     const t = theme();
     const key = keyOf(src, t);
     if (el.dataset.washed === key) return;
@@ -178,10 +190,8 @@
         }
       }
     }
-    if (nowPlaying) {
-      el.style.removeProperty('--np-safe-fade');
-      el.style.removeProperty('background');
-    }
+    el.style.removeProperty('--wash-safe-fade');
+    el.style.removeProperty('background');
     const img = new Image();
     img.onload = () => {
       const wash = washOf(img, t);
@@ -206,7 +216,7 @@
   };
   const themeChanges = new MutationObserver(records => {
     for (const { target } of records) {
-      for (const el of target.querySelectorAll('.np-view-backdrop[data-wash]')) fill(el);
+      for (const el of target.querySelectorAll('[data-wash]')) fill(el);
     }
   });
   new MutationObserver(records => {

@@ -349,7 +349,15 @@ input:focus-visible { outline: none; }
 /* Side by side: the release (cover, title, details, Play/Shuffle) in a column
    that stays put, the tracks scrolling beside it. The page itself doesn't
    scroll; a narrow window stacks the two and scrolls as a whole. */
-.album-page { flex: 1; min-height: 0; display: flex; gap: var(--section); }
+.album-page, .np-view { --muted: #b7b9c0; --wash-row-hover: 6%; }
+.app.light :is(.album-page, .np-view) { --muted: #4c4c4c; }
+/* The album wash extends behind the toolbar as well. */
+:where(.app:has(.album-page)) .toolbar { --focus: var(--text); }
+:where(.app:has(.album-page)) .toolbar .icon-button.flat { color: var(--text); }
+:where(.app:has(.album-page)) .toolbar .sync-pill.failed { color: var(--text); }
+:where(.app:has(.album-page)) .toolbar .progress-ring .arc { stroke: var(--text); }
+.album-page { flex: 1; min-height: 0; display: flex; gap: var(--section);
+  --album-panel-opacity: 72%; --album-badge-tint: 18%; --album-tag-tint: 12%; }
 /* The column grows with the window. It never scrolls: in a short window the
    cover gives up height first (staying square, pinned top left), so the
    title, details and Play always show. */
@@ -368,9 +376,10 @@ input:focus-visible { outline: none; }
 .album-kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 2px;
   font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
   color: var(--muted); }
-/* Each kind of release has its own colour: the text in it, on a faint tint. */
-.release-type { --type: var(--muted); color: var(--type); padding: 1px 7px; border-radius: 4px;
-  background: color-mix(in srgb, var(--type) 18%, transparent); }
+/* Each kind of release gets a coloured rim and tint. */
+.release-type { --type: var(--muted); color: var(--text); padding: 1px 7px; border-radius: 4px;
+  border-inline-start: 2px solid var(--type);
+  background: color-mix(in srgb, var(--type) var(--album-badge-tint), transparent); }
 .release-type.album { --type: var(--type-album); }
 .release-type.ep { --type: var(--type-ep); }
 .release-type.single { --type: var(--type-single); }
@@ -380,7 +389,7 @@ input:focus-visible { outline: none; }
 .album-artist { font-size: 17px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 11px;
-  background: color-mix(in srgb, var(--text) 12%, transparent); white-space: nowrap; }
+  background: color-mix(in srgb, var(--text) var(--album-tag-tint), transparent); white-space: nowrap; }
 .album-facts { font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 /* The cover's colours behind the whole window, fading out toward the bottom,
    so each album brings its own colour. Behind everything (the page is no
@@ -390,7 +399,9 @@ input:focus-visible { outline: none; }
 .album-backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
   -webkit-mask-image: linear-gradient(to bottom, #000, transparent 85%);
   mask-image: linear-gradient(to bottom, #000, transparent 85%); }
-.album-tracks { background: color-mix(in srgb, var(--panel) 72%, transparent); }
+.album-backdrop::after { content: ""; position: absolute; inset: 0;
+  background: color-mix(in srgb, var(--bg) var(--wash-safe-fade, 93%), transparent); }
+.album-tracks { background: color-mix(in srgb, var(--panel) var(--album-panel-opacity), transparent); }
 /* Two equal halves, edge to edge with the cover. */
 .album-info .actions { display: grid; grid-template-columns: 1fr 1fr; padding-top: 2px; }
 @media (max-width: 899px) {
@@ -459,7 +470,7 @@ input:focus-visible { outline: none; }
 .tracks td.dur { text-align: right; font-variant-numeric: tabular-nums; }
 .tracks td.num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tracks tr { border-radius: var(--r-control); }
-.tracks tr:not(.disc):hover { background: var(--tile); }
+.tracks tr:not(.disc):hover { background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent); }
 .tracks tr td:first-child { border-radius: var(--r-control) 0 0 var(--r-control); }
 .tracks tr td:last-child { border-radius: 0 var(--r-control) var(--r-control) 0; }
 .row-play { display: none; width: 24px; height: 24px; padding: 0; background: transparent;
@@ -467,7 +478,9 @@ input:focus-visible { outline: none; }
 .row-play .icon { width: 14px; height: 14px; fill: currentColor; }
 .tracks tr:hover .n { display: none; }
 .tracks tr:hover .row-play { display: inline-flex; }
-.tracks tr.playing .title, .tracks tr.playing .num { color: var(--accent); }
+.tracks tr.playing :is(.title, .num) { color: var(--text); font-weight: 600; }
+.tracks tr.playing .title { box-shadow: inset 2px 0 var(--accent); }
+.album-tracks .offline .saved-badge { color: var(--text); }
 .tracks tr.unavailable td { opacity: 0.35; }
 .tracks .guest { margin-left: 8px; }
 .tracks tr.playing .guest { color: var(--muted); }
@@ -502,10 +515,9 @@ input:focus-visible { outline: none; }
    backdrop is the cover's colours as gradients (backdrop.js): a blurred image
    there made scrolling up next stutter. */
 .np-view { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column;
-  --muted: #b7b9c0; --slider-fill: #f5f6f8; --slider-track: #878a92;
-  --np-side-width: 460px; --np-row-hover: 6%;
+  --slider-fill: #f5f6f8; --slider-track: #878a92; --np-side-width: 460px;
   background: var(--bg); outline: none; overflow: hidden; }
-.app.light .np-view { --muted: #4c4c4c; --slider-fill: var(--text); --slider-track: #7d7d7d; }
+.app.light .np-view { --slider-fill: var(--text); --slider-track: #7d7d7d; }
 /* Keep the wash around the cover and fade it into the theme behind the controls. */
 .np-view-backdrop { position: absolute; inset: 0; z-index: 0; pointer-events: none;
   --np-art-fade: 72%; }
@@ -514,7 +526,7 @@ input:focus-visible { outline: none; }
 .np-view-backdrop::after { content: ""; position: absolute; inset: 0;
   background: linear-gradient(to right,
     color-mix(in srgb, var(--bg) var(--np-art-fade), transparent) 12%,
-    color-mix(in srgb, var(--bg) var(--np-safe-fade, 96.64%), transparent)
+    color-mix(in srgb, var(--bg) var(--wash-safe-fade, 96.64%), transparent)
       min(40%, calc(50% - var(--np-side-width) / 2))); }
 /* What's under the view isn't painted while it's open (WebKit otherwise
    repaints it, album backdrop and all, as up next scrolls). Hidden, not
@@ -565,13 +577,13 @@ input:focus-visible { outline: none; }
 .np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
   gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
   content-visibility: auto; contain-intrinsic-size: auto 46px; }
-.np-view-next-row:hover { background: color-mix(in srgb, var(--text) var(--np-row-hover), transparent); }
+.np-view-next-row:hover { background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent); }
 .np-view-next-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-view-next-text .muted { font-size: 12px; }
 .np-view-next-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (max-width: 799px), (max-aspect-ratio: 1/1) {
   /* In the stacked view the details can scroll behind the cover's area. */
-  .np-view-backdrop::after { background: color-mix(in srgb, var(--bg) var(--np-safe-fade, 93%), transparent); }
+  .np-view-backdrop::after { background: color-mix(in srgb, var(--bg) var(--wash-safe-fade, 93%), transparent); }
   .np-view-main { flex-direction: column; justify-content: flex-start; overflow-y: auto; }
   .np-view-art { width: min(50vh, 80vw); }
   .np-view-side { flex: none; width: min(var(--np-side-width), 100%); align-self: center; padding-top: 0; }
