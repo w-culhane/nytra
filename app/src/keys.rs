@@ -218,8 +218,8 @@ pub fn commands(s: &State) -> Vec<Entry> {
     }
     if queue_open && s.queues {
         c.extend([
-            (RemoveQueue, "", "Remove this queue"),
-            (ClearQueues, "", "Clear all queues"),
+            (RemoveQueue, "D", "Remove this queue"),
+            (ClearQueues, "Ctrl+Shift+D", "Clear all queues"),
         ]);
     }
     // Searching and refreshing are the album grid's, as in soltra (its
@@ -456,6 +456,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
     let ctrl = stroke.ctrl && !stroke.alt && !stroke.meta;
     let mut command = if ctrl {
         match key.to_lowercase().as_str() {
+            // Clearing every queue takes the harder chord.
+            "d" if stroke.shift => Some(ClearQueues),
             "f" => Some(Search),
             "," => Some(Settings),
             "d" => Some(PageDown),
@@ -488,6 +490,7 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "A" => Some(PlayNext),
             "[" => Some(PreviousQueue),
             "]" => Some(NextQueue),
+            "D" => Some(RemoveQueue),
             "ContextMenu" => Some(QueueMenu),
             "F10" if stroke.shift => Some(QueueMenu),
             "?" => Some(Help),
@@ -1440,10 +1443,9 @@ mod tests {
             ..queues
         };
         assert!(has(&queues, ClearQueues));
-        assert!(
-            !help_rows(&queues).iter().any(|r| r.1 == "Clear all queues"),
-            "palette only"
-        );
+        let rows = help_rows(&queues);
+        assert!(rows.contains(&("D", "Remove this queue")));
+        assert!(rows.contains(&("Ctrl+Shift+D", "Clear all queues")));
     }
 
     #[test]
@@ -1496,6 +1498,17 @@ mod tests {
         assert_eq!(routes(&press("Enter"), &s), Action::Run(PlaySong));
         assert_eq!(routes(&press("x"), &s), Action::Run(RemoveSong));
         assert_eq!(routes(&press("Delete"), &s), Action::Run(RemoveSong));
+        assert_eq!(routes(&press("D"), &s), Action::Run(RemoveQueue));
+        let chord = Stroke {
+            ctrl: true,
+            ..press("D")
+        };
+        assert_eq!(routes(&chord, &s), Action::Run(ClearQueues));
+        let page_down = Stroke {
+            ctrl: true,
+            ..press("d")
+        };
+        assert_eq!(routes(&page_down, &s), Action::Run(PageDown));
         assert_eq!(routes(&press("J"), &s), Action::Run(MoveSongDown));
         assert_eq!(routes(&press("K"), &s), Action::Run(MoveSongUp));
         // Up and down through the queue; left and right seek, as off the grid.
