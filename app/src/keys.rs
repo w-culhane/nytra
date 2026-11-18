@@ -11,13 +11,14 @@
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
-use player::{Command as Player, PlayerHandle, Repeat as Mode};
+use player::{Command as Player, Place, PlayerHandle, Repeat as Mode};
 use serde::Deserialize;
 use subsonic::Client;
 
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
-use crate::offline::{Background, LibrarySync, Server};
+use crate::offline::{Background, LibrarySync, Offline, Server};
+use crate::queue::{Dest, Menu, Target};
 use crate::volume::Volume;
 use crate::{Library, NowPlaying, Popups, View, use_client, use_player};
 
@@ -31,7 +32,23 @@ pub enum Command {
     Settings,
     Refresh,
     Queue,
+    PreviousQueue,
+    NextQueue,
+    RemoveQueue,
     ClearQueues,
+    /// Add the selection (an album, or a track) to the end of the queue,
+    AddToQueue,
+    /// after the current song,
+    PlayNext,
+    /// or to a new queue.
+    AddToNewQueue,
+    /// The selection's right-click menu (which can add to any queue).
+    QueueMenu,
+    /// The song selected in the queue panel: play it, remove it, move it.
+    PlaySong,
+    RemoveSong,
+    MoveSongDown,
+    MoveSongUp,
     NowPlaying,
     Left,
     Right,
@@ -75,12 +92,17 @@ impl Command {
                 | SeekForward
                 | VolumeUp
                 | VolumeDown
+                | MoveSongDown
+                | MoveSongUp
         )
     }
 }
 
 /// A command, its keys (empty: only in the palette) and what it does.
 pub type Entry = (Command, &'static str, &'static str);
+
+/// The keys that open the selection's menu, as a right-click does.
+const MENU_KEYS: &str = "Menu / Shift+F10";
 
 /// How far one press seeks.
 const SEEK: Duration = Duration::from_secs(10);
@@ -122,6 +144,9 @@ pub struct Stroke {
     /// The focused track row (its index in the album).
     #[serde(default)]
     pub track: Option<usize>,
+    /// The focused queue panel row (its entry).
+    #[serde(default)]
+    pub entry: Option<player::EntryId>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,6 +168,12 @@ pub struct State {
     pub playing: bool,
     /// There are queues to clear (see `Queues::clearable`).
     pub queues: bool,
+    /// More than one queue, to switch between.
+    pub several_queues: bool,
+    /// The queue panel is open: only then do the queue commands apply,
+    pub queue_open: bool,
+    /// and a song in it is selected: the keys work on the queue.
+    pub queue_song: bool,
     /// The now playing view is open.
     pub now_playing: bool,
     pub help: bool,
@@ -156,7 +187,7 @@ pub struct State {
 impl State {
     /// ←/→ (and h/l) seek, unless they move through the album grid.
     fn arrows_seek(&self) -> bool {
-        self.now_playing || self.page != Page::Albums
+        self.now_playing || self.page != Page::Albums || self.queue_song
     }
 }
 
@@ -168,10 +199,20 @@ pub fn commands(s: &State) -> Vec<Entry> {
         (Help, "? / F1", "Keyboard shortcuts"),
         (Palette, ":", "Command palette"),
         (Settings, ", / Ctrl+,", "Settings"),
-        (Queue, "w", "Show / hide queue"),
+        (Queue, "w", "Show / select / hide queue"),
     ];
-    if s.queues {
-        c.push((ClearQueues, "", "Clear all queues"));
+    // Managing the queues is the open panel's: elsewhere they'd be noise.
+    if s.queue_open && s.several_queues {
+        c.extend([
+            (PreviousQueue, "[", "Previous queue"),
+            (NextQueue, "]", "Next queue"),
+        ]);
+    }
+    if s.queue_open && s.queues {
+        c.extend([
+            (RemoveQueue, "", "Remove this queue"),
+            (ClearQueues, "", "Clear all queues"),
+        ]);
     }
     // Searching and refreshing are the album grid's, as in soltra (its
     // library page's): elsewhere they'd be noise.
@@ -190,6 +231,19 @@ pub fn commands(s: &State) -> Vec<Entry> {
         (Last, "G / End", "Scroll to bottom"),
     ];
     match s.page {
+        // Keys go to the queue panel while a song in it is selected.
+        _ if s.queue_song => c.extend([
+            (Down, "j / ↓", "Select next song"),
+            (Up, "k / ↑", "Select previous song"),
+            (First, "gg / Home", "First song"),
+            (Last, "G / End", "Last song"),
+            (PageDown, "Ctrl+D / Page Down", "Next page"),
+            (PageUp, "Ctrl+U / Page Up", "Previous page"),
+            (PlaySong, "Enter", "Play selected song"),
+            (RemoveSong, "x / Delete", "Remove selected song"),
+            (MoveSongDown, "J", "Move selected song down"),
+            (MoveSongUp, "K", "Move selected song up"),
+        ]),
         // The view covers the page, so only it scrolls.
         _ if s.now_playing => c.extend(scroll),
         Page::Albums if s.albums => {
@@ -207,6 +261,10 @@ pub fn commands(s: &State) -> Vec<Entry> {
                 c.extend([
                     (Open, "Enter", "Open selected album"),
                     (Play, "p", "Play selected album"),
+                    (AddToQueue, "a", "Add selected album to queue"),
+                    (PlayNext, "A", "Play selected album next"),
+                    (AddToNewQueue, "", "Add selected album to a new queue"),
+                    (QueueMenu, MENU_KEYS, "Queue options for selected album"),
                 ]);
             }
             c.extend([
@@ -225,7 +283,19 @@ pub fn commands(s: &State) -> Vec<Entry> {
                 (PageUp, "Ctrl+U / Page Up", "Previous page"),
             ]);
             if s.track_selected {
-                c.push((Open, "Enter", "Play from selected track"));
+                c.extend([
+                    (Open, "Enter", "Play from selected track"),
+                    (AddToQueue, "a", "Add selected track to queue"),
+                    (PlayNext, "A", "Play selected track next"),
+                    (AddToNewQueue, "", "Add selected track to a new queue"),
+                    (QueueMenu, MENU_KEYS, "Queue options for selected track"),
+                ]);
+            } else {
+                c.extend([
+                    (AddToQueue, "a", "Add album to queue"),
+                    (PlayNext, "A", "Play album next"),
+                    (AddToNewQueue, "", "Add album to a new queue"),
+                ]);
             }
             c.extend([
                 (Play, "p", "Play album"),
@@ -298,7 +368,27 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
                 SeekBack if s.arrows_seek() => Some(("h/l / ←→", "Seek ±10 seconds")),
                 SeekBack => Some(("Shift+←→", "Seek ±10 seconds")),
                 VolumeUp => Some(("+ / -", "Volume up / down")),
+                PreviousQueue => Some(("[ / ]", "Previous / next queue")),
+                NextQueue => None,
                 _ => Some((keys, label)),
+            }),
+    );
+    // With the queue panel open, its own keys, as if a song in it were selected.
+    if !s.queue_open {
+        return rows;
+    }
+    let queue = State {
+        queue_song: true,
+        ..s.clone()
+    };
+    rows.extend(
+        commands(&queue)
+            .into_iter()
+            .filter_map(|(command, keys, _)| match command {
+                PlaySong => Some((keys, "Play selected song in queue")),
+                RemoveSong => Some((keys, "Remove selected song from queue")),
+                MoveSongDown => Some(("J / K", "Move selected song down / up")),
+                _ => None,
             }),
     );
     rows
@@ -380,6 +470,16 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
     if command.is_none() && plain && !stroke.editing {
         let arrows_seek = s.arrows_seek();
         command = match key {
+            "Enter" if s.queue_song => Some(PlaySong),
+            "x" | "Delete" if s.queue_song => Some(RemoveSong),
+            "J" if s.queue_song => Some(MoveSongDown),
+            "K" if s.queue_song => Some(MoveSongUp),
+            "a" => Some(AddToQueue),
+            "A" => Some(PlayNext),
+            "[" => Some(PreviousQueue),
+            "]" => Some(NextQueue),
+            "ContextMenu" => Some(QueueMenu),
+            "F10" if stroke.shift => Some(QueueMenu),
             "?" => Some(Help),
             ":" => Some(Palette),
             "/" => Some(Search),
@@ -441,6 +541,14 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
 struct Selection {
     album: Option<String>,
     track: Option<usize>,
+    entry: Option<player::EntryId>,
+}
+
+/// What the add commands act on: an album, or one of its tracks (by index).
+#[derive(Debug, Clone, PartialEq)]
+enum Pick {
+    Album(String),
+    Track(String, usize),
 }
 
 /// Keyboard state for the signed-in shell (provided by `views::Shell`).
@@ -478,6 +586,7 @@ struct Ctx {
     queue_open: Signal<bool>,
     volume: Signal<Volume>,
     menus: crate::queue::Menus,
+    toasts: crate::queue::Toasts,
     popups: Popups,
     server: Server,
     sync: LibrarySync,
@@ -498,6 +607,7 @@ fn use_ctx() -> Ctx {
         queue_open: use_context::<crate::queue::QueueOpen>().0,
         volume: use_context(),
         menus: use_context(),
+        toasts: use_context(),
         popups: use_context(),
         server: use_context(),
         sync: use_context(),
@@ -535,6 +645,9 @@ impl Ctx {
                 && !get!(self.sync.state).running(),
             playing: get!(self.np).track.is_some(),
             queues: get!(self.queues).clearable(get!(self.np).queue.len()),
+            several_queues: get!(self.queues).slots().len() > 1,
+            queue_open: *get!(self.queue_open),
+            queue_song: selection.entry.is_some() && *get!(self.queue_open),
             now_playing: *get!(self.np_open),
             help: *get!(self.keys.help),
             palette: get!(self.keys.palette).is_some(),
@@ -550,6 +663,7 @@ impl Ctx {
             keys.selection.set(Selection {
                 album: stroke.album.clone(),
                 track: stroke.track,
+                entry: stroke.entry,
             });
         }
         let g_recent = keys.pending_g.take().is_some_and(|at| at.elapsed() < GG);
@@ -562,6 +676,82 @@ impl Ctx {
             Action::ScrollHelp(dy) => js(format!(
                 "document.querySelector('.keys-help .keys-rows')?.scrollBy(0, {dy});"
             )),
+        }
+    }
+
+    /// What the add commands act on: the selected album in the grid; on an
+    /// album page, the selected track, or else the album.
+    fn pick(&self, state: &State, selection: &Selection) -> Option<Pick> {
+        if state.now_playing || state.queue_song {
+            return None;
+        }
+        match (state.page, &*self.view.peek()) {
+            (Page::Albums, _) => selection.album.clone().map(Pick::Album),
+            (Page::Album, View::Album(id)) => Some(match selection.track {
+                Some(i) => Pick::Track(id.clone(), i),
+                None => Pick::Album(id.clone()),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Adds `pick` to `dest`, or with `None`, opens its menu at the selection
+    /// (as right-clicking it would).
+    async fn add(self, pick: Pick, dest: Option<Dest>) {
+        let target = match pick {
+            Pick::Album(id) => {
+                let name = match &*self.catalog.peek() {
+                    Catalog::Ready(albums) => albums.iter().find(|a| a.id == id).map(|a| a.name.clone()),
+                    _ => None,
+                };
+                Target::Album {
+                    name: name.unwrap_or_else(|| "album".into()),
+                    id,
+                }
+            }
+            Pick::Track(id, i) => {
+                let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+                let album = crate::offline::load_album(&self.client, &offline, Some(self.server), &id).await;
+                let album = match album {
+                    Ok(a) => a,
+                    Err(e) => {
+                        return crate::show_popup(
+                            self.popups,
+                            crate::Popup::load("Couldn't load this album", &e),
+                        );
+                    }
+                };
+                let Some(song) = album.song.get(i) else {
+                    return;
+                };
+                Target::Tracks {
+                    tracks: crate::offline::to_tracks(&self.client, &offline, std::slice::from_ref(song)),
+                    name: song.title.clone(),
+                }
+            }
+        };
+        match dest {
+            Some(dest) => {
+                crate::queue::add(self.client, self.player, self.popups, self.toasts, target, dest)
+                    .await;
+            }
+            None => {
+                // Where the selection is: by its left edge, halfway down.
+                let at = dioxus::document::eval(
+                    "const r = document.activeElement?.getBoundingClientRect(); \
+                     return r ? [r.left + Math.min(r.width / 2, 48), r.top + r.height / 2] : [64, 64];",
+                )
+                .join::<(f64, f64)>()
+                .await
+                .unwrap_or((64.0, 64.0));
+                js("window.__keys.menuOpened();");
+                let mut menus = self.menus.0;
+                menus.set(Some(Menu {
+                    x: at.0,
+                    y: at.1,
+                    target,
+                }));
+            }
         }
     }
 
@@ -602,6 +792,9 @@ impl Ctx {
                     self.close_layers(if state.help { "#keys-help-toggle" } else { "" });
                 } else if menu.peek().is_some() {
                     menu.set(None);
+                } else if state.queue_song {
+                    // Out of the queue panel, back to the page.
+                    js("window.__keys.leaveQueue();");
                 } else if state.now_playing {
                     np_open.set(false);
                 } else {
@@ -652,8 +845,77 @@ impl Ctx {
                 self.catalog,
                 self.popups,
             )),
-            Queue => queue_open.toggle(),
+            // Opens the panel with the current song selected; with the panel
+            // open, selects it; with a song in it selected (or nothing to
+            // select), closes it.
+            Queue => {
+                if !state.queue_open {
+                    queue_open.set(true);
+                    js("window.__keys.enterQueue();");
+                } else if state.queue_song || self.np.peek().queue.is_empty() {
+                    queue_open.set(false);
+                    if state.queue_song {
+                        js("window.__keys.leaveQueue();");
+                    }
+                } else {
+                    js("window.__keys.enterQueue();");
+                }
+            }
+            PreviousQueue | NextQueue => {
+                let step = if command == NextQueue { 1 } else { -1 };
+                let to = self.queues.peek().neighbour(step);
+                if let Some(id) = to {
+                    crate::queues::switch_to(id);
+                }
+            }
+            RemoveQueue => crate::queues::remove(self.queues.peek().active()),
             ClearQueues => crate::queues::clear_all(),
+            AddToQueue | PlayNext | AddToNewQueue | QueueMenu => {
+                let Some(pick) = self.pick(&state, &selection) else {
+                    return;
+                };
+                let dest = match command {
+                    AddToQueue => Some(Dest::Played(Place::End)),
+                    PlayNext => Some(Dest::Played(Place::Next)),
+                    AddToNewQueue => Some(Dest::New),
+                    _ => None,
+                };
+                spawn(self.clone().add(pick, dest));
+            }
+            PlaySong | RemoveSong | MoveSongDown | MoveSongUp => {
+                let Some(id) = selection.entry else {
+                    return;
+                };
+                let queue = self.np.peek().queue.clone();
+                let entries = queue.entries();
+                let Some(at) = entries.iter().position(|e| e.id == id) else {
+                    return;
+                };
+                match command {
+                    PlaySong => player.send(Player::Jump(id)),
+                    RemoveSong => {
+                        // The selection moves on to the next song (or the one
+                        // before, at the end).
+                        let next = entries.get(at + 1).or(at.checked_sub(1).and_then(|i| entries.get(i)));
+                        player.send(Player::Remove(vec![id]));
+                        match next {
+                            Some(e) => js(format!("window.__keys.focusEntry({}, -1);", e.id)),
+                            None => js("window.__keys.leaveQueue();"),
+                        }
+                    }
+                    _ => {
+                        let to = if command == MoveSongDown {
+                            (at + 1).min(entries.len() - 1)
+                        } else {
+                            at.saturating_sub(1)
+                        };
+                        if to != at {
+                            player.send(Player::Move { id, to });
+                            js(format!("window.__keys.focusEntry({id}, {to});"));
+                        }
+                    }
+                }
+            }
             NowPlaying => np_open.toggle(),
             Left => nav("left"),
             Right => nav("right"),
@@ -1134,6 +1396,11 @@ mod tests {
             queues: true,
             ..grid()
         };
+        assert!(!has(&queues, ClearQueues), "the queue panel hidden");
+        let queues = State {
+            queue_open: true,
+            ..queues
+        };
         assert!(has(&queues, ClearQueues));
         assert!(
             !help_rows(&queues).iter().any(|r| r.1 == "Clear all queues"),
@@ -1178,5 +1445,95 @@ mod tests {
             .collect();
         assert_eq!(found, [ReverseSort]);
         assert_eq!(palette_commands(&s, "").len(), commands(&s).len());
+    }
+
+    #[test]
+    fn queue_keys_work_on_the_selected_song() {
+        let s = State {
+            queue_open: true,
+            queue_song: true,
+            playing: true,
+            ..grid()
+        };
+        assert_eq!(routes(&press("Enter"), &s), Action::Run(PlaySong));
+        assert_eq!(routes(&press("x"), &s), Action::Run(RemoveSong));
+        assert_eq!(routes(&press("Delete"), &s), Action::Run(RemoveSong));
+        assert_eq!(routes(&press("J"), &s), Action::Run(MoveSongDown));
+        assert_eq!(routes(&press("K"), &s), Action::Run(MoveSongUp));
+        // Up and down through the queue; left and right seek, as off the grid.
+        assert_eq!(routes(&press("j"), &s), Action::Run(Down));
+        assert_eq!(routes(&press("l"), &s), Action::Run(SeekForward));
+        // Moving holds; removing doesn't.
+        let held = |key: &str| Stroke {
+            repeat: true,
+            ..press(key)
+        };
+        assert_eq!(routes(&held("J"), &s), Action::Run(MoveSongDown));
+        assert_eq!(routes(&held("x"), &s), Action::Nothing);
+        let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
+        for c in [PlaySong, RemoveSong, MoveSongDown, MoveSongUp] {
+            assert!(has(&s, c), "{c:?}");
+            assert!(!has(&grid(), c), "{c:?} without a song selected");
+        }
+        // The page's own keys wait until you leave the queue.
+        assert!(!has(&s, Left) && !has(&s, Sort) && !has(&s, AddToQueue));
+        // Off the queue, Enter and the capitals are the page's again.
+        assert_eq!(routes(&press("Enter"), &grid()), Action::Run(Open));
+        assert_eq!(routes(&press("K"), &grid()), Action::Nothing);
+    }
+
+    #[test]
+    fn adding_and_switching_queues() {
+        let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
+        let s = grid();
+        assert_eq!(routes(&press("a"), &s), Action::Run(AddToQueue));
+        assert_eq!(routes(&press("A"), &s), Action::Run(PlayNext));
+        assert_eq!(routes(&press("ContextMenu"), &s), Action::Run(QueueMenu));
+        let shift_f10 = Stroke {
+            shift: true,
+            ..press("F10")
+        };
+        assert_eq!(routes(&shift_f10, &s), Action::Run(QueueMenu));
+        assert_eq!(routes(&press("F10"), &s), Action::Nothing);
+        assert_eq!(routes(&press("["), &s), Action::Run(PreviousQueue));
+        assert_eq!(routes(&press("]"), &s), Action::Run(NextQueue));
+        // Adding needs a selection in the grid; an album page always has its album.
+        assert!(!has(&s, AddToQueue) && !has(&s, QueueMenu));
+        let selected = State {
+            album_selected: true,
+            ..grid()
+        };
+        for c in [AddToQueue, PlayNext, AddToNewQueue, QueueMenu] {
+            assert!(has(&selected, c), "{c:?}");
+        }
+        let album = State {
+            page: Page::Album,
+            ..grid()
+        };
+        assert!(has(&album, AddToQueue) && !has(&album, QueueMenu));
+        // Managing queues needs the panel open, and switching another queue;
+        // removing, something to remove.
+        assert!(!has(&s, NextQueue) && !has(&s, RemoveQueue));
+        let hidden = State {
+            several_queues: true,
+            queues: true,
+            ..grid()
+        };
+        for c in [PreviousQueue, NextQueue, RemoveQueue, ClearQueues] {
+            assert!(!has(&hidden, c), "{c:?} with the panel hidden");
+        }
+        let rows = help_rows(&hidden);
+        assert!(!rows.iter().any(|r| r.0 == "[ / ]" || r.0 == "J / K" || r.0 == "x / Delete"));
+        assert!(rows.contains(&("a", "Add selected album to queue")));
+        let shown = State {
+            queue_open: true,
+            ..hidden
+        };
+        assert!(has(&shown, PreviousQueue) && has(&shown, NextQueue));
+        assert!(has(&shown, RemoveQueue) && has(&shown, ClearQueues));
+        let rows = help_rows(&shown);
+        assert!(rows.contains(&("[ / ]", "Previous / next queue")));
+        assert!(rows.contains(&("J / K", "Move selected song down / up")));
+        assert!(rows.contains(&("x / Delete", "Remove selected song from queue")));
     }
 }

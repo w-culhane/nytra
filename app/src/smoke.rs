@@ -566,6 +566,7 @@ async fn scenario() -> Result<(), String> {
     queue_remembered().await?;
     several_queues().await?;
     clear_all_queues().await?;
+    queue_keys().await?;
     now_playing_view().await?;
     playback_error().await?;
     refresh_in_background().await?;
@@ -579,6 +580,15 @@ async fn scenario() -> Result<(), String> {
 async fn press(key: &str) -> Result<bool, String> {
     eval::<bool>(&format!(
         "const e = new KeyboardEvent('keydown', {{key: {key:?}, bubbles: true, cancelable: true}}); \
+         (document.activeElement ?? document.body).dispatchEvent(e); return e.defaultPrevented;"
+    ))
+    .await
+}
+
+/// As [`press`], with Shift held (which is what makes `J` a capital).
+async fn press_shift(key: &str) -> Result<bool, String> {
+    eval::<bool>(&format!(
+        "const e = new KeyboardEvent('keydown', {{key: {key:?}, shiftKey: true, bubbles: true, cancelable: true}}); \
          (document.activeElement ?? document.body).dispatchEvent(e); return e.defaultPrevented;"
     ))
     .await
@@ -1499,6 +1509,171 @@ async fn clear_all_queues() -> Result<(), String> {
         return Err("playing after clearing started another queue".into());
     }
     Ok(())
+}
+
+/// The queue from the keyboard (keys.rs): `w` selects the current song in the
+/// panel, j/k move through it, J/K move a song, x removes one, Enter plays
+/// one, Escape goes back to the page. There, `a` / `A` add the album / the
+/// selected track, Shift+F10 opens a track's menu, and `]` / `[` switch
+/// queues. Starts and ends on an album page, playing.
+async fn queue_keys() -> Result<(), String> {
+    use dioxus::prelude::*;
+
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
+    let ids = move || -> Vec<u64> { now_playing.peek().queue.entries().iter().map(|e| e.id).collect() };
+    // Polls `done` (state, not the page) until true.
+    async fn wait_until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
+        let start = std::time::Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err(format!("timed out: {what}"));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+    const FOCUSED: &str = "Number(document.activeElement?.closest?.('.queue-panel .queue-row')?.dataset.entry ?? -1)";
+    let focused = || async { eval::<i64>(&format!("return {FOCUSED};")).await };
+
+    eval::<bool>("document.activeElement?.blur(); return true;").await?;
+    press("w").await?;
+    wait_for(
+        "w: the panel open, the current song selected",
+        "document.activeElement?.matches('.queue-panel .queue-row.current')",
+    )
+    .await?;
+    let first = focused().await?;
+    press("j").await?;
+    wait_for("j: the next song selected", &format!("{FOCUSED} !== {first} && {FOCUSED} >= 0")).await?;
+    let song = focused().await? as u64;
+    let at = ids().iter().position(|&i| i == song).ok_or("selected song not in the queue")?;
+    if at + 2 >= ids().len() {
+        return Err("too few songs after the current one to move".into());
+    }
+
+    press_shift("J").await?;
+    wait_until("J: the song moved down", || ids().get(at + 1) == Some(&song)).await?;
+    wait_for("J: still selected", &format!("{FOCUSED} === {song}")).await?;
+    shot("04l-queue-keys").await?;
+    press_shift("K").await?;
+    wait_until("K: the song moved back up", || ids().get(at) == Some(&song)).await?;
+    wait_for("K: still selected", &format!("{FOCUSED} === {song}")).await?;
+
+    let after = ids()[at + 1];
+    press("x").await?;
+    wait_until("x: the song removed", || !ids().contains(&song)).await?;
+    wait_for("x: the next song selected", &format!("{FOCUSED} === {after}")).await?;
+    press("Enter").await?;
+    wait_until("Enter: the selected song playing", || {
+        let np = now_playing.peek();
+        np.queue.current().is_some_and(|e| e.id == after)
+    })
+    .await?;
+
+    press("Escape").await?;
+    wait_for(
+        "Escape: back out of the panel",
+        "!document.activeElement?.closest?.('.queue-panel')",
+    )
+    .await?;
+
+    // On the album page: a adds the album, A plays the selected track next.
+    eval::<bool>("document.activeElement?.blur(); return true;").await?;
+    let tracks = eval::<usize>("return document.querySelectorAll('.tracks tr[data-track]').length;").await?;
+    let len = ids().len();
+    press("a").await?;
+    wait_until("a: the album added", || ids().len() == len + tracks).await?;
+    wait_for(
+        "a: says so",
+        "document.querySelector('.toast')?.textContent.startsWith('Added to queue:')",
+    )
+    .await?;
+    eval::<bool>("document.querySelector('.tracks tr[data-track]').focus(); return true;").await?;
+    let len = ids().len();
+    press_shift("A").await?;
+    wait_until("A: the track added", || ids().len() == len + 1).await?;
+    wait_for(
+        "A: says so",
+        "document.querySelector('.toast')?.textContent.startsWith('Playing next:')",
+    )
+    .await?;
+    press_shift("F10").await?;
+    wait_for(
+        "Shift+F10: the track's menu, focused",
+        "document.activeElement?.closest?.('.context-menu .play-next-item')",
+    )
+    .await?;
+    shot("04m-queue-menu-key").await?;
+    press("Escape").await?;
+    wait_for(
+        "menu closed, the track selected again",
+        "!document.querySelector('.context-menu') && document.activeElement?.dataset?.track === '0'",
+    )
+    .await?;
+
+    // A second queue from the palette, then ] and [ go round them.
+    let first_queue = queues.peek().active();
+    press(":").await?;
+    wait_for("palette", "document.activeElement?.id === 'command-query'").await?;
+    eval::<bool>(
+        "const q = document.getElementById('command-query'); q.value = 'new queue'; \
+         q.dispatchEvent(new Event('input', {bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for(
+        "the palette offering a new queue",
+        "[...document.querySelectorAll('.keys-palette-row span')].map(s => s.textContent)\
+            .join() === 'Add selected track to a new queue'",
+    )
+    .await?;
+    press("Enter").await?;
+    wait_until("a second queue", || queues.peek().slots().len() == 2).await?;
+    let second = queues
+        .peek()
+        .slots()
+        .iter()
+        .map(|s| s.id)
+        .find(|&id| id != first_queue)
+        .ok_or("no second queue")?;
+    press("]").await?;
+    wait_until("]: the second queue played", || {
+        queues.peek().active() == second && queues.peek().settled()
+    })
+    .await?;
+    press("[").await?;
+    wait_until("[: the first queue played again", || {
+        queues.peek().active() == first_queue && queues.peek().settled()
+    })
+    .await?;
+
+    // With the panel hidden, the queue keys do nothing, and help leaves them out.
+    click(".np-volume .queue-toggle").await?;
+    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+    press("]").await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    if queues.peek().active() != first_queue {
+        return Err("] switched queues with the queue panel hidden".into());
+    }
+    press("?").await?;
+    wait_for("help", "document.querySelector('.keys-help .keys-rows')").await?;
+    let rows = eval::<Vec<String>>(
+        "return [...document.querySelectorAll('.keys-help .keys-row span')].map(s => s.textContent);",
+    )
+    .await?;
+    for label in ["Previous / next queue", "Move selected song down / up"] {
+        if rows.iter().any(|r| r == label) {
+            return Err(format!("help lists \"{label}\" with the queue panel hidden"));
+        }
+    }
+    press("Escape").await?;
+    wait_for("help closed", "!document.querySelector('.keys-help')").await?;
+    crate::queues::remove(second);
+    wait_until("the second queue removed", || queues.peek().slots().len() == 1).await?;
+    wait_until("still playing", || {
+        now_playing.peek().state == player::PlaybackState::Playing
+    })
+    .await
 }
 
 /// The bar's cover opens the now playing view over the page: the song, and up

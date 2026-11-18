@@ -69,9 +69,9 @@ pub fn use_menus() -> Menus {
     use_context::<Menus>()
 }
 
-/// Where a menu adds to.
+/// Where a menu (or a key) adds to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Dest {
+pub enum Dest {
     /// The queue played, at this place.
     Played(Place),
     /// The end of this (parked) queue.
@@ -81,7 +81,7 @@ enum Dest {
 }
 
 /// Adds `target` to `dest`, saying so (or why not).
-async fn add(
+pub async fn add(
     client: Client,
     player: PlayerHandle,
     popups: Popups,
@@ -485,6 +485,8 @@ fn QueueRow(
     rsx! {
         li { class: "queue-row {class} {mark}",
             "data-entry": "{id}",
+            // Selectable from the keyboard (keys.rs), not a Tab stop.
+            tabindex: "-1",
             onmounted: move |e| async move {
                 // Bring the current entry into view when the panel opens or
                 // the queue is replaced.

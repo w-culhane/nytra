@@ -264,6 +264,10 @@ input:focus-visible { outline: none; }
 .queue-row .remove { width: 24px; height: 24px; opacity: 0; }
 .queue-row .remove .icon { width: 14px; height: 14px; }
 .queue-row:hover :is(.grip, .remove), .queue-row .remove:focus-visible { opacity: 1; }
+/* Selected from the keyboard (keys.rs). */
+.queue-row:focus { outline: none; }
+:is(.queue-row:focus-visible, .keyboard .queue-row:focus) { background: var(--tile);
+  box-shadow: inset 0 0 0 2px var(--accent); }
 .queue-body.dragging, .queue-body.dragging * { cursor: grabbing; }
 .queue-body.dragging .queue-row:hover { background: transparent; }
 .queue-body.dragging .queue-row :is(.grip, .remove) { opacity: 0; }

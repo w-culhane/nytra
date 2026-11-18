@@ -5,12 +5,13 @@
 // control uses itself (typing, Enter on a button, arrows on a slider), or one
 // a page handler already took (Escape closing a menu), is left alone.
 //
-// The selection is the focused album card or track row: moving it, and
-// scrolling, happen here, where the layout is.
+// The selection is the focused album card or track row, or a song in the
+// queue panel: moving it, and scrolling, happen here, where the layout is.
 (() => {
   // Keep these in step with `route` in keys.rs.
   const PLAIN = new Set(['?', ':', '/', ',', '<', '>', '+', '=', '-', ' ',
     'q', 'w', 'r', 'n', 'p', 's', 'S', 'm', 'h', 'j', 'k', 'l', 'g', 'G',
+    'a', 'A', 'x', 'J', 'K', '[', ']', 'Delete', 'ContextMenu', 'F10',
     'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
     'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F5']);
   const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r']);
@@ -20,6 +21,7 @@
     + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
   const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
   const ITEM = '.grid .card[data-album], .tracks tr[data-track]';
+  const SONG = '.queue-panel .queue-row[data-entry]';
 
   const keys = window.__keys = { sink: null, last: null, saved: null };
 
@@ -50,12 +52,14 @@
     // WebKit would ring focus that a script moved.
     document.documentElement.classList.add('keyboard');
     const track = t.closest('.tracks tr[data-track]');
+    const song = t.closest(SONG);
     keys.sink({
       key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
       repeat: e.repeat, editing, search, control,
       overlay: !!t.closest('.context-menu, .dropdown.open'),
       album: t.closest('.grid .card[data-album]')?.dataset.album ?? null,
       track: track ? Number(track.dataset.track) : null,
+      entry: song ? Number(song.dataset.entry) : null,
     });
   });
 
@@ -85,13 +89,13 @@
     el.scrollIntoView({ block: 'nearest' });
   };
 
-  // Moves the selection through `items`, `cols` to a row.
-  const pick = (items, dir) => {
+  // Moves the selection through `items` (matching `sel`), `cols` to a row.
+  const pick = (items, dir, sel = ITEM) => {
     const n = items.length;
     const top = rect(items[0]).top;
     let cols = 1;
     while (cols < n && rect(items[cols]).top === top) cols++;
-    const cur = items.indexOf(document.activeElement?.closest?.(ITEM));
+    const cur = items.indexOf(document.activeElement?.closest?.(sel));
     if (cur < 0) {
       // Nothing selected: start where you were, if that's in view, else at
       // the first in view. Which way the key points doesn't matter yet.
@@ -129,6 +133,9 @@
   // Moves the selection, or scrolls where there's nothing to select.
   // dir: left, right, up, down, pageup, pagedown, first, last.
   keys.nav = dir => {
+    if (document.activeElement?.closest?.(SONG)) {
+      return pick([...document.querySelectorAll(SONG)], dir, SONG);
+    }
     const np = document.querySelector('.np-view');
     if (np) {
       return scroll(scroller(np.querySelector('.np-view-next ol'), np.querySelector('.np-view-main')), dir);
@@ -162,6 +169,57 @@
     attempt();
   };
   keys.focusAlbum = id => keys.focus(`.grid .card[data-album="${CSS.escape(id)}"]`);
+
+  // Into the queue panel (opening, maybe, so it may not be on the page yet):
+  // selects the current song, else the first. Remembers where focus was.
+  keys.enterQueue = () => {
+    const el = document.activeElement;
+    if (!el?.closest?.('.queue-panel')) keys.beforeQueue = el && el !== document.body ? el : null;
+    let tries = 0;
+    const attempt = () => {
+      const row = document.querySelector('.queue-panel .queue-row.current')
+        ?? document.querySelector(SONG);
+      if (row) select(row);
+      else if (tries++ < 30) setTimeout(attempt, 16);
+    };
+    attempt();
+  };
+  // Back to where focus was before the queue panel, or the page's selection.
+  keys.leaveQueue = () => {
+    const el = keys.beforeQueue?.isConnected ? keys.beforeQueue
+      : keys.last?.isConnected ? keys.last : null;
+    keys.beforeQueue = null;
+    if (el) el.focus({ preventScroll: true });
+    else document.activeElement?.blur();
+  };
+  // A menu opened from the keyboard: once it closes (picked from or not), the
+  // selection it was opened on gets focus back, unless something else took it.
+  keys.menuOpened = () => {
+    const from = document.activeElement;
+    if (!from || from === document.body) return;
+    let seen = false;
+    const watch = setInterval(() => {
+      const menu = document.querySelector('.context-menu');
+      if (menu) return void (seen = true);
+      if (!seen) return;
+      clearInterval(watch);
+      const now = document.activeElement;
+      if (from.isConnected && (!now || now === document.body)) from.focus({ preventScroll: true });
+    }, 50);
+    setTimeout(() => { if (!seen) clearInterval(watch); }, 2000);
+  };
+  // Selects queue entry `id` once the list has it at index `at` (-1: anywhere),
+  // after a move or a removal re-renders it.
+  keys.focusEntry = (id, at) => {
+    let tries = 0;
+    const attempt = () => {
+      const rows = [...document.querySelectorAll(SONG)];
+      const i = rows.findIndex(r => Number(r.dataset.entry) === id);
+      if (i >= 0 && (at < 0 || i === at)) select(rows[i]);
+      else if (tries++ < 30) setTimeout(attempt, 16);
+    };
+    attempt();
+  };
 
   // Around the help pane and the palette: back to what had focus before.
   keys.save = () => {

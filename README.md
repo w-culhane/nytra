@@ -30,8 +30,10 @@ cargo run            # or: dx serve --package nytra
 Keyboard shortcuts follow soltra's: `?` (or the toolbar's help button) lists
 the ones that apply where you are, and `:` opens a command palette. hjkl or the
 arrows move through the albums (j/k through an album's tracks), Enter opens or
-plays, Space plays and pauses, Esc goes back. They're defined once, in
-`app/src/keys.rs`.
+plays, Space plays and pauses, Esc goes back. `a` / `A` add the selection to
+the queue / play it next. `w` opens the queue panel and selects the current
+song, where j/k move through it, J/K move a song, x removes one and Enter plays
+one; with the panel open, `[` / `]` switch queues. They're defined once, in `app/src/keys.rs`.
 
 On Linux, Nytra appears in desktop media controls under `Nytra`. Media keys
 and MPRIS clients such as `playerctl --player=nytra` can control the active

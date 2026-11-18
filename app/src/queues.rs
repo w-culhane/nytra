@@ -279,6 +279,17 @@ impl Queues {
         }
     }
 
+    /// The queue `step` places from the one played in the switcher's order
+    /// (wrapping round), skipping any not ready to switch to. `None` with
+    /// only one queue.
+    pub fn neighbour(&self, step: isize) -> Option<QueueId> {
+        let n = self.slots.len() as isize;
+        let at = self.slots.iter().position(|s| s.id == self.active)? as isize;
+        (1..n)
+            .map(|k| self.slots[(at + step.signum() * k).rem_euclid(n) as usize].id)
+            .find(|&id| self.can_switch_to(id))
+    }
+
     /// Whether there's anything for [`Queues::clear_all`] to clear, with
     /// `played_len` songs in the queue played.
     pub fn clearable(&self, played_len: usize) -> bool {
@@ -585,6 +596,24 @@ mod tests {
         assert_eq!(qs.get(b).unwrap().parked.as_ref().unwrap().queue.len(), 5);
         assert!(!qs.add_to_parked(a, more), "the played one isn't parked");
         assert_eq!(names(&qs), ["Queue", "Help!"]);
+    }
+
+    #[test]
+    fn neighbours_wrap_round() {
+        let mut qs = Queues::new();
+        assert_eq!(qs.neighbour(1), None);
+        let first = qs.active();
+        let second = start(&mut qs, "B", "album:b", 1);
+        let third = start(&mut qs, "C", "album:c", 1);
+        assert_eq!(qs.neighbour(1), Some(first));
+        assert_eq!(qs.neighbour(-1), Some(second));
+        // One not handed back yet is skipped.
+        let (token, _) = qs.switch_to(first).unwrap();
+        assert_eq!(qs.neighbour(-1), Some(second));
+        qs.switched_out(token, parked(1), Duration::ZERO);
+        qs.queue_seen();
+        assert_eq!(qs.neighbour(1), Some(second));
+        assert_eq!(qs.neighbour(-1), Some(third));
     }
 
     #[test]
