@@ -597,7 +597,7 @@ input:focus-visible { outline: none; }
 .np-view-side { flex: 0 1 var(--np-side-width); min-width: 0; align-self: stretch; display: flex; flex-direction: column;
   gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
 .np-view-song { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.15;
+.np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.26;
   overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; }
 .np-view-artist { font-size: 18px; }
