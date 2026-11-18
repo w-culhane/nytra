@@ -25,7 +25,10 @@ use subsonic::{Album, AlbumWithSongs, Client, Song};
 use tokio::io::AsyncWriteExt;
 
 mod sync;
-pub use sync::{Changes, FileReport, MetadataReport, SyncOptions, SyncProgress, Usage};
+pub use sync::{
+    Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions,
+    SyncProgress, TrackDownload, Usage,
+};
 
 const APP: &str = "nytra";
 /// Bumped whenever the schema changes; see [`migrate`].
@@ -139,6 +142,16 @@ pub fn encoding(song: &Song, kbps: u32) -> Encoding {
     }
 }
 
+fn estimated_media_bytes(song: &Song, encoding: &Encoding, kbps: u32) -> Option<u64> {
+    let bytes = if encoding.format == "raw" {
+        song.size?
+    } else {
+        // Convert kilobits per second and duration into bytes.
+        (u64::from(song.duration?) * 125).checked_mul(u64::from(kbps))?
+    };
+    (bytes > 0).then_some(bytes)
+}
+
 /// A file name for `song_id` that is safe on any filesystem.
 fn file_stem(song_id: &str) -> String {
     if !song_id.is_empty()
@@ -228,14 +241,20 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// Streams a media response into `path`, via a temporary file that is renamed
 /// once complete. Returns the size.
-async fn save_media(mut resp: subsonic::Response, path: &Path) -> Result<u64> {
+async fn save_media(
+    mut resp: subsonic::Response,
+    path: &Path,
+    on_bytes: impl Fn(u64),
+) -> Result<u64> {
     let part = part_path(path);
     let mut file = tokio::fs::File::create(&part).await?;
     let mut bytes = 0u64;
     let written = async {
         while let Some(chunk) = resp.chunk().await.map_err(subsonic::Error::from)? {
+            let len = chunk.len() as u64;
+            on_bytes(len);
             file.write_all(&chunk).await?;
-            bytes += chunk.len() as u64;
+            bytes += len;
         }
         file.sync_all().await?;
         Ok::<_, Error>(())
@@ -457,27 +476,31 @@ impl Store {
         let resp = client
             .media(client.cover_art_url(cover_id, size).as_str())
             .await?;
-        save_media(resp, &path).await?;
+        save_media(resp, &path, |_| {}).await?;
         Ok(path)
     }
 
     /// Keeps the album's cover with the synced library (taken from the cache
     /// if it's there).
-    async fn pin_cover(&self, client: &Client, cover_id: &str) -> Result<()> {
+    async fn pin_cover(
+        &self,
+        client: &Client,
+        cover_id: &str,
+        on_bytes: impl Fn(u64),
+    ) -> Result<u64> {
         let name = Self::cover_name(cover_id, PINNED_COVER_SIZE);
         let pinned = self.covers.join(&name);
         if pinned.is_file() {
-            return Ok(());
+            return Ok(0);
         }
         let cached = self.cover_cache.join(&name);
         if std::fs::rename(&cached, &pinned).is_ok() {
-            return Ok(());
+            return Ok(std::fs::metadata(&pinned).map_or(0, |m| m.len()));
         }
         let resp = client
             .media(client.cover_art_url(cover_id, PINNED_COVER_SIZE).as_str())
             .await?;
-        save_media(resp, &pinned).await?;
-        Ok(())
+        save_media(resp, &pinned, on_bytes).await
     }
 
     /// The cover of a saved album, e.g. to stand in for a song's own cover.
@@ -529,12 +552,19 @@ impl Store {
         album_id: &str,
         song: &Song,
         kbps: u32,
+        on_progress: impl Fn(Option<DownloadSize>, u64),
     ) -> Result<u64> {
         let enc = encoding(song, kbps);
         let name = format!("{}.{}", file_stem(&song.id), enc.ext);
         let url = client.transcoded_url(&song.id, enc.format, kbps);
         let resp = client.media(url.as_str()).await?;
-        let bytes = save_media(resp, &self.tracks.join(&name)).await?;
+        let size = resp
+            .content_length()
+            .filter(|&n| n > 0)
+            .map(DownloadSize::Known)
+            .or_else(|| estimated_media_bytes(song, &enc, kbps).map(DownloadSize::Estimated));
+        on_progress(size, 0);
+        let bytes = save_media(resp, &self.tracks.join(&name), |n| on_progress(size, n)).await?;
         let kept = self.db().execute(
             "INSERT INTO file (song_id, name, format, kbps, bytes, added, audio)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8

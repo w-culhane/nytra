@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{NO_SYNC, SYNC_TIMEOUT, click, eval, wait_for, wait_until};
+use super::{NO_SYNC, OFFLINE_SETTINGS_LAYOUT, SYNC_TIMEOUT, click, eval, wait_for, wait_until};
 
 /// Albums opened so far: each measurement opens ones not opened before, so
 /// nothing comes from a cache.
@@ -315,17 +315,39 @@ pub(super) async fn run() -> Result<(), String> {
 
     click("button[title=Settings]").await?;
     wait_for(
-        "sync button",
-        "document.querySelector('.offline-settings .sync-now')",
+        "visible empty download bars",
+        &format!(
+            "(() => {{ \
+                const bars = Array.from(document.querySelectorAll('.sync-track-progress')); \
+                return bars.length === {} && bars.every(bar => \
+                    bar.clientWidth > 0 && getComputedStyle(bar).visibility === 'visible' \
+                    && bar.getAttribute('aria-hidden') === 'true' && bar.querySelector('.bar').clientWidth === 0); \
+            }})()",
+            crate::offline::SYNC_PARALLEL
+        ),
     )
     .await?;
+    let idle_layout = eval::<[[f64; 4]; 2]>(OFFLINE_SETTINGS_LAYOUT).await?;
     click(".offline-settings .sync-now").await?;
     wait_until(
-        "file sync downloading",
+        "partially filled song progress bar",
         SYNC_TIMEOUT,
-        "/^Syncing/.test(document.querySelector('.sync-pill-label')?.textContent)",
+        "/^Syncing/.test(document.querySelector('.sync-pill-label')?.textContent) \
+         && Array.from(document.querySelectorAll('.sync-track-progress')).some(bar => { \
+             const pct = Number(bar.getAttribute('aria-valuenow')); \
+             const width = parseFloat(bar.querySelector('.bar').style.width); \
+             return bar.getAttribute('aria-label') && pct > 0 && pct < 100 && width > 0 && width < 100; \
+         }) \
+         && /songs downloaded.*skipped.*remaining/.test(document.querySelector('.sync-status')?.textContent) \
+         && document.querySelector('.sync-transfer')?.textContent",
     )
     .await?;
+    let downloading_layout = eval::<[[f64; 4]; 2]>(OFFLINE_SETTINGS_LAYOUT).await?;
+    if downloading_layout != idle_layout {
+        return Err(format!(
+            "Settings moved during downloads: {idle_layout:?} → {downloading_layout:?}"
+        ));
+    }
     click("button[title=Settings]").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
     measure("during a file sync").await?;

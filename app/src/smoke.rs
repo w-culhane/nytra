@@ -1692,6 +1692,12 @@ async fn refresh_in_background() -> Result<(), String> {
     .await
 }
 
+const OFFLINE_SETTINGS_LAYOUT: &str = "return ['.offline-settings .sync-now', '.settings-page > .panel:last-child']
+    .map(selector => {
+        const {x, y, width, height} = document.querySelector(selector).getBoundingClientRect();
+        return [x, y, width, height];
+    });";
+
 /// Starts syncing in Settings (smoke runs download only the newest songs, see
 /// `offline::sync_options`), waits for it to finish, then opens the newest
 /// album and plays it from its files (Opus via `file://`), not the server.
@@ -1718,13 +1724,11 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
             && !document.querySelector('.sync-pill')",
     )
     .await?;
-    let buttons_at = "return String(document.querySelector('.offline-settings .actions')\
-        .getBoundingClientRect().top);";
-    let idle_at = eval::<String>(buttons_at).await?;
+    let idle_layout = eval::<[[f64; 4]; 2]>(OFFLINE_SETTINGS_LAYOUT).await?;
     click(".offline-settings .sync-now").await?;
     wait_for(
         "sync indicator in the toolbar",
-        "/^(Refreshing…|Saving metadata…|(Refreshing|Syncing) [\\d,]+ \\/ [\\d,]+)$/.test(\
+        "/^(Refreshing…|Saving metadata…|Preparing downloads…|(Refreshing|Syncing) [\\d,]+ \\/ [\\d,]+)$/.test(\
             document.querySelector('.toolbar .sync-pill.running .sync-pill-label')?.textContent) \
             && document.querySelector('.offline-settings .sync-now').disabled \
             && document.querySelector('.offline-settings .stop-sync')",
@@ -1732,10 +1736,10 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     .await?;
     shot("05a2-syncing").await?;
     // Status text appearing mustn't push the panel around.
-    let syncing_at = eval::<String>(buttons_at).await?;
-    if syncing_at != idle_at {
+    let syncing_layout = eval::<[[f64; 4]; 2]>(OFFLINE_SETTINGS_LAYOUT).await?;
+    if syncing_layout != idle_layout {
         return Err(format!(
-            "Settings moved during a sync: buttons at {syncing_at}px, {idle_at}px before"
+            "Settings moved during a sync: {idle_layout:?} → {syncing_layout:?}"
         ));
     }
     // Leaving Settings mustn't stop it (it once did, leaving the pill stuck).
@@ -1751,10 +1755,16 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
         "local size of the estimated synced size shown",
         "/^\\d[\\d.]* [KM]B of about [\\d.]+ GB$/.test(document.querySelector('.offline-local')?.textContent) \
             && document.querySelector('.offline-settings .progress') \
-            && document.querySelector('.offline-settings .sync-now').textContent === 'Sync now'",
+            && document.querySelector('.offline-settings .sync-now').textContent === 'Sync'",
     )
     .await?;
     shot("05b-synced").await?;
+    let finished_layout = eval::<[[f64; 4]; 2]>(OFFLINE_SETTINGS_LAYOUT).await?;
+    if finished_layout != idle_layout {
+        return Err(format!(
+            "Settings moved after a sync: {idle_layout:?} → {finished_layout:?}"
+        ));
+    }
 
     // Stopping: from the toolbar, during the metadata sync that comes first.
     click(".offline-settings .sync-now").await?;

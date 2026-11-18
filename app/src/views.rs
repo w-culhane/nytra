@@ -493,7 +493,7 @@ fn Settings() -> Element {
     }
 }
 
-/// The offline library: its size, the sync's progress, and Sync now.
+/// The offline library's size, sync progress, and controls.
 #[component]
 fn OfflineSettings() -> Element {
     let client = use_client();
@@ -516,8 +516,6 @@ fn OfflineSettings() -> Element {
     }
     let state = (sync.state)();
     let usage = (sync.usage)();
-    // Files have been synced before (the button's label).
-    let started = usage.as_ref().is_some_and(|u| u.last_file_sync.is_some());
     // The whole library's size once synced: what's here plus what's left once
     // every song is known (after a metadata sync), else estimated from the
     // album list.
@@ -531,9 +529,7 @@ fn OfflineSettings() -> Element {
         ),
         _ => None,
     };
-    // One line, always there (so nothing below moves): what's syncing, else
-    // what the last sync skipped, else whether everything is offline.
-    let status = sync_status(&state, (server.refreshing)(), (sync.metadata)())
+    let mut status = sync_status(&state, (server.refreshing)(), (sync.metadata)())
         .or_else(|| {
             (sync.skipped)().map(|(n, why)| match n {
                 1 => format!("1 song skipped: {why}"),
@@ -547,6 +543,46 @@ fn OfflineSettings() -> Element {
                 .map(|_| "Up to date".to_owned())
         })
         .unwrap_or_default();
+    let mut transfer = String::new();
+    let mut tracks = Vec::new();
+    if let SyncState::Downloading { done, total, .. } = state {
+        let activity = (sync.download_activity)();
+        let remaining = total - done;
+        status = if remaining == 0 && activity.covers_remaining > 0 {
+            match activity.covers_remaining {
+                1 => "Downloading cover art · 1 cover left".into(),
+                n => format!("Downloading cover art · {} covers left", count(n)),
+            }
+        } else {
+            format!(
+                "{} songs downloaded · {} skipped · {} remaining",
+                count(done - activity.skipped),
+                count(activity.skipped),
+                count(remaining)
+            )
+        };
+        transfer = if remaining == 0 && activity.covers_remaining == 0 {
+            "Finishing sync…".into()
+        } else if activity.waiting {
+            "Waiting for data…".into()
+        } else if activity.bytes_per_second > 0 {
+            format!("{}/s", fmt_bytes(activity.bytes_per_second))
+        } else {
+            "Measuring transfer speed…".into()
+        };
+        if let Some(eta) = activity.eta {
+            let minutes = eta.as_secs().div_ceil(60);
+            let left = match minutes {
+                _ if eta.as_secs() < 60 => "Less than a minute left".into(),
+                1..60 => format!("About {minutes} min left"),
+                n if n % 60 == 0 => format!("About {} h left", n / 60),
+                _ => format!("About {} h {} min left", minutes / 60, minutes % 60),
+            };
+            transfer.push_str(" · ");
+            transfer.push_str(&left);
+        }
+        tracks = activity.tracks;
+    }
     // During downloads, from the bytes the sync reports (no disk walk).
     let local = match state {
         SyncState::Downloading { bytes, .. } => Some(bytes),
@@ -559,6 +595,11 @@ fn OfflineSettings() -> Element {
         }
         _ => 0.0,
     };
+    let slots = tracks
+        .into_iter()
+        .chain(std::iter::repeat(None))
+        .take(offline::SYNC_PARALLEL)
+        .enumerate();
     rsx! {
         section { class: "panel settings offline-settings",
             h2 { "Offline library" }
@@ -571,24 +612,71 @@ fn OfflineSettings() -> Element {
                     }
                 }
             }
-            div { class: "progress", role: "progressbar",
+            div { class: "progress", role: "progressbar", aria_label: "Offline storage",
                 aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
                 div { class: "bar", style: "width: {pct}%" }
             }
-            p { class: "sync-status muted", title: "{status}", "{status}" }
+            div { class: "sync-details",
+                p { class: "sync-status muted", title: "{status}", "{status}" }
+                p { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
+                div { class: "sync-tracks",
+                    for (slot, track) in slots {
+                        div { key: "{slot}", class: "sync-track",
+                            SyncTrackProgress { track }
+                        }
+                    }
+                }
+            }
             div { class: "actions",
                 button { class: "primary sync-now",
                     disabled: state.running() || (server.refreshing)(),
                     onclick: move |_| {
                         consume_context::<Background>().spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
                     },
-                    if started { "Sync now" } else { "Sync" }
+                    "Sync"
                 }
                 if state.running() || (server.refreshing)() {
                     button { class: "stop-sync", onclick: move |_| sync.stop(), "Stop" }
                 }
             }
         }
+    }
+}
+
+#[component]
+fn SyncTrackProgress(track: Option<library::TrackDownload>) -> Element {
+    let active = track.is_some();
+    let title = track.as_ref().map(|track| track.title.as_str());
+    let pct = track.as_ref().and_then(library::TrackDownload::percent);
+    let detail = track.as_ref().map(|track| {
+        let received = fmt_bytes(track.received_bytes);
+        match (pct, track.size) {
+            (Some(pct), Some(library::DownloadSize::Estimated(_))) => {
+                format!("~{:.0}% · {received}", pct.floor())
+            }
+            (Some(pct), _) => format!("{:.0}% · {received}", pct.floor()),
+            _ if track.received_bytes == 0 => "Waiting…".into(),
+            _ => received,
+        }
+    });
+    let detail = detail.as_deref();
+    let fill = match (active, pct) {
+        (false, _) => Some("width: 0%".into()),
+        (true, Some(pct)) => Some(format!("width: {pct}%")),
+        (true, None) => None,
+    };
+    rsx! {
+        span { class: "sync-track-title", title, {title.unwrap_or_default()} }
+        div {
+            class: "progress sync-track-progress",
+            class: if active && pct.is_none() { "indeterminate" },
+            aria_hidden: (!active).then_some("true"),
+            role: active.then_some("progressbar"), aria_label: title, aria_valuetext: detail,
+            aria_valuemin: active.then_some("0"), aria_valuemax: active.then_some("100"),
+            aria_valuenow: pct.map(|n| format!("{:.0}", n.floor())),
+            div { class: "bar", style: fill }
+        }
+        span { class: "sync-track-bytes muted", title: detail, {detail.unwrap_or_default()} }
     }
 }
 
@@ -602,6 +690,7 @@ fn sync_status(state: &SyncState, refreshing: bool, metadata: MetadataStep) -> O
             count(*total)
         )),
         SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
+        SyncState::Preparing => Some("Preparing downloads…".into()),
         _ if refreshing || *state == SyncState::Listing => Some(match metadata {
             MetadataStep::Starting => "Refreshing metadata…".to_owned(),
             MetadataStep::Songs { done, total } => format!(
@@ -647,6 +736,7 @@ fn SyncIndicator() -> Element {
                 }
             };
         }
+        SyncState::Preparing => ("Preparing downloads…".into(), None),
         _ if refreshing || state == SyncState::Listing => match metadata {
             MetadataStep::Songs { done, total } => (
                 format!("Refreshing {} / {}", count(done), count(total)),

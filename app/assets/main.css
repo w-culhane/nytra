@@ -286,9 +286,25 @@ input:focus-visible { outline: none; }
 .settings-page { max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
 .settings { display: flex; flex-direction: column; gap: 10px; }
 .settings .progress { max-width: none; height: 6px; }
-/* Always one line, empty or not, so the panel never moves as it changes. */
-.settings .sync-status { height: 1.4em; line-height: 1.4em; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; }
+.settings .sync-details { display: grid; gap: 6px; min-width: 0; }
+/* Reserve the same space for every phase, including when idle. */
+.settings .sync-details p, .settings .offline-local { min-width: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.settings .sync-details p { height: 1.4em; line-height: 1.4em; }
+.sync-tracks { display: grid; gap: 3px; font-size: 13px; }
+.sync-track { display: grid; grid-template-columns: minmax(0, 1fr) minmax(36px, 24%) 10em;
+  align-items: center; gap: 10px; height: 1.4em; }
+.sync-track span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sync-track-bytes { text-align: right; font-variant-numeric: tabular-nums; }
+.sync-track-progress.indeterminate .bar { width: 25%; animation: sync-track-activity 1.6s ease-in-out infinite; }
+@keyframes sync-track-activity {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(400%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-track-progress.indeterminate .bar { animation: none; }
+}
+.settings .sync-now { flex: none; inline-size: 8em; white-space: nowrap; }
 .settings h2 { margin-bottom: 0; }
 .settings dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
 .settings dt { color: var(--muted); }

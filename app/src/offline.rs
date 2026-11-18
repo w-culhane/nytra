@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
 use library::Store;
@@ -12,6 +13,7 @@ use subsonic::{AlbumWithSongs, Client, Song};
 
 /// Bitrate of downloaded Opus files.
 pub const OPUS_KBPS: u32 = 128;
+pub const SYNC_PARALLEL: usize = 4;
 
 /// The sizes the app shows covers at (album page, grid, now playing).
 pub const COVER_SIZES: [u32; 3] = [600, 300, 96];
@@ -93,6 +95,7 @@ pub enum SyncState {
     Idle,
     /// Bringing the metadata up to date first (see [`LibrarySync::metadata`]).
     Listing,
+    Preparing,
     Downloading {
         done: usize,
         total: usize,
@@ -105,7 +108,106 @@ pub enum SyncState {
 
 impl SyncState {
     pub fn running(&self) -> bool {
-        matches!(self, Self::Listing | Self::Downloading { .. })
+        matches!(
+            self,
+            Self::Listing | Self::Preparing | Self::Downloading { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadActivity {
+    pub skipped: usize,
+    pub covers_remaining: usize,
+    pub bytes_per_second: u64,
+    pub waiting: bool,
+    pub eta: Option<Duration>,
+    pub tracks: Vec<Option<library::TrackDownload>>,
+}
+
+struct DownloadMeter {
+    started: Instant,
+    sample_at: Instant,
+    last_data: Instant,
+    received_bytes: u64,
+    bytes_per_second: f64,
+    downloaded: usize,
+    eta_updated_at: Instant,
+    eta_finish: Option<Instant>,
+}
+
+impl DownloadMeter {
+    fn new(now: Instant) -> Self {
+        Self {
+            started: now,
+            sample_at: now,
+            last_data: now,
+            received_bytes: 0,
+            bytes_per_second: 0.0,
+            downloaded: 0,
+            eta_updated_at: now,
+            eta_finish: None,
+        }
+    }
+
+    fn sample(&mut self, now: Instant, p: library::DownloadProgress) -> DownloadActivity {
+        let received = p.received_bytes - self.received_bytes;
+        if received > 0 {
+            self.last_data = now;
+        }
+        let waiting = now.duration_since(self.last_data) >= Duration::from_secs(3);
+        let interval = now.duration_since(self.sample_at);
+        if waiting {
+            self.bytes_per_second = 0.0;
+        }
+        if interval >= Duration::from_millis(500) {
+            let rate = received as f64 / interval.as_secs_f64();
+            self.bytes_per_second = if self.bytes_per_second == 0.0 {
+                rate
+            } else {
+                0.5 * (self.bytes_per_second + rate)
+            };
+            self.sample_at = now;
+            self.received_bytes = p.received_bytes;
+        }
+        let remaining = p.total - p.downloaded - p.skipped;
+        let eta = self.eta(now, p.downloaded, remaining).filter(|_| !waiting);
+        DownloadActivity {
+            skipped: p.skipped,
+            covers_remaining: p.covers_remaining,
+            bytes_per_second: self.bytes_per_second.round() as u64,
+            waiting,
+            eta,
+            tracks: p.tracks,
+        }
+    }
+
+    fn eta(&mut self, now: Instant, downloaded: usize, remaining: usize) -> Option<Duration> {
+        let song_finished = downloaded > self.downloaded;
+        self.downloaded = downloaded;
+        if remaining == 0 {
+            return None;
+        }
+
+        let elapsed = now.duration_since(self.started);
+        // Recalculate the finish time at a song completion, with enough history
+        // to smooth out bursts of parallel downloads.
+        if song_finished
+            && downloaded >= 5
+            && elapsed >= Duration::from_secs(10)
+            && now.duration_since(self.eta_updated_at) >= Duration::from_secs(5)
+        {
+            let estimate = now + elapsed.mul_f64(remaining as f64 / downloaded as f64);
+            self.eta_finish = Some(match self.eta_finish.filter(|&finish| finish > now) {
+                Some(previous) if estimate > previous => previous + (estimate - previous) / 5,
+                Some(previous) => previous - (previous - estimate) / 5,
+                None => estimate,
+            });
+            self.eta_updated_at = now;
+        }
+        self.eta_finish?
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())
     }
 }
 
@@ -135,6 +237,8 @@ impl MetadataStep {
 #[derive(Clone, Copy)]
 pub struct LibrarySync {
     pub state: Signal<SyncState>,
+    /// Live transfer details read by Settings.
+    pub download_activity: Signal<DownloadActivity>,
     /// How far the metadata sync under way has got (Refresh's or the file
     /// sync's own; see [`Server::refreshing`]).
     pub metadata: Signal<MetadataStep>,
@@ -153,6 +257,7 @@ impl LibrarySync {
     pub fn new() -> Self {
         Self {
             state: Signal::new(SyncState::Idle),
+            download_activity: Signal::new(DownloadActivity::default()),
             metadata: Signal::new(MetadataStep::Starting),
             stop: Signal::new(false),
             usage: Signal::new(None),
@@ -218,7 +323,8 @@ fn sync_options() -> library::SyncOptions {
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(3)
         }),
-        parallel: 2,
+        // Bound the load on the server since a song can start a transcode.
+        parallel: SYNC_PARALLEL,
     }
 }
 
@@ -245,6 +351,9 @@ where
     F: Future<Output = library::Result<T>> + Send + 'static,
 {
     let stopped = || stop.is_some_and(|s| *s.peek());
+    if stopped() {
+        return None;
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(work(tx));
     let _abort = AbortOnDrop(task.abort_handle());
@@ -338,6 +447,7 @@ pub async fn run_sync(
 ) {
     let LibrarySync {
         mut state,
+        mut download_activity,
         mut skipped,
         ..
     } = sync;
@@ -390,11 +500,14 @@ pub async fn run_sync(
     }
 
     // Progress counts this sync's bytes; what was on disk before comes first.
+    state.set(SyncState::Preparing);
     sync.refresh_usage(offline.clone()).await;
     let before = sync.usage.peek().as_ref().map_or(0, |u| u.bytes);
     // Badges follow the download, a few times a minute (each look-up
     // redraws the grid's albums).
-    let mut badges_at = std::time::Instant::now();
+    let mut badges_at = Instant::now();
+    let mut badges_downloaded = 0;
+    let mut meter = None;
     let result = on_worker(
         {
             let (store, client) = (store.clone(), client.clone());
@@ -407,14 +520,26 @@ pub async fn run_sync(
             }
         },
         async |p| {
-            if let library::SyncProgress::Downloading { done, total, bytes } = p {
-                state.set(SyncState::Downloading {
-                    done,
-                    total,
-                    bytes: before + bytes,
-                });
-                if badges_at.elapsed() >= SAVED_BADGES_EVERY {
-                    badges_at = std::time::Instant::now();
+            if let library::SyncProgress::Downloading(p) = p {
+                let now = Instant::now();
+                let downloaded = p.downloaded;
+                let next = SyncState::Downloading {
+                    done: p.downloaded + p.skipped,
+                    total: p.total,
+                    bytes: before + p.saved_bytes,
+                };
+                let activity = meter
+                    .get_or_insert_with(|| DownloadMeter::new(now))
+                    .sample(now, p);
+                if *download_activity.peek() != activity {
+                    download_activity.set(activity);
+                }
+                if *state.peek() != next {
+                    state.set(next);
+                }
+                if downloaded != badges_downloaded && badges_at.elapsed() >= SAVED_BADGES_EVERY {
+                    badges_at = now;
+                    badges_downloaded = downloaded;
                     sync.refresh_saved(offline.clone()).await;
                 }
             }
@@ -422,6 +547,7 @@ pub async fn run_sync(
         Some(stop),
     )
     .await;
+    sync.refresh_usage(offline).await;
     match result {
         None => {
             tracing::info!("sync stopped");
@@ -451,7 +577,6 @@ pub async fn run_sync(
             state.set(SyncState::Failed(e.describe()));
         }
     }
-    sync.refresh_usage(offline).await;
 }
 
 /// How often a file sync updates which albums show as saved.
@@ -751,6 +876,54 @@ fn not_found() -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measures_in_flight_bytes_and_recovers_from_a_stall() {
+        let start = Instant::now();
+        let mut meter = DownloadMeter::new(start);
+        let mut progress = library::DownloadProgress {
+            total: 15,
+            received_bytes: 8000,
+            ..Default::default()
+        };
+        let now = |seconds| start + Duration::from_secs(seconds);
+        let activity = meter.sample(now(1), progress.clone());
+        assert_eq!(activity.bytes_per_second, 8000);
+        assert!(!activity.waiting);
+        assert_eq!(activity.eta, None);
+
+        let activity = meter.sample(now(4), progress.clone());
+        assert!(activity.waiting);
+        assert_eq!(activity.bytes_per_second, 0);
+
+        progress.downloaded = 5;
+        progress.skipped = 1;
+        progress.received_bytes = 32_000;
+        let activity = meter.sample(now(10), progress);
+        assert!(!activity.waiting);
+        assert_eq!(activity.bytes_per_second, 4000);
+        assert_eq!(activity.eta, Some(Duration::from_secs(18)));
+    }
+
+    #[test]
+    fn eta_counts_down_between_completions_and_smooths_corrections() {
+        let start = Instant::now();
+        let mut meter = DownloadMeter::new(start);
+        let now = |seconds| start + Duration::from_secs(seconds);
+        let left = |seconds| Some(Duration::from_secs(seconds));
+
+        assert_eq!(meter.eta(now(9), 4, 96), None);
+        assert_eq!(meter.eta(now(10), 5, 95), left(190));
+        assert_eq!(meter.eta(now(14), 5, 95), left(186));
+
+        // A slower sample projects 235 seconds. The forecast moves by one
+        // fifth of the difference from the previous 185 seconds.
+        assert_eq!(meter.eta(now(15), 6, 94), left(195));
+        assert_eq!(meter.eta(now(16), 9, 91), left(194));
+        assert_eq!(meter.eta(now(20), 10, 90), left(188));
+        assert_eq!(meter.eta(now(208), 10, 90), None);
+        assert_eq!(meter.eta(now(209), 100, 0), None);
+    }
 
     #[test]
     fn cover_urls_round_trip() {

@@ -16,12 +16,15 @@
 //! any point (each file is saved atomically); the next one carries on.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, params};
 use subsonic::{Album, Client, Song};
 
-use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, now};
+use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, estimated_media_bytes, now};
 
 /// What a downloaded file was made from: when the server's song no longer
 /// matches, the audio itself changed (re-encoded, replaced) and the file is
@@ -62,12 +65,44 @@ pub enum SyncProgress {
     Songs { done: usize, total: usize },
     /// Saving the listing (one transaction; a while for a big library).
     Saving,
-    /// Downloading: songs done (downloaded or skipped) of `total`, and bytes so far.
-    Downloading {
-        done: usize,
-        total: usize,
-        bytes: u64,
-    },
+    Downloading(DownloadProgress),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub total: usize,
+    pub downloaded: usize,
+    pub skipped: usize,
+    pub covers_remaining: usize,
+    /// Bytes added to the offline library by this run.
+    pub saved_bytes: u64,
+    /// Response body bytes received this run, including unfinished transfers.
+    pub received_bytes: u64,
+    /// Each active song keeps its slot until its job finishes.
+    pub tracks: Vec<Option<TrackDownload>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackDownload {
+    pub title: String,
+    pub received_bytes: u64,
+    pub size: Option<DownloadSize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadSize {
+    Known(u64),
+    Estimated(u64),
+}
+
+impl TrackDownload {
+    pub fn percent(&self) -> Option<f64> {
+        let (total, ceiling) = match self.size? {
+            DownloadSize::Known(total) => (total, 100.0),
+            DownloadSize::Estimated(total) => (total, 95.0),
+        };
+        (total > 0).then(|| (100.0 * self.received_bytes as f64 / total as f64).min(ceiling))
+    }
 }
 
 /// What a listing changed in the saved library.
@@ -218,41 +253,105 @@ impl Store {
             .iter()
             .filter(|j| matches!(j, Job::Song { .. }))
             .count();
-        let (mut done, mut downloaded, mut bytes) = (0, 0, 0);
+        let mut status = DownloadProgress {
+            total,
+            covers_remaining: jobs.len() - total,
+            ..DownloadProgress::default()
+        };
         let mut skipped = Vec::new();
-        progress(SyncProgress::Downloading { done, total, bytes });
+        let received = AtomicU64::new(0);
+        let on_bytes = |n| {
+            received.fetch_add(n, Ordering::Relaxed);
+        };
+        let parallel = options.parallel.max(1);
+        let tracks = Mutex::new(vec![None; jobs.len().min(parallel)]);
+        let active = &tracks;
+        progress(SyncProgress::Downloading(status.clone()));
         let mut results = stream::iter(jobs)
-            .map(|job| self.run_job(client, job, options.kbps))
-            .buffer_unordered(options.parallel.max(1));
-        while let Some((song, result)) = results.next().await {
+            .map(|job| self.run_job(client, job, options.kbps, active, on_bytes))
+            .buffer_unordered(parallel);
+
+        // Publish snapshots even while requests are stalled or files are still
+        // streaming, without sending an event to the UI for each body chunk.
+        let period = Duration::from_millis(250);
+        let first = tokio::time::Instant::now() + period;
+        let mut tick = tokio::time::interval_at(first, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            let (song, result) = tokio::select! {
+                _ = tick.tick() => {
+                    let tracks = tracks.lock().unwrap().clone();
+                    progress(SyncProgress::Downloading(DownloadProgress {
+                        received_bytes: received.load(Ordering::Relaxed),
+                        tracks,
+                        ..status
+                    }));
+                    continue;
+                }
+                result = results.next() => match result {
+                    Some(result) => result,
+                    None => break,
+                },
+            };
+            if song.is_none() {
+                status.covers_remaining -= 1;
+            }
             match (song, result) {
                 (_, Err(e)) if e.stops_downloads() => return Err(e),
                 (None, Err(e)) => tracing::warn!("couldn't save a cover: {e}"),
-                (None, Ok(_)) => {}
+                (None, Ok(n)) => status.saved_bytes += n,
                 (Some(_), Ok(n)) => {
-                    downloaded += 1;
-                    bytes += n;
+                    status.downloaded += 1;
+                    status.saved_bytes += n;
                 }
                 (Some(song), Err(e)) => {
                     tracing::warn!(song = %song.title, "download skipped: {e}");
                     skipped.push((song, e));
+                    status.skipped = skipped.len();
                 }
             }
-            done = downloaded + skipped.len();
-            progress(SyncProgress::Downloading { done, total, bytes });
         }
         self.set_meta("last_file_sync", &now().to_string())?;
+        status.received_bytes = received.load(Ordering::Relaxed);
+        let downloaded = status.downloaded;
+        progress(SyncProgress::Downloading(status));
         Ok(FileReport {
             downloaded,
             skipped,
         })
     }
 
-    async fn run_job(&self, client: &Client, job: Job, kbps: u32) -> (Option<Song>, Result<u64>) {
+    async fn run_job(
+        &self,
+        client: &Client,
+        job: Job,
+        kbps: u32,
+        tracks: &Mutex<Vec<Option<TrackDownload>>>,
+        on_bytes: impl Fn(u64),
+    ) -> (Option<Song>, Result<u64>) {
         match job {
-            Job::Cover(id) => (None, self.pin_cover(client, &id).await.map(|()| 0)),
+            Job::Cover(id) => (None, self.pin_cover(client, &id, on_bytes).await),
             Job::Song { album_id, song } => {
-                let result = self.download_song(client, &album_id, &song, kbps).await;
+                let slot = {
+                    let mut tracks = tracks.lock().unwrap();
+                    let slot = tracks.iter().position(Option::is_none).unwrap();
+                    tracks[slot] = Some(TrackDownload {
+                        title: song.title.clone(),
+                        received_bytes: 0,
+                        size: None,
+                    });
+                    slot
+                };
+                let result = self
+                    .download_song(client, &album_id, &song, kbps, |size, n| {
+                        on_bytes(n);
+                        let mut tracks = tracks.lock().unwrap();
+                        let track = tracks[slot].as_mut().unwrap();
+                        track.size = size;
+                        track.received_bytes += n;
+                    })
+                    .await;
+                tracks.lock().unwrap()[slot] = None;
                 (Some(*song), result)
             }
         }
@@ -434,6 +533,7 @@ impl Store {
              WHERE song.album_id = ?1 AND file.song_id IS NULL ORDER BY song.pos",
         )?;
         let (mut jobs, mut songs) = (Vec::new(), 0);
+        let mut queued_covers = HashSet::new();
         for a in albums {
             if limit.is_some_and(|l| songs >= l) {
                 break;
@@ -443,6 +543,7 @@ impl Store {
                     .covers
                     .join(Self::cover_name(cover, PINNED_COVER_SIZE))
                     .is_file()
+                && queued_covers.insert(cover.clone())
             {
                 jobs.push(Job::Cover(cover.clone()));
             }
@@ -500,12 +601,8 @@ impl Store {
             )?;
             for json in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let song: Song = serde_json::from_str(&json?)?;
-                usage.remaining += if encoding(&song, kbps).format == "raw" {
-                    song.size.unwrap_or_default()
-                } else {
-                    // Opus at `kbps`: kilobits per second → bytes.
-                    u64::from(song.duration.unwrap_or_default()) * u64::from(kbps) * 125
-                };
+                usage.remaining +=
+                    estimated_media_bytes(&song, &encoding(&song, kbps), kbps).unwrap_or_default();
             }
         }
         for entry in std::fs::read_dir(&self.covers)?.flatten() {
@@ -552,6 +649,26 @@ mod tests {
     fn titles(store: &Store, album: &str) -> Vec<String> {
         let a = store.album(album).unwrap().unwrap();
         a.song.into_iter().map(|s| s.title).collect()
+    }
+
+    #[test]
+    fn estimates_progress_for_opus_without_a_content_length() {
+        let song = song("s", "a", 1, "Test song", 60);
+        let format = encoding(&song, 128);
+        let total = estimated_media_bytes(&song, &format, 128).unwrap();
+        assert_eq!(total, 960_000);
+        let mut track = TrackDownload {
+            title: song.title,
+            received_bytes: total / 2,
+            size: Some(DownloadSize::Estimated(total)),
+        };
+        assert_eq!(track.percent(), Some(50.0));
+        track.received_bytes = total + 1;
+        assert_eq!(track.percent(), Some(95.0));
+        track.size = Some(DownloadSize::Known(total + 1));
+        assert_eq!(track.percent(), Some(100.0));
+        track.size = None;
+        assert_eq!(track.percent(), None);
     }
 
     #[test]
@@ -680,14 +797,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn cover_bytes(store: &Store) -> u64 {
-        std::fs::read_dir(&store.covers)
-            .unwrap()
-            .flatten()
-            .map(|e| e.metadata().unwrap().len())
-            .sum()
-    }
-
     /// Syncs the real library's metadata, then its newest songs, two at a time.
     /// `scripts/with-env.sh cargo test -p library live_sync -- --ignored`
     #[tokio::test]
@@ -735,11 +844,13 @@ mod tests {
         assert_eq!(files.downloaded, 2);
         assert_eq!(
             last,
-            Some(SyncProgress::Downloading {
-                done: 2,
+            Some(SyncProgress::Downloading(DownloadProgress {
                 total: 2,
-                bytes: store.usage(128).unwrap().bytes - cover_bytes(&store),
-            })
+                downloaded: 2,
+                saved_bytes: store.usage(128).unwrap().bytes,
+                received_bytes: store.usage(128).unwrap().bytes,
+                ..DownloadProgress::default()
+            }))
         );
         let usage = store.usage(128).unwrap();
         assert_eq!(usage.offline, 2);
