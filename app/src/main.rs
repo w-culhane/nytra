@@ -3,6 +3,7 @@ mod album;
 mod catalog;
 mod icons;
 mod look;
+mod now_playing;
 mod offline;
 mod queue;
 mod queue_store;
@@ -27,6 +28,8 @@ const ANCHOR_JS: &str = include_str!("../assets/anchor.js");
 const QUEUE_FIT_JS: &str = include_str!("../assets/queue-fit.js");
 /// No browser context menu outside text fields (see the file).
 const CONTEXT_MENU_JS: &str = include_str!("../assets/context-menu.js");
+/// The now playing view's backdrop, as gradients (see the file).
+const BACKDROP_JS: &str = include_str!("../assets/backdrop.js");
 
 /// The desktop look at startup, read before the window opens so the first frame
 /// (and the native background) already match it.
@@ -61,7 +64,7 @@ fn main() {
                 .with_menu(None)
                 .with_custom_head(format!(
                     "<script>{WHEEL_JS}</script><script>{ANCHOR_JS}</script><script>{QUEUE_FIT_JS}</script>\
-                     <script>{CONTEXT_MENU_JS}</script>"
+                     <script>{CONTEXT_MENU_JS}</script><script>{BACKDROP_JS}</script>"
                 ))
                 // X11 shows this; Wayland uses the installed icon for APP_ID.
                 .with_icon(
@@ -229,6 +232,7 @@ fn App() -> Element {
     use_context_provider(|| queue::Menus(Signal::new(None)));
     use_context_provider(|| queue::Toasts(Signal::new(None)));
     use_context_provider(|| queue::QueueOpen(Signal::new(false)));
+    use_context_provider(|| now_playing::NowPlayingOpen(Signal::new(false)));
     // However the window closes, the queue and its position are saved first.
     dioxus::desktop::use_wry_event_handler(|event, _| {
         if let dioxus::desktop::tao::event::Event::WindowEvent {

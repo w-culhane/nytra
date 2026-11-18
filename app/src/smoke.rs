@@ -537,6 +537,7 @@ async fn scenario() -> Result<(), String> {
     queue_panel().await?;
     queue_remembered().await?;
     several_queues().await?;
+    now_playing_view().await?;
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
@@ -1184,6 +1185,142 @@ async fn several_queues() -> Result<(), String> {
     // Back on the album page, where the steps after this start.
     click(".grid .card.album").await?;
     wait_for("album page", "document.querySelector('.tracks tr')").await
+}
+
+/// The bar's cover opens the now playing view over the page: the song, and up
+/// next as the queue has it, scrolling. Its controls drive playback; an up-next song
+/// plays when clicked; Escape closes it; the album opens its page. Ends on
+/// that album's page, playing.
+async fn now_playing_view() -> Result<(), String> {
+    use dioxus::prelude::*;
+    use player::PlaybackState;
+
+    let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
+    let wait_state = |want: PlaybackState| async move {
+        let start = std::time::Instant::now();
+        while now_playing.peek().state != want {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(format!("not {want:?}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<(), String>(())
+    };
+    let song = now_playing.peek().track.clone().ok_or("nothing playing")?.song;
+
+    click(".np-open").await?;
+    wait_for(
+        "the view open, showing the song, focused",
+        &format!(
+            "document.querySelector('.np-view .np-view-title')?.textContent === {:?} \
+                && document.activeElement === document.querySelector('.np-view')",
+            song.title
+        ),
+    )
+    .await?;
+    let expected: Vec<String> = crate::now_playing::up_next(&now_playing.peek().queue)
+        .iter()
+        .map(|e| e.id.to_string())
+        .collect();
+    let shown = eval::<Vec<String>>(
+        "return [...document.querySelectorAll('.np-view-next-row')].map(r => r.dataset.entry);",
+    )
+    .await?;
+    if shown != expected || expected.is_empty() {
+        return Err(format!("up next shows {shown:?}, not {expected:?}"));
+    }
+    wait_for(
+        "the backdrop in the cover's colours",
+        "getComputedStyle(document.querySelector('.np-view-backdrop')).backgroundImage\
+            .includes('radial-gradient')",
+    )
+    .await?;
+    shot("04i-now-playing").await?;
+    // A long queue's up next scrolls in its own list; the view stays put.
+    if expected.len() > 12 {
+        let [list, view] = eval::<[f64; 2]>(
+            "const ol = document.querySelector('.np-view-next ol'); ol.scrollTop = 200; \
+             await new Promise(r => requestAnimationFrame(r)); \
+             const main = document.querySelector('.np-view-main'); \
+             const scrolled = ol.scrollTop; ol.scrollTop = 0; \
+             return [scrolled, main.scrollHeight - main.clientHeight];",
+        )
+        .await?;
+        if list < 100.0 || view > 1.0 {
+            return Err(format!(
+                "up next scrolled {list} px (the view overflows by {view} px)"
+            ));
+        }
+        // Scrolling it is smooth: a blurred backdrop (or the page beneath)
+        // once made each step take 45-110 ms.
+        let [p50, p95] = eval::<[f64; 2]>(
+            "const ol = document.querySelector('.np-view-next ol'); ol.scrollTop = 0; \
+             const frame = () => new Promise(r => requestAnimationFrame(r)); \
+             await frame(); await frame(); \
+             const gaps = []; let last = performance.now(); \
+             for (let i = 0; i < 40; i++) { ol.scrollTop += 30; await frame(); \
+                 const now = performance.now(); gaps.push(now - last); last = now; } \
+             ol.scrollTop = 0; gaps.sort((a, b) => a - b); \
+             const at = q => gaps[Math.round((gaps.length - 1) * q)]; \
+             return [at(.5), at(.95)];",
+        )
+        .await?;
+        println!("smoke:            up next scrolls at p50 {p50:.0} ms, p95 {p95:.0} ms a frame");
+        if p50 > 25.0 {
+            return Err(format!("scrolling up next takes {p50:.0} ms a frame"));
+        }
+    }
+    // A long queue scrolls inside up next, not the view.
+    let scrolled = eval::<bool>(
+        "const l = document.querySelector('.np-view-next ol'); \
+         if (l.scrollHeight <= l.clientHeight) return false; \
+         l.scrollTop = 200; await new Promise(r => requestAnimationFrame(r)); \
+         const ok = l.scrollTop > 0 && document.querySelector('.np-view-main').scrollTop === 0; \
+         l.scrollTop = 0; return ok;",
+    )
+    .await?;
+    if !scrolled && expected.len() > 8 {
+        return Err("up next doesn't scroll".into());
+    }
+
+    wait_state(PlaybackState::Playing).await?;
+    click(".np-view .np-controls .play").await?;
+    wait_state(PlaybackState::Paused).await?;
+    click(".np-view .np-controls .play").await?;
+    wait_state(PlaybackState::Playing).await?;
+
+    // Scrolled down, then the song changes: up next starts from the top.
+    let first: u64 = expected[0].parse().map_err(|_| "bad entry id")?;
+    eval::<bool>("document.querySelector('.np-view-next ol').scrollTop = 300; return true;").await?;
+    click(".np-view-next-row").await?;
+    wait_for_queue("the up-next song playing", |q| q.current_id() == Some(first)).await?;
+    wait_for(
+        "up next back at the top",
+        "document.querySelector('.np-view-next ol').scrollTop === 0",
+    )
+    .await?;
+
+    eval::<bool>(
+        "document.querySelector('.np-view').dispatchEvent(\
+            new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return true;",
+    )
+    .await?;
+    wait_for("closed by Escape", "!document.querySelector('.np-view')").await?;
+
+    let song = now_playing.peek().track.clone().ok_or("nothing playing")?.song;
+    let album = song.album.clone().ok_or("the song has no album")?;
+    click(".np-open").await?;
+    wait_for("the view open again", "document.querySelector('.np-view-album')").await?;
+    click(".np-view-album").await?;
+    wait_for(
+        "closed, on the album's page",
+        &format!(
+            "!document.querySelector('.np-view') \
+                && document.querySelector('.album-info h1')?.textContent === {album:?}"
+        ),
+    )
+    .await?;
+    wait_state(PlaybackState::Playing).await
 }
 
 /// The volume slider and mute button drive the player's volume (smoke runs

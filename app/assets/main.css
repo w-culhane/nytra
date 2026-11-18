@@ -470,6 +470,11 @@ input:focus-visible { outline: none; }
 .now-playing { flex: none; display: grid; grid-template-columns: 1fr minmax(320px, 1.6fr) 1fr;
   align-items: center; gap: 16px; padding: 8px 12px; }
 .np-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* The cover and title: they open the now playing view. */
+.np-open { height: auto; padding: 0; gap: 10px; min-width: 0; justify-content: flex-start;
+  text-align: left; background: transparent; color: inherit; }
+.np-open:hover .title { text-decoration: underline; }
+.np-open:hover .cover { filter: brightness(1.08); }
 .np-info .cover { width: 52px; flex: none; }
 .np-text { min-width: 0; }
 .np-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -481,6 +486,69 @@ input:focus-visible { outline: none; }
 /* Shuffle and repeat: line icons, in the accent colour while on. */
 .np-controls .mode .icon { fill: none; width: 16px; height: 16px; }
 .np-controls .mode[aria-pressed="true"] { color: var(--accent); }
+
+/* ---- Now playing view -------------------------------------------------- */
+/* Fills the window over the page (and the bar), under menus and popups. Its
+   backdrop is the cover's colours as gradients (backdrop.js): a blurred image
+   there made scrolling up next stutter. */
+.np-view { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column;
+  background: var(--bg); outline: none; overflow: hidden; }
+.np-view-backdrop { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+/* What's under the view isn't painted while it's open (WebKit otherwise
+   repaints it, album backdrop and all, as up next scrolls). Hidden, not
+   removed, so the page keeps its place. */
+.app:has(.np-view) :is(.toolbar, .workspace, .now-playing) { visibility: hidden; }
+.np-view-bar, .np-view-main { position: relative; z-index: 1; }
+.np-view-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: var(--edge) var(--edge) 0; }
+.np-view-close .icon { width: 20px; height: 20px; }
+.np-view-bar .drag-space { flex: 1; align-self: stretch; }
+/* Cover and details side by side, centred; stacked in a narrow window. */
+.np-view-main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  gap: clamp(24px, 5vw, 72px); padding: 12px clamp(24px, 6vw, 96px) clamp(24px, 6vh, 64px); }
+.np-view-art { flex: none; width: min(56vh, 44vw); }
+.np-view-art .cover { box-shadow: 0 12px 48px rgb(0 0 0 / .45); }
+/* The column takes the full height, the song and controls at the top and up
+   next filling the rest, scrolling. */
+.np-view-side { flex: 0 1 460px; min-width: 0; align-self: stretch; display: flex; flex-direction: column;
+  gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
+.np-view-song { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.15;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; }
+.np-view-artist { font-size: 18px; }
+/* The album, as a link to its page. */
+.np-view-album { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
+  background: transparent; color: var(--muted); font-size: 15px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; display: block; text-align: left; }
+.np-view-album:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
+.np-view .seek { font-size: 13px; }
+.np-view .np-controls { justify-content: center; gap: 12px; }
+.np-view .np-controls button { width: 44px; height: 44px; border-radius: 22px; }
+.np-view .np-controls .play { width: 56px; height: 56px; border-radius: 28px; }
+.np-view .np-controls .play .icon { width: 22px; height: 22px; }
+.np-view .np-controls .icon { width: 20px; height: 20px; }
+.np-view .np-controls .mode .icon { width: 20px; height: 20px; }
+.np-view-volume { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.np-view-volume .slider { width: 160px; }
+.np-view-next { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.np-view-next h2 { font-size: 15px; color: var(--muted); }
+.np-view-next p { margin: 0; font-size: 13px; }
+.np-view-next ol { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0 4px 0 0;
+  overflow-y: auto; }
+/* Rows off screen skip layout and painting, as in the queue panel. */
+.np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
+  gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
+  content-visibility: auto; contain-intrinsic-size: auto 46px; }
+.np-view-next-row:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.np-view-next-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-view-next-text .muted { font-size: 12px; }
+.np-view-next-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }
+@media (max-width: 799px), (max-aspect-ratio: 1/1) {
+  .np-view-main { flex-direction: column; justify-content: flex-start; overflow-y: auto; }
+  .np-view-art { width: min(50vh, 80vw); }
+  .np-view-side { flex: none; width: min(460px, 100%); align-self: center; padding-top: 0; }
+  .np-view-next ol { overflow: visible; }
+}
 
 /* ---- Queue menu and messages ------------------------------------------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 60; }

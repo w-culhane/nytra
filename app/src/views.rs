@@ -80,7 +80,7 @@ fn Toolbar(
 }
 
 #[component]
-fn WindowControls() -> Element {
+pub(crate) fn WindowControls() -> Element {
     let window = dioxus::desktop::use_window();
     let (w_min, w_max, w_close) = (window.clone(), window.clone(), window);
     rsx! {
@@ -371,6 +371,7 @@ pub fn Shell() -> Element {
             crate::queue::QueuePanel {}
         }
         NowPlayingBar {}
+        crate::now_playing::NowPlayingView {}
     }
 }
 
@@ -1122,65 +1123,31 @@ pub(crate) fn Cover(
 #[component]
 fn NowPlayingBar() -> Element {
     let np = use_context::<Signal<NowPlaying>>();
-    let player = use_player();
-    let NowPlaying { track, state, queue } = np();
-    let (shuffle, repeat) = (queue.shuffle(), queue.repeat());
-    let (repeat_title, next_repeat) = match repeat {
-        Repeat::Off => ("Repeat: off", Repeat::All),
-        Repeat::All => ("Repeat: all", Repeat::One),
-        Repeat::One => ("Repeat: this track", Repeat::Off),
-    };
-    let send = {
-        let player = player.clone();
-        move |cmd: Command| {
-            let player = player.clone();
-            move |_| player.send(cmd.clone())
-        }
-    };
-    let mut volume = use_context::<Signal<Volume>>();
+    let NowPlaying { track, .. } = np();
     let crate::queue::QueueOpen(mut queue_open) = use_context();
-    let Volume { level, muted } = volume();
-    // Muted shows as an empty slider; the level comes back on unmuting.
-    let shown = if muted { 0.0 } else { level };
+    let crate::now_playing::NowPlayingOpen(mut view_open) = use_context();
     let idle = track.is_none();
 
     rsx! {
         footer { class: "now-playing panel", class: if idle { "idle" },
             div { class: "np-info",
                 if let Some(t) = &track {
-                    Cover { cover: t.song.cover_art.clone(), size: 96, album: t.song.album_id.clone() }
-                    div { class: "np-text",
-                        div { class: "title", title: "{t.song.title}", "{t.song.title}" }
-                        div { class: "muted",
-                            {t.song.artist.clone().unwrap_or_default()}
-                            if let Some(album) = &t.song.album { " · {album}" }
+                    // The cover and title open the now playing view.
+                    button { class: "np-open", title: "Now playing",
+                        onclick: move |_| view_open.set(true),
+                        Cover { cover: t.song.cover_art.clone(), size: 96, album: t.song.album_id.clone() }
+                        div { class: "np-text",
+                            div { class: "title", title: "{t.song.title}", "{t.song.title}" }
+                            div { class: "muted",
+                                {t.song.artist.clone().unwrap_or_default()}
+                                if let Some(album) = &t.song.album { " · {album}" }
+                            }
                         }
                     }
                 }
             }
             div { class: "np-center",
-                div { class: "np-controls",
-                    button { class: "icon-button flat toggle mode shuffle", title: "Shuffle",
-                        aria_pressed: "{shuffle}",
-                        onclick: send(Command::SetShuffle(!shuffle)), Svg { icon: Icon::Shuffle } }
-                    button { class: "icon-button", title: "Previous", disabled: idle,
-                        onclick: send(Command::Previous), Svg { icon: Icon::SkipBack } }
-                    button { class: "icon-button primary play", title: "Play/Pause", disabled: idle,
-                        onclick: send(Command::TogglePause),
-                        if matches!(state, PlaybackState::Playing | PlaybackState::Loading) {
-                            Svg { icon: Icon::Pause }
-                        } else {
-                            Svg { icon: Icon::Play }
-                        }
-                    }
-                    button { class: "icon-button", title: "Next", disabled: idle,
-                        onclick: send(Command::Next), Svg { icon: Icon::SkipForward } }
-                    button { class: "icon-button flat toggle mode repeat", title: repeat_title,
-                        aria_pressed: "{repeat != Repeat::Off}",
-                        onclick: send(Command::SetRepeat(next_repeat)),
-                        if repeat == Repeat::One { Svg { icon: Icon::RepeatOne } } else { Svg { icon: Icon::Repeat } }
-                    }
-                }
+                PlaybackControls {}
                 SeekBar { duration: track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) }
             }
             div { class: "np-volume",
@@ -1189,33 +1156,90 @@ fn NowPlayingBar() -> Element {
                     onclick: move |_| queue_open.toggle(),
                     Svg { icon: Icon::Queue }
                 }
-                button { class: "icon-button flat mute", title: if muted { "Unmute" } else { "Mute" },
-                    aria_pressed: "{muted}",
-                    onclick: {
-                        let player = player.clone();
-                        move |_| {
-                            volume.write().muted = !muted;
-                            player.send(Command::SetMuted(!muted));
-                        }
-                    },
-                    if shown == 0.0 { Svg { icon: Icon::Muted } } else { Svg { icon: Icon::Volume } }
-                }
-                input {
-                    class: "slider volume", r#type: "range", min: "0", max: "1", step: "0.01",
-                    title: "Volume: {shown * 100.0:.0}%",
-                    value: "{shown}", style: "--fill: {shown * 100.0}%",
-                    oninput: move |e| {
-                        if let Ok(v) = e.value().parse::<f32>() {
-                            volume.set(Volume { level: v, muted: false });
-                            if muted {
-                                player.send(Command::SetMuted(false));
-                            }
-                            player.send(Command::SetVolume(v));
-                            crate::volume::remember(v);
-                        }
-                    },
+                VolumeControl {}
+            }
+        }
+    }
+}
+
+/// Shuffle, previous, play/pause, next and repeat: the bar's, and the now
+/// playing view's.
+#[component]
+pub(crate) fn PlaybackControls() -> Element {
+    let np = use_context::<Signal<NowPlaying>>();
+    let player = use_player();
+    let NowPlaying { track, state, queue } = np();
+    let (shuffle, repeat) = (queue.shuffle(), queue.repeat());
+    let (repeat_title, next_repeat) = match repeat {
+        Repeat::Off => ("Repeat: off", Repeat::All),
+        Repeat::All => ("Repeat: all", Repeat::One),
+        Repeat::One => ("Repeat: this track", Repeat::Off),
+    };
+    let send = move |cmd: Command| {
+        let player = player.clone();
+        move |_| player.send(cmd.clone())
+    };
+    let idle = track.is_none();
+    rsx! {
+        div { class: "np-controls",
+            button { class: "icon-button flat toggle mode shuffle", title: "Shuffle",
+                aria_pressed: "{shuffle}",
+                onclick: send(Command::SetShuffle(!shuffle)), Svg { icon: Icon::Shuffle } }
+            button { class: "icon-button", title: "Previous", disabled: idle,
+                onclick: send(Command::Previous), Svg { icon: Icon::SkipBack } }
+            button { class: "icon-button primary play", title: "Play/Pause", disabled: idle,
+                onclick: send(Command::TogglePause),
+                if matches!(state, PlaybackState::Playing | PlaybackState::Loading) {
+                    Svg { icon: Icon::Pause }
+                } else {
+                    Svg { icon: Icon::Play }
                 }
             }
+            button { class: "icon-button", title: "Next", disabled: idle,
+                onclick: send(Command::Next), Svg { icon: Icon::SkipForward } }
+            button { class: "icon-button flat toggle mode repeat", title: repeat_title,
+                aria_pressed: "{repeat != Repeat::Off}",
+                onclick: send(Command::SetRepeat(next_repeat)),
+                if repeat == Repeat::One { Svg { icon: Icon::RepeatOne } } else { Svg { icon: Icon::Repeat } }
+            }
+        }
+    }
+}
+
+/// Mute and the volume slider: the bar's, and the now playing view's.
+#[component]
+pub(crate) fn VolumeControl() -> Element {
+    let player = use_player();
+    let mut volume = use_context::<Signal<Volume>>();
+    let Volume { level, muted } = volume();
+    // Muted shows as an empty slider; the level comes back on unmuting.
+    let shown = if muted { 0.0 } else { level };
+    rsx! {
+        button { class: "icon-button flat mute", title: if muted { "Unmute" } else { "Mute" },
+            aria_pressed: "{muted}",
+            onclick: {
+                let player = player.clone();
+                move |_| {
+                    volume.write().muted = !muted;
+                    player.send(Command::SetMuted(!muted));
+                }
+            },
+            if shown == 0.0 { Svg { icon: Icon::Muted } } else { Svg { icon: Icon::Volume } }
+        }
+        input {
+            class: "slider volume", r#type: "range", min: "0", max: "1", step: "0.01",
+            title: "Volume: {shown * 100.0:.0}%",
+            value: "{shown}", style: "--fill: {shown * 100.0}%",
+            oninput: move |e| {
+                if let Ok(v) = e.value().parse::<f32>() {
+                    volume.set(Volume { level: v, muted: false });
+                    if muted {
+                        player.send(Command::SetMuted(false));
+                    }
+                    player.send(Command::SetVolume(v));
+                    crate::volume::remember(v);
+                }
+            },
         }
     }
 }
@@ -1223,7 +1247,7 @@ fn NowPlayingBar() -> Element {
 /// Elapsed / slider / total. While dragging, the slider shows the drag position
 /// and ignores playback updates; the seek is sent on release.
 #[component]
-fn SeekBar(duration: u32) -> Element {
+pub(crate) fn SeekBar(duration: u32) -> Element {
     let Position(position) = use_context::<Position>();
     let player = use_player();
     let mut scrub = use_signal(|| None::<f64>);

@@ -1,0 +1,193 @@
+//! The now playing view: the playing song filling the window, over whatever
+//! page was open (still there when it closes). The cover large on a wash of
+//! its colours, the song, the controls, and what's up next (all of it,
+//! scrolling). Opened from the
+//! bar's cover or title; Escape or the button at the top closes it, as does
+//! playback ending with nothing left queued.
+
+use dioxus::prelude::*;
+use player::{Command, Entry, Repeat};
+
+use crate::icons::{Icon, Svg};
+use crate::views::{Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls};
+use crate::{NowPlaying, View, fmt_duration, use_player};
+
+/// Whether the now playing view is open.
+#[derive(Clone, Copy)]
+pub struct NowPlayingOpen(pub Signal<bool>);
+
+/// The entries after the current one, in play order (wrapping to the start
+/// when repeating the queue).
+pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
+    let entries = queue.entries();
+    let Some(cur) = queue.current_index() else {
+        return Vec::new();
+    };
+    let after = entries[cur + 1..].iter();
+    let wrapped = (queue.repeat() == Repeat::All).then(|| entries[..cur].iter());
+    after.chain(wrapped.into_iter().flatten()).cloned().collect()
+}
+
+#[component]
+pub fn NowPlayingView() -> Element {
+    let NowPlayingOpen(mut open) = use_context::<NowPlayingOpen>();
+    let np = use_context::<Signal<NowPlaying>>();
+    let mut view = use_context::<Signal<View>>();
+    let player = use_player();
+    // Nothing playing any more (the queue emptied or removed): close.
+    use_effect(move || {
+        if np.read().track.is_none() && *open.peek() {
+            open.set(false);
+        }
+    });
+    // Each new song starts up next from the top, where what follows it is.
+    let current = use_memo(move || np.read().queue.current_id());
+    use_effect(move || {
+        current();
+        _ = dioxus::document::eval("document.querySelector('.np-view-next ol')?.scrollTo(0, 0);");
+    });
+    if !open() {
+        return rsx! {};
+    }
+    let NowPlaying { track, queue, .. } = np();
+    let Some(t) = track else {
+        return rsx! {};
+    };
+    let song = t.song;
+    let next = up_next(&queue);
+    let window = dioxus::desktop::use_window();
+    let (w_drag, w_dbl) = (window.clone(), window);
+
+    rsx! {
+        div { class: "np-view", role: "dialog", aria_label: "Now playing", tabindex: "-1",
+            onmounted: move |e| async move { _ = e.set_focus(true).await; },
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Named(NamedKey::Escape) {
+                    e.prevent_default();
+                    open.set(false);
+                }
+            },
+            // The cover's colours as gradients (app/assets/backdrop.js), made
+            // again for each cover.
+            if let Some(cover) = &song.cover_art {
+                div { key: "{cover}", class: "np-view-backdrop",
+                    onmounted: {
+                        let src = crate::offline::cover_src(cover, 32, song.album_id.as_deref());
+                        move |_| {
+                            _ = dioxus::document::eval(&format!(
+                                "window.__washFrom(document.querySelector('.np-view-backdrop'), {src:?});"
+                            ));
+                        }
+                    },
+                }
+            }
+            // The window's titlebar while this is open: empty space drags.
+            header { class: "np-view-bar",
+                onmousedown: move |e: MouseEvent| {
+                    if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                        w_drag.drag();
+                    }
+                },
+                ondoubleclick: move |_| w_dbl.toggle_maximized(),
+                button { class: "icon-button flat np-view-close", title: "Close now playing",
+                    onmousedown: |e| e.stop_propagation(),
+                    ondoubleclick: |e| e.stop_propagation(),
+                    onclick: move |_| open.set(false),
+                    Svg { icon: Icon::ChevronDown }
+                }
+                div { class: "drag-space" }
+                WindowControls {}
+            }
+            div { class: "np-view-main",
+                div { class: "np-view-art",
+                    Cover { cover: song.cover_art.clone(), size: 1000, album: song.album_id.clone() }
+                }
+                div { class: "np-view-side",
+                    div { class: "np-view-song",
+                        h1 { class: "np-view-title", title: "{song.title}", "{song.title}" }
+                        div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
+                        if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
+                            button { class: "link np-view-album", title: "Open the album",
+                                onclick: {
+                                    let id = id.clone();
+                                    move |_| {
+                                        view.set(View::Album(id.clone()));
+                                        open.set(false);
+                                    }
+                                },
+                                "{album}"
+                            }
+                        }
+                    }
+                    SeekBar { duration: song.duration.unwrap_or(0) }
+                    PlaybackControls {}
+                    div { class: "np-view-volume", VolumeControl {} }
+                    section { class: "np-view-next",
+                        h2 { "Up next" }
+                        if next.is_empty() {
+                            p { class: "muted", "Nothing after this." }
+                        } else {
+                            ol {
+                                for e in next {
+                                    li { key: "{e.id}", class: "np-view-next-row", "data-entry": "{e.id}",
+                                        title: "Play now",
+                                        onclick: {
+                                            let player = player.clone();
+                                            let id = e.id;
+                                            move |_| player.send(Command::Jump(id))
+                                        },
+                                        Cover { cover: e.track.song.cover_art.clone(), size: 96, album: e.track.song.album_id.clone() }
+                                        div { class: "np-view-next-text",
+                                            div { class: "title", "{e.track.song.title}" }
+                                            div { class: "muted", {e.track.song.artist.clone().unwrap_or_default()} }
+                                        }
+                                        span { class: "muted dur", {fmt_duration(e.track.song.duration.unwrap_or(0))} }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(n: usize, current: usize) -> player::Queue {
+        let mut q = player::Queue::new(1);
+        q.replace(
+            (0..n)
+                .map(|i| player::Track {
+                    song: subsonic::Song {
+                        id: format!("s{i}"),
+                        ..Default::default()
+                    },
+                    stream_url: String::new(),
+                })
+                .collect(),
+            current,
+        );
+        q
+    }
+
+    fn ids(v: &[Entry]) -> Vec<&str> {
+        v.iter().map(|e| e.track.song.id.as_str()).collect()
+    }
+
+    #[test]
+    fn up_next_follows_play_order() {
+        let mut q = queue(6, 2);
+        assert_eq!(ids(&up_next(&q)), ["s3", "s4", "s5"]);
+        q.set_current(q.entries().get(4).map(|e| e.id));
+        assert_eq!(ids(&up_next(&q)), ["s5"]);
+        // Repeating the queue: it wraps round to the start.
+        q.set_repeat(Repeat::All);
+        assert_eq!(ids(&up_next(&q)), ["s5", "s0", "s1", "s2", "s3"]);
+        q.set_current(None);
+        assert!(up_next(&q).is_empty());
+    }
+}
