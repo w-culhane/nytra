@@ -194,21 +194,29 @@ impl State {
 /// The commands available in `s`, in the order help lists them.
 pub fn commands(s: &State) -> Vec<Entry> {
     use Command::*;
-    let mut c = vec![
-        (Back, "Esc / Alt+←", "Back / dismiss"),
-        (Help, "? / F1", "Keyboard shortcuts"),
-        (Palette, ":", "Command palette"),
-        (Settings, ", / Ctrl+,", "Settings"),
-        (Queue, "w", "Show / select / hide queue"),
-    ];
+    // The now playing view covers the toolbar (with help and settings) and the
+    // queue panel: what they'd show would be hidden under it.
+    let covered = s.now_playing;
+    let mut c = vec![(Back, "Esc / Alt+←", "Back / dismiss")];
+    if !covered {
+        c.push((Help, "? / F1", "Keyboard shortcuts"));
+    }
+    c.push((Palette, ":", "Command palette"));
+    if !covered {
+        c.extend([
+            (Settings, ", / Ctrl+,", "Settings"),
+            (Queue, "w", "Show / select / hide queue"),
+        ]);
+    }
+    let queue_open = s.queue_open && !covered;
     // Managing the queues is the open panel's: elsewhere they'd be noise.
-    if s.queue_open && s.several_queues {
+    if queue_open && s.several_queues {
         c.extend([
             (PreviousQueue, "[", "Previous queue"),
             (NextQueue, "]", "Next queue"),
         ]);
     }
-    if s.queue_open && s.queues {
+    if queue_open && s.queues {
         c.extend([
             (RemoveQueue, "", "Remove this queue"),
             (ClearQueues, "", "Clear all queues"),
@@ -232,7 +240,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
     ];
     match s.page {
         // Keys go to the queue panel while a song in it is selected.
-        _ if s.queue_song => c.extend([
+        _ if s.queue_song && !covered => c.extend([
             (Down, "j / ↓", "Select next song"),
             (Up, "k / ↑", "Select previous song"),
             (First, "gg / Home", "First song"),
@@ -1391,6 +1399,18 @@ mod tests {
         };
         assert!(has(&np, Down) && !has(&np, Left) && !has(&np, Sort));
         assert!(has(&np, PlayPause) && has(&np, SeekBack));
+        // Help, settings and the queue panel are hidden under the view.
+        let np_queue = State {
+            queue_open: true,
+            queue_song: true,
+            queues: true,
+            several_queues: true,
+            ..np.clone()
+        };
+        for c in [Help, Settings, Queue, NextQueue, ClearQueues, PlaySong, RemoveSong] {
+            assert!(!has(&np_queue, c), "{c:?} under now playing");
+        }
+        assert!(has(&np_queue, Palette) && has(&np_queue, Down) && has(&np_queue, Back));
         assert!(!has(&s, ClearQueues), "nothing to clear");
         let queues = State {
             queues: true,
