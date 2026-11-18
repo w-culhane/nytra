@@ -141,7 +141,8 @@ input:focus-visible { outline: none; }
 .slider { -webkit-appearance: none; appearance: none; height: 16px; padding: 0; border: 0;
   background: transparent; cursor: pointer; }
 .slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--tile) var(--fill, 0%)); }
+  background: linear-gradient(to right, var(--slider-fill, var(--accent)) var(--fill, 0%),
+    var(--slider-track, var(--tile)) var(--fill, 0%)); }
 .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px;
   margin-top: -4px; border-radius: 50%; background: var(--text); opacity: 0; }
 /* Only a usable slider shows its thumb (not the idle seek bar). */
@@ -501,14 +502,27 @@ input:focus-visible { outline: none; }
    backdrop is the cover's colours as gradients (backdrop.js): a blurred image
    there made scrolling up next stutter. */
 .np-view { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column;
+  --muted: #b7b9c0; --slider-fill: #f5f6f8; --slider-track: #878a92;
+  --np-side-width: 460px; --np-row-hover: 6%;
   background: var(--bg); outline: none; overflow: hidden; }
-.np-view-backdrop { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.app.light .np-view { --muted: #4c4c4c; --slider-fill: var(--text); --slider-track: #7d7d7d; }
+/* Keep the wash around the cover and fade it into the theme behind the controls. */
+.np-view-backdrop { position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  --np-art-fade: 72%; }
+/* Even with a very short cover, the centered details start at least half a
+   column width to the left of center. Finish the fade by that point. */
+.np-view-backdrop::after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--bg) var(--np-art-fade), transparent) 12%,
+    color-mix(in srgb, var(--bg) var(--np-safe-fade, 96.64%), transparent)
+      min(40%, calc(50% - var(--np-side-width) / 2))); }
 /* What's under the view isn't painted while it's open (WebKit otherwise
    repaints it, album backdrop and all, as up next scrolls). Hidden, not
    removed, so the page keeps its place. */
 .app:has(.np-view) :is(.toolbar, .workspace, .now-playing) { visibility: hidden; }
 .np-view-bar, .np-view-main { position: relative; z-index: 1; }
 .np-view-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: var(--edge) var(--edge) 0; }
+.np-view-bar .icon-button.flat { color: var(--text); }
 .np-view-close .icon { width: 20px; height: 20px; }
 .np-view-bar .drag-space { flex: 1; align-self: stretch; }
 /* Cover and details side by side, centred; stacked in a narrow window. */
@@ -516,9 +530,8 @@ input:focus-visible { outline: none; }
   gap: clamp(24px, 5vw, 72px); padding: 12px clamp(24px, 6vw, 96px) clamp(24px, 6vh, 64px); }
 .np-view-art { flex: none; width: min(56vh, 44vw); }
 .np-view-art .cover { box-shadow: 0 12px 48px rgb(0 0 0 / .45); }
-/* The column takes the full height, the song and controls at the top and up
-   next filling the rest, scrolling. */
-.np-view-side { flex: 0 1 460px; min-width: 0; align-self: stretch; display: flex; flex-direction: column;
+/* Up next fills the space below the song and controls and scrolls within the column. */
+.np-view-side { flex: 0 1 var(--np-side-width); min-width: 0; align-self: stretch; display: flex; flex-direction: column;
   gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
 .np-view-song { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.15;
@@ -531,12 +544,16 @@ input:focus-visible { outline: none; }
   text-overflow: ellipsis; white-space: nowrap; display: block; text-align: left; }
 .np-view-album:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
 .np-view .seek { font-size: 13px; }
-.np-view .np-controls { justify-content: center; gap: 12px; }
+.np-view .slider:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.np-view .slider:not(:disabled):focus-visible::-webkit-slider-thumb { opacity: 1; }
+.np-view .np-controls { justify-content: center; gap: clamp(4px, 1vw, 12px);
+  --depressed-rim: var(--muted); }
 .np-view .np-controls button { width: 44px; height: 44px; border-radius: 22px; }
 .np-view .np-controls .play { width: 56px; height: 56px; border-radius: 28px; }
 .np-view .np-controls .play .icon { width: 22px; height: 22px; }
 .np-view .np-controls .icon { width: 20px; height: 20px; }
 .np-view .np-controls .mode .icon { width: 20px; height: 20px; }
+.np-view .np-controls .mode[aria-pressed="true"] { color: var(--text); }
 .np-view-volume { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .np-view-volume .slider { width: 160px; }
 .np-view-next { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
@@ -548,14 +565,16 @@ input:focus-visible { outline: none; }
 .np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
   gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
   content-visibility: auto; contain-intrinsic-size: auto 46px; }
-.np-view-next-row:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.np-view-next-row:hover { background: color-mix(in srgb, var(--text) var(--np-row-hover), transparent); }
 .np-view-next-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-view-next-text .muted { font-size: 12px; }
 .np-view-next-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (max-width: 799px), (max-aspect-ratio: 1/1) {
+  /* In the stacked view the details can scroll behind the cover's area. */
+  .np-view-backdrop::after { background: color-mix(in srgb, var(--bg) var(--np-safe-fade, 93%), transparent); }
   .np-view-main { flex-direction: column; justify-content: flex-start; overflow-y: auto; }
   .np-view-art { width: min(50vh, 80vw); }
-  .np-view-side { flex: none; width: min(460px, 100%); align-self: center; padding-top: 0; }
+  .np-view-side { flex: none; width: min(var(--np-side-width), 100%); align-self: center; padding-top: 0; }
   .np-view-next ol { overflow: visible; }
 }
 

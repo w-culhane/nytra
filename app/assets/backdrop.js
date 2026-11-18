@@ -62,7 +62,7 @@
   const keyOf = (src, t) => `${src} ${t.bright} ${t.alpha}`;
 
   // The wash for a loaded image, or null if it can't be read.
-  const washOf = img => {
+  const washOf = (img, { bright, alpha }) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = SIZE;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -73,31 +73,79 @@
     } catch {
       return null;
     }
-    const { bright, alpha } = theme();
-    const color = c => {
-      const [r, g, b] = saturate(c, SATURATE).map(v => Math.max(0, Math.min(255, v * bright)));
-      return `rgb(${r.toFixed(0)} ${g.toFixed(0)} ${b.toFixed(0)} / ${alpha})`;
-    };
+    const tone = c => saturate(c, SATURATE).map(v => Math.round(Math.max(0, Math.min(255, v * bright))));
+    const color = rgb => `rgb(${rgb.join(' ')} / ${alpha})`;
     const h = SIZE / 2, q = SIZE / 4;
-    const glow = (at, c, reach) => `radial-gradient(ellipse at ${at}, ${color(c)}, transparent ${reach})`;
-    const base = color(average(data, 0, 0, SIZE, SIZE));
-    return [
-      glow('0% 0%', average(data, 0, 0, h, h), '70%'),
-      glow('100% 0%', average(data, h, 0, SIZE, h), '70%'),
-      glow('0% 100%', average(data, 0, h, h, SIZE), '70%'),
-      glow('100% 100%', average(data, h, h, SIZE, SIZE), '70%'),
-      glow('50% 50%', average(data, q, q, SIZE - q, SIZE - q), '60%'),
-      `linear-gradient(${base}, ${base})`,
-    ].join(', ');
+    const base = tone(average(data, 0, 0, SIZE, SIZE));
+    const glows = [
+      ['0% 0%', average(data, 0, 0, h, h)],
+      ['100% 0%', average(data, h, 0, SIZE, h)],
+      ['0% 100%', average(data, 0, h, h, SIZE)],
+      ['100% 100%', average(data, h, h, SIZE, SIZE)],
+      ['50% 50%', average(data, q, q, SIZE - q, SIZE - q)],
+    ].map(([at, rgb]) => [at, tone(rgb)]);
+    const layers = glows.map(([at, rgb], i) =>
+      `radial-gradient(ellipse at ${at}, ${color(rgb)}, transparent ${i === 4 ? '60%' : '70%'})`);
+    layers.push(`linear-gradient(${color(base)}, ${color(base)})`);
+    return { background: layers.join(', '), base, glows: glows.map(([, rgb]) => rgb), alpha };
+  };
+
+  const mix = (under, over, alpha) => under.map((v, i) => v + (over[i] - v) * alpha);
+  const luminance = rgb => rgb.reduce((sum, c, i) => {
+    const v = c / 255;
+    return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0);
+
+  // Bound each channel through the gradient stack. A glow keeps its RGB as
+  // it fades and can contribute anywhere from zero to its stop's alpha. By
+  // bounding the whole wash, the result holds while resizing or scrolling.
+  const safeFade = (el, { base, glows, alpha }) => {
+    const css = getComputedStyle(el);
+    const rgb = name => css.getPropertyValue(name).trim().match(/^#([0-9a-f]{6})$/i)?.[1]
+      .match(/../g).map(c => parseInt(c, 16));
+    const [bg, text, muted, rail] = ['--bg', '--text', '--muted', '--slider-track'].map(rgb);
+    const hover = parseFloat(css.getPropertyValue('--np-row-hover')) / 100;
+    const minimum = parseFloat(css.getPropertyValue('--np-art-fade'));
+    if (!bg || !text || !muted || !rail || !Number.isFinite(hover) || !Number.isFinite(minimum)) return null;
+
+    const dark = luminance(bg) < luminance(text);
+    const worst = dark ? Math.max : Math.min;
+    let bound = mix(bg, base, alpha);
+    for (const glow of glows.slice().reverse()) {
+      bound = mix(bound, glow, alpha).map((v, i) => worst(v, bound[i]));
+    }
+    const contrast = (ink, surface) => {
+      const a = luminance(ink) + 0.05, b = luminance(surface) + 0.05;
+      return dark ? a / b : b / a;
+    };
+    // Leave room for the renderer's channel rounding, including the hover blend.
+    const pad = rgb => rgb.map(v => dark ? Math.min(255, v + 2) : Math.max(0, v - 2));
+    for (let fade = Math.ceil(minimum); fade <= 100; fade++) {
+      const surface = pad(mix(bound, bg, fade / 100));
+      const hovered = pad(mix(surface, text, hover));
+      if (contrast(text, surface) >= 4.5 && contrast(muted, hovered) >= 4.5
+        && contrast(rail, surface) >= 3) return `${fade}%`;
+    }
+    return null;
+  };
+
+  const paint = (el, wash) => {
+    if (el.classList.contains('np-view-backdrop')) {
+      const fade = safeFade(el, wash);
+      if (fade) el.style.setProperty('--np-safe-fade', fade);
+      else el.style.removeProperty('--np-safe-fade');
+    }
+    el.style.background = wash.background;
   };
 
   // Works out and keeps the wash of a showing, loaded image.
   const learn = img => {
     const src = img?.getAttribute('src');
     if (!src || !img.complete || !img.naturalWidth) return null;
-    const key = keyOf(src, theme());
+    const t = theme();
+    const key = keyOf(src, t);
     if (!washes.has(key)) {
-      const wash = washOf(img);
+      const wash = washOf(img, t);
       if (wash) washes.set(key, wash);
     }
     return washes.get(key) ?? null;
@@ -105,11 +153,19 @@
 
   const fill = el => {
     const src = el.dataset.wash;
-    if (!src || el.dataset.washed === src) return;
-    el.dataset.washed = src;
-    const known = washes.get(keyOf(src, theme()));
+    if (!src) return;
+    const nowPlaying = el.classList.contains('np-view-backdrop');
+    if (nowPlaying) {
+      const app = el.closest('.app');
+      if (app) themeChanges.observe(app, { attributeFilter: ['class'] });
+    }
+    const t = theme();
+    const key = keyOf(src, t);
+    if (el.dataset.washed === key) return;
+    el.dataset.washed = key;
+    const known = washes.get(key);
     if (known) {
-      el.style.background = known;
+      paint(el, known);
       return;
     }
     // An image showing that URL (e.g. the bar's cover, under the view).
@@ -117,17 +173,21 @@
       if (img.getAttribute('src') === src) {
         const wash = learn(img);
         if (wash) {
-          el.style.background = wash;
+          paint(el, wash);
           return;
         }
       }
     }
+    if (nowPlaying) {
+      el.style.removeProperty('--np-safe-fade');
+      el.style.removeProperty('background');
+    }
     const img = new Image();
     img.onload = () => {
-      const wash = washOf(img);
+      const wash = washOf(img, t);
       if (!wash) return;
-      washes.set(keyOf(src, theme()), wash);
-      if (el.isConnected && el.dataset.wash === src) el.style.background = wash;
+      washes.set(key, wash);
+      if (el.isConnected && el.dataset.washed === key && el.dataset.wash === src) paint(el, wash);
     };
     img.src = src;
   };
@@ -144,6 +204,11 @@
     if (root.dataset.wash) fill(root);
     for (const el of root.querySelectorAll('[data-wash]')) fill(el);
   };
+  const themeChanges = new MutationObserver(records => {
+    for (const { target } of records) {
+      for (const el of target.querySelectorAll('.np-view-backdrop[data-wash]')) fill(el);
+    }
+  });
   new MutationObserver(records => {
     for (const r of records) {
       if (r.type === 'attributes') scan(r.target);
