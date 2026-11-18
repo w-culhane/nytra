@@ -160,32 +160,32 @@ pub enum Sort {
     #[default]
     Name,
     Artist,
-    Year,
+    Released,
     Added,
 }
 
 impl Sort {
-    pub const ALL: [Self; 4] = [Self::Name, Self::Artist, Self::Year, Self::Added];
+    pub const ALL: [Self; 4] = [Self::Name, Self::Artist, Self::Released, Self::Added];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Name => "Name",
             Self::Artist => "Artist",
-            Self::Year => "Release Year",
+            Self::Released => "Release Date",
             Self::Added => "Recently Added",
         }
     }
 
     /// Name and Artist run A–Z; the others start from the newest.
     fn descending(self) -> bool {
-        matches!(self, Self::Year | Self::Added)
+        matches!(self, Self::Released | Self::Added)
     }
 
     /// The direction in words, as `reversed` or not.
     pub fn direction(self, reversed: bool) -> &'static str {
         let [natural, reverse] = match self {
             Self::Name | Self::Artist => ["A–Z", "Z–A"],
-            Self::Year | Self::Added => ["Newest first", "Oldest first"],
+            Self::Released | Self::Added => ["Newest first", "Oldest first"],
         };
         if reversed { reverse } else { natural }
     }
@@ -224,6 +224,18 @@ fn known_first<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering
     }
 }
 
+/// When the music first came out, as far as known: the original release's
+/// date, else this edition's, else the bare year. An unknown month or day
+/// counts as 0, so it comes before the dated releases of its year.
+fn released(album: &Album) -> Option<(u32, u32, u32)> {
+    let (o, r) = (album.original_release_date, album.release_date);
+    let d = if o.year.is_some() { o } else { r };
+    match d.year {
+        Some(y) => Some((y, d.month.unwrap_or(0), d.day.unwrap_or(0))),
+        None => album.year.map(|y| (y, 0, 0)),
+    }
+}
+
 /// Indices into `albums` in display order: those matching every word of `query`
 /// (in name or artist), in `order`. Ties go by name, A–Z.
 pub fn arrange(albums: &[Album], order: SortOrder, query: &str) -> Vec<usize> {
@@ -251,6 +263,10 @@ pub fn arrange(albums: &[Album], order: SortOrder, query: &str) -> Vec<usize> {
             .collect(),
         _ => Vec::new(),
     };
+    let dates: Vec<Option<(u32, u32, u32)>> = match order.by {
+        Sort::Artist | Sort::Released => albums.iter().map(released).collect(),
+        _ => Vec::new(),
+    };
     let descending = order.descending();
     let by_name = |a: usize, b: usize| names[a].cmp(&names[b]);
     shown.sort_by(|&a, &b| match order.by {
@@ -260,10 +276,10 @@ pub fn arrange(albums: &[Album], order: SortOrder, query: &str) -> Vec<usize> {
         Sort::Artist => {
             let artist = artists[a].cmp(&artists[b]);
             (if descending { artist.reverse() } else { artist })
-                .then_with(|| known_first(albums[a].year, albums[b].year, false))
+                .then_with(|| known_first(dates[a], dates[b], false))
                 .then_with(|| by_name(a, b))
         }
-        Sort::Year => known_first(albums[a].year, albums[b].year, descending)
+        Sort::Released => known_first(dates[a], dates[b], descending)
             .then_with(|| by_name(a, b)),
         // ISO 8601 timestamps sort chronologically as text.
         Sort::Added => known_first(
@@ -315,8 +331,8 @@ mod tests {
         assert_eq!(names(Sort::Artist, false), ["epsilon", "gamma", "delta", "Alpha", "beta"]);
         assert_eq!(names(Sort::Artist, true), ["beta", "Alpha", "epsilon", "gamma", "delta"]);
         // Newest first; ties by name; unknown last either way.
-        assert_eq!(names(Sort::Year, false), ["Alpha", "gamma", "beta", "epsilon", "delta"]);
-        assert_eq!(names(Sort::Year, true), ["epsilon", "beta", "Alpha", "gamma", "delta"]);
+        assert_eq!(names(Sort::Released, false), ["Alpha", "gamma", "beta", "epsilon", "delta"]);
+        assert_eq!(names(Sort::Released, true), ["epsilon", "beta", "Alpha", "gamma", "delta"]);
         assert_eq!(names(Sort::Added, false), ["Alpha", "beta", "gamma", "epsilon", "delta"]);
         assert_eq!(names(Sort::Added, true), ["epsilon", "gamma", "beta", "Alpha", "delta"]);
         assert!(SortOrder::from(Sort::Added).descending());
@@ -326,5 +342,46 @@ mod tests {
         let found = arrange(&albums, Sort::Name.into(), "polish al");
         assert_eq!(found.iter().map(|&i| albums[i].name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
         assert!(arrange(&albums, Sort::Name.into(), "nothing").is_empty());
+    }
+
+    #[test]
+    fn release_date_sorts_by_the_full_original_date() {
+        let dated = |name: &str, original: serde_json::Value, edition: serde_json::Value| {
+            serde_json::from_value::<Album>(serde_json::json!({
+                "id": name, "name": name, "artist": "Abe",
+                "originalReleaseDate": original, "releaseDate": edition,
+            }))
+            .unwrap()
+        };
+        let albums = vec![
+            // Same year, dates opposite to their names.
+            dated("Aardvark", json_date(2026, Some(4), Some(9)), json_date(2026, Some(4), Some(9))),
+            dated("Zebra", json_date(2026, Some(10), Some(16)), serde_json::json!({})),
+            // A reissue goes by its original date, not the edition's.
+            dated("Reissue", json_date(2010, Some(3), None), json_date(2026, Some(12), Some(1))),
+            // Only the edition's date known; then only the bare year.
+            dated("Edition", serde_json::json!({}), json_date(2026, None, None)),
+            album("Bare", "Abe", None, Some(2010)),
+        ];
+        let names = |by: Sort, reversed: bool| {
+            arrange(&albums, SortOrder { by, reversed }, "")
+                .iter()
+                .map(|&i| albums[i].name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(Sort::Released, false),
+            ["Zebra", "Aardvark", "Edition", "Reissue", "Bare"]
+        );
+        assert_eq!(
+            names(Sort::Released, true),
+            ["Bare", "Reissue", "Edition", "Aardvark", "Zebra"]
+        );
+        // An artist's albums in the same order, oldest first.
+        assert_eq!(names(Sort::Artist, false), ["Bare", "Reissue", "Edition", "Aardvark", "Zebra"]);
+    }
+
+    fn json_date(year: u32, month: Option<u32>, day: Option<u32>) -> serde_json::Value {
+        serde_json::json!({ "year": year, "month": month, "day": day })
     }
 }
