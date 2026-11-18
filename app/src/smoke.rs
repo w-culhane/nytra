@@ -337,6 +337,26 @@ async fn queue_panel_keeps_grid() -> Result<(), String> {
     Ok(())
 }
 
+/// Right-clicking empty space shows no browser menu (Back, Forward, Inspect
+/// Element…); the search field keeps its own, for cut, copy and paste.
+async fn no_browser_menu() -> Result<(), String> {
+    let [toolbar, grid_gap, search] = eval::<[bool; 3]>(
+        "const prevented = el => !el.dispatchEvent(new MouseEvent('contextmenu', \
+             {bubbles: true, cancelable: true})); \
+         return [prevented(document.querySelector('.toolbar')), \
+             prevented(document.querySelector('.grid')), \
+             prevented(document.querySelector('.search input'))];",
+    )
+    .await?;
+    if !toolbar || !grid_gap {
+        return Err("right-clicking empty space opens the browser's menu".into());
+    }
+    if search {
+        return Err("the search field lost its cut/copy/paste menu".into());
+    }
+    Ok(())
+}
+
 /// Sort dropdown and search field: open/pick, type/clear.
 async fn toolbar_controls() -> Result<(), String> {
     const FIRST_TITLE: &str = "document.querySelector('.grid .card.album .title')?.textContent";
@@ -470,6 +490,7 @@ async fn scenario() -> Result<(), String> {
         return Err("login was not saved (the save task did not finish)".into());
     }
     check_toolbar_drag_area().await?;
+    no_browser_menu().await?;
     toolbar_controls().await?;
     queue_panel_keeps_grid().await?;
 
