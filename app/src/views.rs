@@ -546,8 +546,20 @@ fn OfflineSettings() -> Element {
                 .filter(|u| u.metadata_synced && u.songs > 0 && u.offline == u.songs)
                 .map(|_| "Up to date".to_owned())
         })
+        .or_else(|| {
+            usage.as_ref().filter(|u| u.metadata_synced).map(|u| {
+                format!("{} of {} songs downloaded", count(u.offline), count(u.songs))
+            })
+        })
         .unwrap_or_default();
-    let mut transfer = String::new();
+    // Idle, when the files were last synced (replaced while one runs).
+    let mut transfer = match usage.as_ref() {
+        Some(u) => match u.last_file_sync {
+            Some(at) => format!("Last synced {}", ago(at)),
+            None => "Not synced yet".to_owned(),
+        },
+        None => String::new(),
+    };
     let mut tracks = Vec::new();
     if let SyncState::Downloading { done, total, .. } = state {
         let activity = (sync.download_activity)();
@@ -649,38 +661,39 @@ fn OfflineSettings() -> Element {
 
 #[component]
 fn SyncTrackProgress(track: Option<library::TrackDownload>) -> Element {
-    let active = track.is_some();
-    let title = track.as_ref().map(|track| track.title.as_str());
-    let pct = track.as_ref().and_then(library::TrackDownload::percent);
-    let detail = track.as_ref().map(|track| {
-        let received = fmt_bytes(track.received_bytes);
-        match (pct, track.size) {
-            (Some(pct), Some(library::DownloadSize::Estimated(_))) => {
-                format!("~{:.0}% · {received}", pct.floor())
+    let Some(track) = track else {
+        // A free slot: an empty bar with placeholders, the same size as a busy one.
+        return rsx! {
+            span { class: "sync-track-title muted", "Idle" }
+            div { class: "progress sync-track-progress", aria_hidden: "true",
+                div { class: "bar", style: "width: 0%" }
             }
-            (Some(pct), _) => format!("{:.0}% · {received}", pct.floor()),
-            _ if track.received_bytes == 0 => "Waiting…".into(),
-            _ => received,
-        }
-    });
-    let detail = detail.as_deref();
-    let fill = match (active, pct) {
-        (false, _) => Some("width: 0%".into()),
-        (true, Some(pct)) => Some(format!("width: {pct}%")),
-        (true, None) => None,
+            span { class: "sync-track-bytes muted", aria_hidden: "true", "—" }
+        };
     };
+    let title = track.title.as_str();
+    let pct = track.percent();
+    let received = fmt_bytes(track.received_bytes);
+    let detail = match (pct, track.size) {
+        (Some(pct), Some(library::DownloadSize::Estimated(_))) => {
+            format!("~{:.0}% · {received}", pct.floor())
+        }
+        (Some(pct), _) => format!("{:.0}% · {received}", pct.floor()),
+        _ if track.received_bytes == 0 => "Waiting…".into(),
+        _ => received,
+    };
+    let fill = pct.map(|pct| format!("width: {pct}%"));
     rsx! {
-        span { class: "sync-track-title", title, {title.unwrap_or_default()} }
+        span { class: "sync-track-title", title, "{title}" }
         div {
             class: "progress sync-track-progress",
-            class: if active && pct.is_none() { "indeterminate" },
-            aria_hidden: (!active).then_some("true"),
-            role: active.then_some("progressbar"), aria_label: title, aria_valuetext: detail,
-            aria_valuemin: active.then_some("0"), aria_valuemax: active.then_some("100"),
+            class: if pct.is_none() { "indeterminate" },
+            role: "progressbar", aria_label: title, aria_valuetext: "{detail}",
+            aria_valuemin: "0", aria_valuemax: "100",
             aria_valuenow: pct.map(|n| format!("{:.0}", n.floor())),
             div { class: "bar", style: fill }
         }
-        span { class: "sync-track-bytes muted", title: detail, {detail.unwrap_or_default()} }
+        span { class: "sync-track-bytes muted", title: "{detail}", "{detail}" }
     }
 }
 
@@ -915,6 +928,25 @@ fn LibraryLoading(done: usize, total: Option<usize>) -> Element {
                 if let Some(t) = total { "{count(done)} of {count(t)} albums" }
             }
         }
+    }
+}
+
+/// How long ago Unix time `at` was, e.g. "5 min ago".
+fn ago(at: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    ago_from(now, at)
+}
+
+fn ago_from(now: i64, at: i64) -> String {
+    let secs = (now - at).max(0);
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        86400..172800 => "yesterday".to_owned(),
+        _ => format!("{} days ago", secs / 86400),
     }
 }
 
@@ -1420,6 +1452,18 @@ mod tests {
         assert_eq!(super::count(999), "999");
         assert_eq!(super::count(4321), "4,321");
         assert_eq!(super::count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn says_how_long_ago() {
+        let ago = super::ago_from;
+        assert_eq!(ago(1000, 1000), "just now");
+        assert_eq!(ago(1000, 2000), "just now");
+        assert_eq!(ago(10_000, 10_000 - 59), "just now");
+        assert_eq!(ago(10_000, 10_000 - 125), "2 min ago");
+        assert_eq!(ago(100_000, 100_000 - 7300), "2 h ago");
+        assert_eq!(ago(200_000, 200_000 - 90_000), "yesterday");
+        assert_eq!(ago(1_000_000, 1_000_000 - 3 * 86_400), "3 days ago");
     }
 
     #[test]
