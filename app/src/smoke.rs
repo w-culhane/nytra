@@ -494,7 +494,27 @@ async fn scenario() -> Result<(), String> {
     toolbar_controls().await?;
     queue_panel_keeps_grid().await?;
 
-    click(".grid .card.album").await?;
+    // Opened as a click would (pressing first), the page has its backdrop's
+    // colours from the start: they're worked out from the card's cover as
+    // it's pressed (app/assets/backdrop.js).
+    let [page, wash] = eval::<[f64; 2]>(
+        "const t0 = performance.now(); const marks = {}; \
+         const obs = new MutationObserver(() => { \
+             const b = document.querySelector('.album-backdrop'); \
+             if (b && marks.page === undefined) marks.page = performance.now() - t0; \
+             if (b && b.style.background && marks.wash === undefined) marks.wash = performance.now() - t0; }); \
+         obs.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['style']}); \
+         const card = document.querySelector('.grid .card.album'); \
+         card.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); card.click(); \
+         await new Promise(r => { const t = () => marks.wash !== undefined || performance.now() - t0 > 8000 \
+             ? r() : setTimeout(t, 5); t(); }); \
+         obs.disconnect(); return [marks.page ?? -1, marks.wash ?? -1];",
+    )
+    .await?;
+    println!("smoke:            album page at {page:.0} ms, its backdrop's colours at {wash:.0} ms");
+    if wash < 0.0 || wash - page > 16.0 {
+        return Err(format!("the backdrop's colours came {:.0} ms after the page", wash - page));
+    }
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
     album_page_repaints_cheaply().await?;

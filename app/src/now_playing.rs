@@ -103,18 +103,11 @@ pub fn NowPlayingView() -> Element {
                     open.set(false);
                 }
             },
-            // The cover's colours as gradients (app/assets/backdrop.js), made
-            // again for each cover.
+            // The cover's colours as gradients (app/assets/backdrop.js), from
+            // the bar's copy, which it shows already.
             if let Some(cover) = &song.cover_art {
                 div { key: "{cover}", class: "np-view-backdrop",
-                    onmounted: {
-                        let src = crate::offline::cover_src(cover, 32, song.album_id.as_deref());
-                        move |_| {
-                            _ = dioxus::document::eval(&format!(
-                                "window.__washFrom(document.querySelector('.np-view-backdrop'), {src:?});"
-                            ));
-                        }
-                    },
+                    "data-wash": crate::offline::cover_src(cover, 96, song.album_id.as_deref()),
                 }
             }
             // The window's titlebar while this is open: empty space drags.

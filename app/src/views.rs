@@ -935,17 +935,11 @@ fn AlbumDetail(id: String) -> Element {
     rsx! {
         div { class: "album-page",
             // The cover's colours as a wash behind the page, made of
-            // gradients (app/assets/backdrop.js), again for each cover.
+            // gradients (app/assets/backdrop.js) from the grid's copy (as the
+            // grid asks for it), which the webview likely has already.
             if let Some(cover) = &a.album.cover_art {
                 div { key: "{cover}", class: "album-backdrop",
-                    onmounted: {
-                        let src = offline::cover_src(cover, 32, None);
-                        move |_| {
-                            _ = dioxus::document::eval(&format!(
-                                "window.__washFrom(document.querySelector('.album-backdrop'), {src:?});"
-                            ));
-                        }
-                    },
+                    "data-wash": offline::cover_src(cover, 300, None),
                 }
             }
             div { class: "album-side",
