@@ -30,3 +30,5 @@ webkit2gtk = "2.0.1"
 cairo-rs = { version = "0.18", features = ["png"] }
 gio = "0.18"
 gtk = "0.18"
+async-io = "2.6"
+mpris-server = "0.10"

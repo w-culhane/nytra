@@ -635,14 +635,27 @@ async fn serve_cover(
             Err(e) => tracing::debug!(cover = %id, "couldn't fetch the cover: {e}"),
         }
     }
-    let stand_in = store.nearest_cover(&id, size, &COVER_SIZES).or_else(|| {
-        let other = store.album_cover(album.as_deref()?)?;
-        (other != id).then(|| store.nearest_cover(&other, size, &COVER_SIZES))?
-    });
-    match stand_in {
+    match cached_cover(store, Some(&id), size, album.as_deref()) {
         Some(path) => file(&path).await,
         None => not_found(),
     }
+}
+
+/// A cached or synced cover, with the album's cover as a fallback.
+pub fn cached_cover(
+    store: &Store,
+    id: Option<&str>,
+    size: u32,
+    album: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    id.and_then(|id| store.nearest_cover(id, size, &COVER_SIZES))
+        .or_else(|| {
+            let other = store.album_cover(album?)?;
+            if Some(other.as_str()) == id {
+                return None;
+            }
+            store.nearest_cover(&other, size, &COVER_SIZES)
+        })
 }
 
 /// Saved sizes that may stand in for `size` while it's fetched: bigger ones,

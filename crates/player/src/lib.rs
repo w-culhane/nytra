@@ -93,16 +93,26 @@ pub enum Command {
     },
     SetShuffle(bool),
     SetRepeat(Repeat),
+    Play,
+    Pause,
     TogglePause,
     Next,
     /// Restarts the current track if past the first few seconds, else goes back one.
     Previous,
     Seek(Duration),
+    /// Change tracks without starting playback if paused or stopped.
+    Skip { forward: bool },
+    /// Seek relative to the engine's current position, in signed microseconds.
+    SeekRelative(i64),
+    /// Seek only if this queue entry is still current.
+    SeekTo { entry: EntryId, position: Duration },
     /// 0.0..=1.0 on the cubic scale desktop volume controls show, so 0.5
     /// here is 50% in GNOME's mixer. Sets this app's volume in the system
     /// mixer (not a separate one in the app).
     SetVolume(f32),
     SetMuted(bool),
+    /// Set effective mixer volume, unmuting if the level is positive.
+    SetOutputVolume(f32),
     Stop,
 }
 
@@ -121,10 +131,15 @@ pub enum Event {
     },
     /// Emitted a few times a second while playing, and after a seek.
     Position(Duration),
+    /// A successful seek changed the position discontinuously.
+    Seeked(Duration),
+    Seekable(bool),
     /// This app's volume in the system mixer (cubic, as `SetVolume`), when it
     /// is first known (once audio is playing, since the system restores it per
     /// app) and whenever it changes, from here or the desktop's mixer.
     Volume { level: f32, muted: bool },
+    /// Mute changed before the mixer reported its volume level.
+    Muted(bool),
     /// Something went wrong. Playback errors have already stopped playback.
     Error {
         title: String,

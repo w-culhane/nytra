@@ -27,6 +27,15 @@ export NYTRA_SERVER=https://music.example.com NYTRA_USER=me NYTRA_PASS=secret
 cargo run            # or: dx serve --package nytra
 ```
 
+On Linux, Nytra appears in desktop media controls under `Nytra`. Media keys
+and MPRIS clients such as `playerctl --player=nytra` can control the active
+queue and read the current track. To exercise the bridge on an isolated session
+bus with a silent local audio fixture:
+
+```sh
+dbus-run-session -- cargo test --locked -p nytra controls_player_on_session_bus -- --ignored
+```
+
 Live tests (use the same env vars; playback runs silently):
 `cargo test --workspace -- --ignored`
 
@@ -81,4 +90,5 @@ NYTRA_BIN=target/rpm-root/usr/bin/nytra scripts/smoke.sh rpm
       Settings shows the size on disk of the estimated total; offline, songs not
       synced yet are dimmed
 - [ ] Sync controls (bitrate, pause, delete the offline copy)
-- [ ] MPRIS, scrobbling, artists/playlists, virtualized grid
+- [x] MPRIS desktop media controls on Linux
+- [ ] Scrobbling, artists/playlists, virtualized grid

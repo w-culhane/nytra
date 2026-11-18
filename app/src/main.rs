@@ -3,6 +3,8 @@ mod album;
 mod catalog;
 mod icons;
 mod look;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod now_playing;
 mod offline;
 mod queue;
@@ -168,7 +170,7 @@ pub struct LoginForm {
 
 pub type Form = Signal<LoginForm>;
 
-/// Ends the session: stops playback, forgets the saved login, and returns to the
+/// Ends the session: saves and unloads its queues, forgets the login, and returns to the
 /// login form with the server and user still filled in.
 pub async fn sign_out(
     mut session: Session,
@@ -179,14 +181,32 @@ pub async fn sign_out(
     let Some(client) = session.peek().clone() else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    if let Some(Some(mpris)) = try_consume_context::<Option<mpris::Mpris>>() {
+        mpris.set_signed_in(false);
+    }
+    save_queues_before_close();
     player.send(Command::Stop);
     account::forget(client.login()).await;
+    if session.peek().as_ref() != Some(&client) {
+        return;
+    }
     form.set(LoginForm {
         server: client.login().server.clone(),
         username: client.login().username.clone(),
         note,
     });
     session.set(None);
+    player.send(Command::Clear);
+    if let Some(mut queues) = try_consume_context::<Signal<queues::Queues>>() {
+        queues.set(queues::Queues::new());
+    }
+}
+
+pub(crate) fn save_queues_before_close() {
+    if let Err(e) = queue_store::save_now() {
+        tracing::warn!("couldn't save the queue: {e}");
+    }
 }
 
 /// Panics if called outside the logged-in tree.
@@ -239,9 +259,8 @@ fn App() -> Element {
             event: dioxus::desktop::tao::event::WindowEvent::CloseRequested,
             ..
         } = event
-            && let Err(e) = queue_store::save_now()
         {
-            tracing::warn!("couldn't save the queue: {e}");
+            save_queues_before_close();
         }
     });
     let mut volume = use_context_provider(|| Signal::new(volume::Volume::initial()));
@@ -254,7 +273,9 @@ fn App() -> Element {
     });
 
     // Start the engine once and pump its events into the NowPlaying signal.
-    let player = use_hook(|| {
+    #[cfg(target_os = "linux")]
+    let window = dioxus::desktop::use_window();
+    let (player, _media_controls) = use_hook(|| {
         // Smoke runs exercise the whole pipeline but must never make sound.
         let output = if smoke::dir().is_some() {
             Output::Null
@@ -262,8 +283,19 @@ fn App() -> Element {
             Output::Device
         };
         let (handle, mut events) = player::spawn(output);
+        #[cfg(target_os = "linux")]
+        let media_controls = (output == Output::Device)
+            .then(|| mpris::Mpris::start(handle.clone(), *volume.peek(), window));
+        #[cfg(not(target_os = "linux"))]
+        let media_controls = ();
+        #[cfg(target_os = "linux")]
+        let media_events = media_controls.clone();
         spawn(async move {
             while let Some(ev) = events.recv().await {
+                #[cfg(target_os = "linux")]
+                if let Some(mpris) = &media_events {
+                    mpris.event(&ev);
+                }
                 match ev {
                     Event::QueueChanged(q) => {
                         let mut np = now_playing.write();
@@ -278,10 +310,12 @@ fn App() -> Element {
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,
                     Event::Position(p) => position.set(p),
+                    Event::Seeked(_) | Event::Seekable(_) => {}
                     Event::Volume { level, muted } => {
                         volume.set(volume::Volume { level, muted });
                         volume::remember(level);
                     }
+                    Event::Muted(muted) => volume.write().muted = muted,
                     Event::Error {
                         title,
                         detail,
@@ -313,9 +347,19 @@ fn App() -> Element {
                 }
             }
         });
-        handle
+        (handle, media_controls)
     });
     use_context_provider(|| player);
+    #[cfg(target_os = "linux")]
+    {
+        let mpris = use_context_provider(|| _media_controls);
+        use_effect(move || {
+            let signed_in = session.read().is_some();
+            if let Some(mpris) = &mpris {
+                mpris.set_signed_in(signed_in);
+            }
+        });
+    }
 
     // Follow the desktop's light/dark preference and accent color live.
     let mut look = use_signal(|| INITIAL_LOOK.get().copied().unwrap_or_default());

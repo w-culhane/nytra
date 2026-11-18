@@ -103,6 +103,7 @@ pub struct Engine {
     seeking_until: Option<Instant>,
     /// Where the last seek went.
     seek_target: Duration,
+    seekable: bool,
     playbin: gst::Element,
     next_up: NextUp,
     events: UnboundedSender<Event>,
@@ -169,6 +170,7 @@ impl Engine {
             want_playing: false,
             seeking_until: None,
             seek_target: Duration::ZERO,
+            seekable: false,
             playbin,
             next_up,
             events,
@@ -292,6 +294,7 @@ impl Engine {
             }
             Command::Clear => {
                 self.stop();
+                self.resume = None;
                 self.queue.clear();
                 self.edited();
             }
@@ -303,25 +306,10 @@ impl Engine {
                 self.queue.set_repeat(r);
                 self.edited();
             }
-            Command::TogglePause => match self.state {
-                PlaybackState::Playing | PlaybackState::Loading if self.want_playing => {
-                    self.want_playing = false;
-                    self.pipeline(gst::State::Paused);
-                    self.set_state(PlaybackState::Paused);
-                }
-                PlaybackState::Paused => {
-                    self.want_playing = true;
-                    self.pipeline(gst::State::Playing);
-                    self.set_state(PlaybackState::Playing);
-                }
-                PlaybackState::Stopped => {
-                    let first = self.queue.entries().first().map(|e| e.id);
-                    if let Some(id) = self.queue.current_id().or(first) {
-                        self.load(id);
-                    }
-                }
-                _ => {}
-            },
+            Command::Play => self.play(),
+            Command::Pause => self.pause(),
+            Command::TogglePause if self.want_playing => self.pause(),
+            Command::TogglePause => self.play(),
             Command::Next => match self.queue.next(false) {
                 Some(id) => self.load(id),
                 None => self.end(),
@@ -331,6 +319,24 @@ impl Engine {
                 _ => self.seek(Duration::ZERO),
             },
             Command::Seek(pos) => self.seek(pos),
+            Command::Skip { forward } => self.skip(forward),
+            Command::SeekRelative(offset) if self.can_seek() => {
+                let position = self.resume_point().as_micros() as i128 + i128::from(offset);
+                let target = Duration::from_micros(position.clamp(0, i128::from(u64::MAX)) as u64);
+                if self.duration().is_some_and(|duration| target > duration) {
+                    self.skip(true);
+                } else {
+                    self.seek(target);
+                }
+            }
+            Command::SeekTo { entry, position }
+                if self.queue.current_id() == Some(entry)
+                    && self.duration().is_none_or(|duration| position <= duration)
+                    && self.can_seek() =>
+            {
+                self.seek(position);
+            }
+            Command::SeekRelative(_) | Command::SeekTo { .. } => {}
             Command::SetVolume(v) => {
                 let v = v.clamp(0.0, 1.0);
                 self.playbin.set_property("volume", f64::from(v).powi(3));
@@ -338,9 +344,104 @@ impl Engine {
             }
             Command::SetMuted(m) => {
                 self.playbin.set_property("mute", m);
-                self.volume_set(|r| r.1 = m);
+                if self.reported_volume.is_some() {
+                    self.volume_set(|r| r.1 = m);
+                } else {
+                    self.volume_set_until = Some(Instant::now() + VOLUME_SETTLE);
+                    self.emit(Event::Muted(m));
+                }
             }
-            Command::Stop => self.stop(),
+            Command::SetOutputVolume(v) => {
+                let v = v.clamp(0.0, 1.0);
+                self.playbin.set_property("volume", f64::from(v).powi(3));
+                if v > 0.0 {
+                    self.playbin.set_property("mute", false);
+                }
+                self.volume_set(|r| {
+                    r.0 = v;
+                    r.1 &= v == 0.0;
+                });
+            }
+            Command::Stop if self.state != PlaybackState::Stopped => {
+                self.resume = None;
+                self.stop();
+            }
+            Command::Stop => {}
+        }
+    }
+
+    fn play(&mut self) {
+        match self.state {
+            PlaybackState::Paused => {
+                self.want_playing = true;
+                self.pipeline(gst::State::Playing);
+                self.set_state(PlaybackState::Playing);
+            }
+            PlaybackState::Stopped => {
+                let first = self.queue.entries().first().map(|e| e.id);
+                if let Some(id) = self.queue.current_id().or(first) {
+                    self.load(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pause(&mut self) {
+        if self.want_playing {
+            let position = self.resume_point();
+            self.want_playing = false;
+            self.pipeline(gst::State::Paused);
+            self.emit(Event::Position(position));
+            self.set_state(PlaybackState::Paused);
+        }
+    }
+
+    fn skip(&mut self, forward: bool) {
+        let target = if forward {
+            self.queue.next(false)
+        } else {
+            self.queue.previous()
+        };
+        let Some(id) = target else { return };
+        self.resume = None;
+        match self.state {
+            PlaybackState::Stopped => {
+                self.queue.set_current(Some(id));
+                self.edited();
+                self.emit(Event::Position(Duration::ZERO));
+            }
+            PlaybackState::Paused => self.load_with_intent(id, false),
+            _ => self.load(id),
+        }
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.playbin
+            .query_duration::<gst::ClockTime>()
+            .map(|duration| Duration::from_nanos(duration.nseconds()))
+            .or_else(|| {
+                self.queue
+                    .current()?
+                    .track
+                    .song
+                    .duration
+                    .map(|seconds| Duration::from_secs(seconds.into()))
+            })
+    }
+
+    fn can_seek(&self) -> bool {
+        if !matches!(self.state, PlaybackState::Playing | PlaybackState::Paused) {
+            return false;
+        }
+        let mut query = gst::query::Seeking::new(gst::Format::Time);
+        self.playbin.query(&mut query) && query.result().0
+    }
+
+    fn set_seekable(&mut self, seekable: bool) {
+        if self.seekable != seekable {
+            self.seekable = seekable;
+            self.emit(Event::Seekable(seekable));
         }
     }
 
@@ -379,9 +480,15 @@ impl Engine {
         self.pipeline(gst::State::Ready);
         self.generation += 1;
         self.pending = None;
+        self.seeking_until = None;
+        self.set_seekable(false);
     }
 
     fn load(&mut self, id: EntryId) {
+        self.load_with_intent(id, true);
+    }
+
+    fn load_with_intent(&mut self, id: EntryId, play: bool) {
         let Some(track) = self.queue.get(id).map(|e| e.track.clone()) else {
             return self.end();
         };
@@ -392,12 +499,17 @@ impl Engine {
         self.playbin.set_property("uri", &track.stream_url);
         self.queue.set_current(Some(id));
         self.pending = Some(Pending::Loaded);
-        self.want_playing = true;
+        self.want_playing = play;
         self.update_next_up();
         self.emit_queue();
         self.emit(Event::Position(start));
-        self.set_state(PlaybackState::Loading);
-        self.pipeline(gst::State::Playing);
+        if play {
+            self.set_state(PlaybackState::Loading);
+            self.pipeline(gst::State::Playing);
+        } else {
+            self.set_state(PlaybackState::Paused);
+            self.pipeline(gst::State::Paused);
+        }
     }
 
     fn stop(&mut self) {
@@ -419,7 +531,10 @@ impl Engine {
         if self.queue.current_id().is_none() || self.state == PlaybackState::Stopped {
             return;
         }
-        let target = gst::ClockTime::from_nseconds(pos.as_nanos() as u64);
+        let Ok(nanos) = i64::try_from(pos.as_nanos()) else {
+            return;
+        };
+        let target = gst::ClockTime::from_nseconds(nanos as u64);
         if let Err(e) = self
             .playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, target)
@@ -430,6 +545,7 @@ impl Engine {
         self.seeking_until = Some(Instant::now() + SEEK_SETTLE);
         self.seek_target = pos;
         self.emit(Event::Position(pos));
+        self.emit(Event::Seeked(pos));
     }
 
     /// Keeps the gapless hand-off pointed at what follows the current entry.
@@ -454,6 +570,7 @@ impl Engine {
                     match self.queue.next(true) {
                         Some(next) if next == id => {
                             self.queue.set_current(Some(id));
+                            self.set_seekable(false);
                             self.edited();
                             self.emit(Event::Position(Duration::ZERO));
                         }
@@ -524,8 +641,15 @@ impl Engine {
     /// The app changed volume or mute: that is what's reported until the mixer
     /// has caught up, so a slider being dragged isn't pulled back.
     fn volume_set(&mut self, change: impl FnOnce(&mut (f32, bool))) {
-        if let Some(r) = &mut self.reported_volume {
-            change(r);
+        let mut volume = self.reported_volume.unwrap_or_else(|| {
+            let linear: f64 = self.playbin.property("volume");
+            (linear.max(0.0).cbrt() as f32, self.playbin.property("mute"))
+        });
+        change(&mut volume);
+        if self.reported_volume != Some(volume) {
+            self.reported_volume = Some(volume);
+            let (level, muted) = volume;
+            self.emit(Event::Volume { level, muted });
         }
         self.volume_set_until = Some(Instant::now() + VOLUME_SETTLE);
     }
@@ -555,6 +679,7 @@ impl Engine {
 
     fn tick(&mut self) {
         self.report_volume();
+        self.set_seekable(self.can_seek());
         if self.seeking_until.is_some_and(|t| Instant::now() < t) {
             return;
         }

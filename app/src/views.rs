@@ -94,9 +94,7 @@ pub(crate) fn WindowControls() -> Element {
             button { class: "icon-button flat close", title: "Close",
                 onclick: move |_| {
                     // Closing this way may skip CloseRequested (see main.rs).
-                    if let Err(e) = crate::queue_store::save_now() {
-                        tracing::warn!("couldn't save the queue: {e}");
-                    }
+                    crate::save_queues_before_close();
                     w_close.close();
                 },
                 Svg { icon: Icon::Close } }
@@ -353,6 +351,8 @@ pub fn Shell() -> Element {
         || spawn(catalog::load(client, catalog, popups))
     });
     crate::now_playing::use_cover_prefetch(client.clone(), offline.clone());
+    #[cfg(target_os = "linux")]
+    crate::mpris::use_cover_art(offline.clone());
     crate::queue_store::use_queue_store(client, offline);
     rsx! {
         match view() {
