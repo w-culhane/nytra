@@ -96,12 +96,61 @@ pub enum DownloadSize {
 }
 
 impl TrackDownload {
+    /// How far along, from 0 to 100. With an estimated size, the last stretch
+    /// eases towards 100 without reaching it, so a file that turns out bigger
+    /// than estimated keeps moving instead of stopping short.
     pub fn percent(&self) -> Option<f64> {
-        let (total, ceiling) = match self.size? {
-            DownloadSize::Known(total) => (total, 100.0),
-            DownloadSize::Estimated(total) => (total, 95.0),
+        let (total, estimated) = match self.size? {
+            DownloadSize::Known(total) => (total, false),
+            DownloadSize::Estimated(total) => (total, true),
         };
-        (total > 0).then(|| (100.0 * self.received_bytes as f64 / total as f64).min(ceiling))
+        if total == 0 {
+            return None;
+        }
+        let linear = 100.0 * self.received_bytes as f64 / total as f64;
+        Some(if !estimated {
+            linear.min(100.0)
+        } else if linear <= EASE_FROM {
+            linear
+        } else {
+            // Continues the line's slope at EASE_FROM, then flattens out.
+            let span = 100.0 - EASE_FROM;
+            (100.0 - span * (-(linear - EASE_FROM) / span).exp()).min(99.0)
+        })
+    }
+}
+
+/// Where an estimated download's progress stops being linear (in percent).
+const EASE_FROM: f64 = 90.0;
+
+/// How the Opus files really compare with their estimated size (`kbps` ×
+/// duration): VBR and the container usually make them a little bigger. Starts
+/// from the files already downloaded and learns from each one this sync adds.
+struct SizeCalibration {
+    /// Sums over finished downloads: (actual bytes, estimated bytes).
+    sums: Mutex<(f64, f64)>,
+}
+
+impl SizeCalibration {
+    fn new(actual: u64, estimated: u64) -> Self {
+        Self {
+            sums: Mutex::new((actual as f64, estimated as f64)),
+        }
+    }
+
+    fn scale(&self, estimate: u64) -> u64 {
+        let (actual, estimated) = *self.sums.lock().unwrap();
+        // Too little history to go on: trust the estimate.
+        if estimated < 1e6 {
+            return estimate;
+        }
+        (estimate as f64 * (actual / estimated).clamp(0.5, 2.0)).round() as u64
+    }
+
+    fn record(&self, actual: u64, estimated: u64) {
+        let mut sums = self.sums.lock().unwrap();
+        sums.0 += actual as f64;
+        sums.1 += estimated as f64;
     }
 }
 
@@ -266,9 +315,11 @@ impl Store {
         let parallel = options.parallel.max(1);
         let tracks = Mutex::new(vec![None; jobs.len().min(parallel)]);
         let active = &tracks;
+        let calibration = self.size_calibration(options.kbps)?;
+        let calibration = &calibration;
         progress(SyncProgress::Downloading(status.clone()));
         let mut results = stream::iter(jobs)
-            .map(|job| self.run_job(client, job, options.kbps, active, on_bytes))
+            .map(|job| self.run_job(client, job, options.kbps, active, calibration, on_bytes))
             .buffer_unordered(parallel);
 
         // Publish snapshots even while requests are stalled or files are still
@@ -327,6 +378,7 @@ impl Store {
         job: Job,
         kbps: u32,
         tracks: &Mutex<Vec<Option<TrackDownload>>>,
+        calibration: &SizeCalibration,
         on_bytes: impl Fn(u64),
     ) -> (Option<Song>, Result<u64>) {
         match job {
@@ -342,9 +394,19 @@ impl Store {
                     });
                     slot
                 };
+                let opus = encoding(&song, kbps).format == "opus";
+                // The uncalibrated Opus estimate, to learn from once it's done.
+                let opus_estimate = AtomicU64::new(0);
                 let result = self
                     .download_song(client, &album_id, &song, kbps, |size, n| {
                         on_bytes(n);
+                        let size = match size {
+                            Some(DownloadSize::Estimated(e)) if opus => {
+                                opus_estimate.store(e, Ordering::Relaxed);
+                                Some(DownloadSize::Estimated(calibration.scale(e)))
+                            }
+                            size => size,
+                        };
                         let mut tracks = tracks.lock().unwrap();
                         let track = tracks[slot].as_mut().unwrap();
                         track.size = size;
@@ -352,6 +414,10 @@ impl Store {
                     })
                     .await;
                 tracks.lock().unwrap()[slot] = None;
+                let estimate = opus_estimate.load(Ordering::Relaxed);
+                if let (Ok(n), true) = (&result, estimate > 0) {
+                    calibration.record(*n, estimate);
+                }
                 (Some(*song), result)
             }
         }
@@ -578,6 +644,21 @@ impl Store {
 
     /// The offline library's size and state. Reads every song and lists the
     /// covers: call off the UI thread.
+    /// Starts from the Opus files at `kbps` already downloaded.
+    fn size_calibration(&self, kbps: u32) -> Result<SizeCalibration> {
+        let (actual, seconds): (i64, i64) = self.db().query_row(
+            "SELECT coalesce(sum(file.bytes), 0),
+                    coalesce(sum(json_extract(song.json, '$.duration')), 0)
+             FROM file JOIN song ON song.id = file.song_id
+             WHERE file.format = 'opus' AND file.kbps = ?1
+               AND json_extract(song.json, '$.duration') > 0",
+            [kbps],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let estimated = (seconds.max(0) as u64) * 125 * u64::from(kbps);
+        Ok(SizeCalibration::new(actual.max(0) as u64, estimated))
+    }
+
     pub fn usage(&self, kbps: u32) -> Result<Usage> {
         let mut usage = Usage {
             last_file_sync: self.last_file_sync(),
@@ -663,12 +744,48 @@ mod tests {
             size: Some(DownloadSize::Estimated(total)),
         };
         assert_eq!(track.percent(), Some(50.0));
+        // Past the estimate, it keeps creeping towards 100 without reaching it.
+        let mut last = 0.0;
+        for received in [total * 9 / 10, total, total * 11 / 10, total * 13 / 10] {
+            track.received_bytes = received;
+            let pct = track.percent().unwrap();
+            assert!(pct > last && pct < 100.0, "{received}: {pct}");
+            last = pct;
+        }
+        track.received_bytes = total * 10;
+        assert_eq!(track.percent(), Some(99.0));
         track.received_bytes = total + 1;
-        assert_eq!(track.percent(), Some(95.0));
         track.size = Some(DownloadSize::Known(total + 1));
         assert_eq!(track.percent(), Some(100.0));
         track.size = None;
         assert_eq!(track.percent(), None);
+    }
+
+    #[test]
+    fn calibrates_opus_estimates_from_downloaded_files() {
+        let (store, dir) = temp_store("sync-calibration");
+        store
+            .apply_listing(&[album("a", "2024", 1)], vec![song("a1", "a", 1, "One", 100)])
+            .unwrap();
+        // Too little history: estimates are taken as they are.
+        let calibration = store.size_calibration(128).unwrap();
+        assert_eq!(calibration.scale(1_000_000), 1_000_000);
+        // 100 s at 128 kbps is estimated at 1.6 MB; the file came out 10% bigger.
+        store
+            .db()
+            .execute(
+                "INSERT INTO file VALUES ('a1', 'a1.opus', 'opus', 128, 1760000, 0, '')",
+                [],
+            )
+            .unwrap();
+        let calibration = store.size_calibration(128).unwrap();
+        assert_eq!(calibration.scale(1_000_000), 1_100_000);
+        assert_eq!(store.size_calibration(96).unwrap().scale(1_000_000), 1_000_000);
+        // And it learns from what this sync downloads.
+        calibration.record(1_000_000, 1_600_000);
+        assert_eq!(calibration.scale(1_000_000), 862_500);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
