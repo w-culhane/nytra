@@ -69,13 +69,8 @@ export RUSTFLAGS="%{build_rustflags}"
 cargo build --release --frozen --offline -p nytra
 
 %install
-install -Dpm0755 ${CARGO_TARGET_DIR:-target}/release/nytra %{buildroot}%{_bindir}/nytra
-install -Dpm0644 packaging/linux/com.nytra.desktop.desktop \
-    %{buildroot}%{_datadir}/applications/com.nytra.desktop.desktop
-install -Dpm0644 packaging/linux/com.nytra.desktop.metainfo.xml \
-    %{buildroot}%{_metainfodir}/com.nytra.desktop.metainfo.xml
-install -Dpm0644 app/assets/nytra.svg \
-    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/com.nytra.desktop.svg
+sh packaging/linux/install.sh "${CARGO_TARGET_DIR:-target}/release/nytra" \
+    "%{buildroot}%{_bindir}" "%{buildroot}%{_datadir}"
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/com.nytra.desktop.desktop

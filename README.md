@@ -67,14 +67,15 @@ after the login screen. See `app/src/smoke.rs`.
 
 `packaging/linux/` holds what every distribution installs besides the binary: the
 desktop file and AppStream metainfo (`com.nytra.desktop`, the app's Wayland app
-id) and, from `app/assets/nytra.svg`, the icon. Packages build from vendored
-crates, so builds need no network; `packaging/licenses.sh` prints the license
-expression of everything compiled in.
+id) and, from `app/assets/nytra.svg`, the icon. Both packages use the same
+installer for these files. `packaging/licenses.sh` prints the license
+expression for the binary.
 
 **Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
 dependencies `dnf builddep packaging/fedora/nytra.spec` installs) makes the
-binary and source RPMs under `target/rpmbuild/`. To smoke-test the packaged
-binary, unpack it and point `NYTRA_BIN` at it:
+binary and source RPMs under `target/rpmbuild/`. The RPM builds offline from
+vendored crates. To smoke-test the packaged binary, unpack it and point
+`NYTRA_BIN` at it:
 
 ```sh
 packaging/fedora/build-rpm.sh          # --without tests skips the unit tests
@@ -82,6 +83,18 @@ mkdir -p target/rpm-root && rpm2cpio target/rpmbuild/RPMS/x86_64/nytra-*.rpm \
   | (cd target/rpm-root && cpio -idm --quiet)
 NYTRA_BIN=target/rpm-root/usr/bin/nytra scripts/smoke.sh rpm
 ```
+
+**Arch Linux (x86_64):** With `base-devel` installed, run this from the
+checkout as a regular user:
+
+```sh
+packaging/arch/build-package.sh --syncdeps
+sudo pacman -U target/arch/nytra-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+The script stages a source archive from the working tree and runs `makepkg`.
+The recipe fetches the locked crates during preparation, then builds and tests
+offline. Pass `--nocheck` to skip tests and desktop metadata validation.
 
 ## Status
 

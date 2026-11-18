@@ -1,0 +1,50 @@
+pkgname=nytra
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Music player for Navidrome, with an offline library'
+arch=('x86_64')
+url='https://github.com/w-culhane/nytra'
+license=('MIT AND ((MIT OR Apache-2.0) AND Unicode-3.0) AND (0BSD OR Apache-2.0 OR MIT) AND (Apache-2.0 AND MIT) AND (Apache-2.0 OR BSD-2-Clause OR MIT) AND (Apache-2.0 OR BSD-3-Clause) AND (Apache-2.0 OR BSL-1.0) AND (Apache-2.0 OR CC0-1.0 OR MIT-0) AND (Apache-2.0 OR CC0-1.0) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)) AND (ISC AND (Apache-2.0 OR ISC)) AND (MIT OR Unlicense) AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MPL-2.0 AND Unicode-3.0 AND Zlib')
+depends=('cairo' 'dbus' 'gdk-pixbuf2' 'glib2' 'glibc' 'gst-plugins-base'
+         'gst-plugins-good' 'gstreamer' 'gtk3' 'libgcc' 'libsoup3' 'openssl'
+         'webkit2gtk-4.1')
+makedepends=('cargo' 'glib2-devel')
+checkdepends=('desktop-file-utils' 'appstream')
+# makepkg's GCC LTO hides bundled AWS-LC and SQLite symbols from rustc's
+# linker. Cargo applies the workspace's Rust ThinLTO separately.
+options=('!lto' '!debug')
+optdepends=('gst-libav: AAC and ALAC playback'
+            'gst-plugin-pipewire: native PipeWire audio output'
+            'gnome-keyring: Secret Service provider for remembering your login')
+# build-package.sh stages the working tree here. A published recipe should
+# replace this with a versioned source URL and a fixed digest.
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target host-tuple
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="${NYTRA_CARGO_TARGET_DIR:-target}"
+    cargo build --release --frozen -p nytra
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="${NYTRA_CARGO_TARGET_DIR:-target}"
+    desktop-file-validate packaging/linux/com.nytra.desktop.desktop
+    appstreamcli validate --no-net packaging/linux/com.nytra.desktop.metainfo.xml
+    cargo test --release --frozen --workspace
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    sh packaging/linux/install.sh "${NYTRA_CARGO_TARGET_DIR:-target}/release/nytra" \
+        "$pkgdir/usr/bin" "$pkgdir/usr/share"
+    install -Dpm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dpm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

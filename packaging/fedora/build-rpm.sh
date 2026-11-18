@@ -30,9 +30,7 @@ rm -rf "$topdir"
 mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp}
 
 # The tree.
-(cd "$root" && git ls-files -z --cached --others --exclude-standard) |
-    tar -czf "$topdir/SOURCES/$name.tar.gz" -C "$root" --null -T - \
-        --transform "s,^,$name/,"
+bash "$root/packaging/linux/source-archive.sh" "$topdir/SOURCES/$name.tar.gz" "$name"
 
 # The crates, vendored once per Cargo.lock.
 lock_hash=$(sha256sum "$root/Cargo.lock" | cut -c1-16)
