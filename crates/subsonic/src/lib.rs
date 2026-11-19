@@ -54,6 +54,13 @@ impl Error {
         matches!(self, Self::Api { code: 70, .. })
     }
 
+    /// The server is busy and asked for fewer requests (HTTP 429): asking
+    /// again later should work. Navidrome says so for artwork when more is
+    /// asked for at once than it queues.
+    pub fn is_throttled(&self) -> bool {
+        matches!(self, Self::Http(e) if e.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS))
+    }
+
     /// The server couldn't be reached at all (offline, DNS, refused, timed out),
     /// as opposed to answering with an error.
     pub fn is_unreachable(&self) -> bool {

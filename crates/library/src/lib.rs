@@ -20,7 +20,8 @@
 //! except the syncs, which talk to the server.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use subsonic::{Album, AlbumWithSongs, Client, Song};
@@ -179,7 +180,23 @@ pub struct Store {
     cover_cache: PathBuf,
     /// Held while stars are sent (see [`Store::send_stars`]), one sender at a time.
     sending_stars: tokio::sync::Mutex<()>,
+    /// Covers being fetched from the server, at most [`COVER_FETCHES`].
+    cover_fetches: tokio::sync::Semaphore,
+    /// One lock per cover file being fetched: a second request for it waits,
+    /// then finds the file.
+    fetching_covers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
+
+/// Covers fetched from the server at once. Navidrome makes a few at a time
+/// (4, or one per CPU) and queues a backlog of about 100, refusing the rest
+/// with 429: covers not cached yet, scrolled through quickly, overflowed it
+/// and showed blank. A few more than it makes keeps it busy.
+const COVER_FETCHES: usize = 8;
+
+/// The first wait before asking again for a cover the server refused as too
+/// busy (429); it doubles, up to [`COVER_RETRY_MAX`].
+const COVER_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+const COVER_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -336,6 +353,8 @@ impl Store {
             covers,
             cover_cache,
             sending_stars: tokio::sync::Mutex::new(()),
+            cover_fetches: tokio::sync::Semaphore::new(COVER_FETCHES),
+            fetching_covers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -501,14 +520,68 @@ impl Store {
         sizes.into_iter().find_map(|s| self.cover(cover_id, s))
     }
 
-    /// Fetches the cover at `size` from the server into the cache.
+    /// Fetches the cover at `size` from the server into the cache. Requests
+    /// for the same one share a fetch.
     pub async fn fetch_cover(&self, client: &Client, cover_id: &str, size: u32) -> Result<PathBuf> {
-        let path = self.cover_cache.join(Self::cover_name(cover_id, size));
-        let resp = client
-            .media(client.cover_art_url(cover_id, size).as_str())
-            .await?;
-        save_media(resp, &path, |_| {}).await?;
-        Ok(path)
+        let name = Self::cover_name(cover_id, size);
+        let path = self.cover_cache.join(&name);
+        let lock = Arc::clone(
+            self.fetching_covers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(name.clone())
+                .or_default(),
+        );
+        let result = async {
+            let _fetching = lock.lock().await;
+            // Fetched while this one waited.
+            if path.is_file() {
+                return Ok(0);
+            }
+            self.fetch_cover_to(client, cover_id, size, &path, |_| {}).await
+        }
+        .await;
+        let mut fetching = self.fetching_covers.lock().unwrap_or_else(|p| p.into_inner());
+        // No one else waiting (the map holds one, this the other).
+        if Arc::strong_count(&lock) == 2 {
+            fetching.remove(&name);
+        }
+        result.map(|_| path)
+    }
+
+    /// Fetches a cover to `path`, as one of at most [`COVER_FETCHES`], and
+    /// asks again while the server is too busy. Returns its size in bytes.
+    async fn fetch_cover_to(
+        &self,
+        client: &Client,
+        cover_id: &str,
+        size: u32,
+        path: &Path,
+        on_bytes: impl Fn(u64),
+    ) -> Result<u64> {
+        let url = client.cover_art_url(cover_id, size);
+        let mut wait = COVER_RETRY;
+        loop {
+            let fetched = {
+                let _turn = self
+                    .cover_fetches
+                    .acquire()
+                    .await
+                    .expect("the semaphore is never closed");
+                match client.media(url.as_str()).await {
+                    Ok(resp) => save_media(resp, path, &on_bytes).await,
+                    Err(e) => Err(e.into()),
+                }
+            };
+            match fetched {
+                Err(Error::Server(e)) if e.is_throttled() && wait <= COVER_RETRY_MAX => {
+                    tracing::debug!(cover = %cover_id, "the server is busy; asking again in {wait:?}");
+                    tokio::time::sleep(wait).await;
+                    wait *= 2;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Keeps the album's cover with the synced library (taken from the cache
@@ -528,10 +601,8 @@ impl Store {
         if std::fs::rename(&cached, &pinned).is_ok() {
             return Ok(std::fs::metadata(&pinned).map_or(0, |m| m.len()));
         }
-        let resp = client
-            .media(client.cover_art_url(cover_id, PINNED_COVER_SIZE).as_str())
-            .await?;
-        save_media(resp, &pinned, on_bytes).await
+        self.fetch_cover_to(client, cover_id, PINNED_COVER_SIZE, &pinned, on_bytes)
+            .await
     }
 
     /// The cover of a saved album, e.g. to stand in for a song's own cover.
@@ -630,6 +701,81 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nytra-library-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Store::open(&dir, &dir.join("cache")).unwrap(), dir)
+    }
+
+    /// A server for covers: refuses its first request as too busy (429),
+    /// then answers each with "cover <id>" after a moment. Counts requests by
+    /// cover, and the most at once.
+    async fn cover_server() -> (String, Arc<Mutex<(HashMap<String, usize>, usize)>>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new((HashMap::new(), 0)));
+        let (counts, now, first) = (Arc::clone(&seen), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let (counts, now, first) = (Arc::clone(&counts), Arc::clone(&now), Arc::clone(&first));
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 4096];
+                    let n = conn.read(&mut buf).await.unwrap();
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let id = head
+                        .split(['?', '&', ' '])
+                        .find_map(|p| p.strip_prefix("id="))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let at_once = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    {
+                        let mut c = counts.lock().unwrap();
+                        *c.0.entry(id.clone()).or_default() += 1;
+                        c.1 = c.1.max(at_once);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    now.fetch_sub(1, Ordering::SeqCst);
+                    let resp = if first.fetch_add(1, Ordering::SeqCst) == 0 {
+                        "HTTP/1.1 429 Too Many Requests\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned()
+                    } else {
+                        let body = format!("cover {id}");
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: image/jpeg\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    conn.write_all(resp.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn covers_are_fetched_once_each_a_few_at_a_time_and_again_if_refused() {
+        let (url, seen) = cover_server().await;
+        let client = Client::new(subsonic::Credentials {
+            server: url,
+            username: "u".into(),
+            password: "p".into(),
+        })
+        .unwrap();
+        let (store, dir) = temp_store("cover-fetches");
+        // Twelve covers, each asked for twice at once.
+        let ids: Vec<String> = (0..12).map(|i| format!("c{i}")).collect();
+        let fetches = ids.iter().chain(&ids).map(|id| store.fetch_cover(&client, id, 300));
+        let paths = futures_util::future::join_all(fetches).await;
+        for (path, id) in paths.into_iter().zip(ids.iter().chain(&ids)) {
+            let path = path.unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), format!("cover {id}"));
+        }
+        let (counts, most) = &*seen.lock().unwrap();
+        assert!(*most <= COVER_FETCHES, "{most} at once");
+        // One request per cover, and one more for the cover refused.
+        assert_eq!(counts.len(), ids.len());
+        assert_eq!(counts.values().sum::<usize>(), ids.len() + 1);
+        assert!(store.fetching_covers.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn album(id: &str, songs: &[&str]) -> AlbumWithSongs {
