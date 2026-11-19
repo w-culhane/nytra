@@ -248,6 +248,7 @@ async fn grid() -> Result<(), String> {
         println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
         println!("perf: a saved badge appears  {badge:>7.1} ms");
         println!("perf: back from an album     {back}");
+        println!("perf: ui round trip          {}", ui_thread().await?);
         println!("perf: scroll                 {scroll}");
         println!("perf: scroll the same again  {again}");
         println!("perf: (a card is {card:.0} px tall)");
@@ -258,12 +259,13 @@ async fn grid() -> Result<(), String> {
 
 /// `window.__settle(act, cond)`: runs `act`, waits for `cond`, then for the
 /// page to stop changing; `window.__settled` is then the first frame after
-/// its last change (`performance.now()`), or -1 if `cond` never came true.
+/// its last change (`performance.now()`), or -1 if `cond` never came true,
+/// and `window.__met` the frame `cond` was first true in.
 /// Started without awaiting it, and read separately: an eval whose result
 /// is lost (WORKAROUND(dioxus-eval-gc) in smoke.rs) can't be run again, as
 /// it acts.
 const SETTLE_JS: &str = "window.__settle = async (act, cond) => { \
-    window.__settled = null; \
+    window.__settled = null; window.__met = null; \
     let last = performance.now(); \
     const mo = new MutationObserver(() => { last = performance.now(); }); \
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true }); \
@@ -273,6 +275,7 @@ const SETTLE_JS: &str = "window.__settle = async (act, cond) => { \
     while (!cond()) { \
         await frame(); \
         if (performance.now() - t0 > 60000) { mo.disconnect(); window.__settled = -1; return; } } \
+    window.__met = performance.now(); \
     let quiet = 0, at = performance.now(); \
     while (quiet < 3) { \
         const before = last; await frame(); \
@@ -341,8 +344,9 @@ async fn settled_result(what: &str) -> Result<f64, String> {
 }
 
 /// Opens an album (a real one, a little way down the grid) and goes back:
-/// how long until the grid shows with the covers in view, and whether the
-/// album is where it was.
+/// how long until the grid shows with the covers in view (from the frame
+/// that's true in), whether the album is where it was, and how long until
+/// the page stops changing (the app's render of it can come after).
 async fn back_from_album() -> Result<String, String> {
     // A real album (copies can't be opened) in view, a way down, once the
     // window there is rendered.
@@ -369,11 +373,14 @@ async fn back_from_album() -> Result<String, String> {
     act(&format!("{card}.click();")).await?;
     wait_for("the album page", "document.querySelector('.tracks tr')").await?;
     // Covers in view loaded, as the smoke run's IMAGES_LOADED.
-    let ms = settle(
+    let t0 = eval::<f64>("return performance.now();").await?;
+    let settled = settled(
         "document.querySelector('button.back').click()",
         &format!("{card} && {}", super::IMAGES_LOADED),
     )
-    .await?;
+    .await?
+        - t0;
+    let shown = eval::<f64>("return window.__met;").await? - t0;
     let [scroll_top, card_top] = eval::<[f64; 2]>(&format!(
         "const page = document.querySelector('main.page'); \
          return [page.scrollTop, {card}.getBoundingClientRect().top - page.getBoundingClientRect().top];"
@@ -386,7 +393,9 @@ async fn back_from_album() -> Result<String, String> {
         format!("moved: scrolled {scroll_top:.0} px, not {was_scroll:.0}")
     };
     eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
-    Ok(format!("{ms:>7.1} ms to the covers, {place}"))
+    Ok(format!(
+        "{shown:>7.1} ms to the covers shown, {place} (page settled {settled:.0} ms)"
+    ))
 }
 
 /// From halfway down the grid, 60 frames 400 px apart: frame gaps, and the
@@ -399,15 +408,25 @@ async fn scroll_from_middle() -> Result<String, String> {
          const frame = () => new Promise(r => requestAnimationFrame(r)); \
          page.scrollTop = page.scrollHeight / 2; await frame(); await frame(); \
          const gaps = []; let last = performance.now(); \
+         const blank = () => { const v = page.getBoundingClientRect(); \
+             return [...document.querySelectorAll('.grid .card')].filter(c => { \
+                 const r = c.getBoundingClientRect(); if (r.bottom <= v.top || r.top >= v.bottom) return false; \
+                 const i = c.querySelector('img.cover'); return i && !(i.complete && i.naturalWidth > 0); }).length; }; \
+         let blankFrames = 0; \
          for (let i = 0; i < 60; i++) { \
              page.scrollTop += 400; await frame(); \
-             const now = performance.now(); gaps.push(now - last); last = now; } \
+             const now = performance.now(); gaps.push(now - last); last = now; \
+             if (blank()) blankFrames++; } \
+         const stop = performance.now(); \
+         while (blank() && performance.now() - stop < 5000) await frame(); \
+         window.__blank = [blankFrames, performance.now() - stop]; \
          page.scrollTop = 0; window.__gaps = gaps; \
          return [gaps.length, gaps.filter(g => g > 25).length];",
     )
     .await?;
     let cpu_after = cpu_times();
     let gaps = eval::<Vec<f64>>("return window.__gaps;").await?;
+    let [blank_frames, settle_ms] = eval::<[f64; 2]>("return window.__blank;").await?;
     let used = |name: Option<&str>| -> f64 {
         cpu_after
             .iter()
@@ -417,7 +436,8 @@ async fn scroll_from_middle() -> Result<String, String> {
             / n.max(1.0)
     };
     Ok(format!(
-        "{}  janky {slow:.0}/{n:.0}, cpu {:.1} ms a frame (WebKit {:.1})",
+        "{}  janky {slow:.0}/{n:.0}, cpu {:.1} ms a frame (WebKit {:.1}); \
+         covers missing in view {blank_frames:.0}/{n:.0} frames, all drawn {settle_ms:.0} ms after",
         stats(gaps),
         used(None),
         used(Some("WebKitWebProces"))

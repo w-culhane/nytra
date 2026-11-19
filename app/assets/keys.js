@@ -54,6 +54,13 @@
     document.documentElement.classList.add('keyboard');
     const track = t.closest('.tracks tr[data-track]');
     const song = t.closest(SONG);
+    // Escape going back to the library (keys.rs: nothing to let go of or
+    // close first) shows it at once, as the Back button does.
+    if (key === 'Escape' && plain && !e.repeat && !editing && !control && !song
+      && !t.closest('.context-menu, .dropdown.open')
+      && !document.querySelector('.popup, .keys-help, .keys-palette, .context-menu, .np-view')) {
+      window.__grid?.returnNow();
+    }
     keys.sink({
       key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
       repeat: e.repeat, editing, search, control,

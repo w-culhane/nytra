@@ -43,11 +43,15 @@ fn Toolbar(
     actions: Option<Element>,
     #[props(default)] grow: bool,
     #[props(default = true)] logo: bool,
+    /// The library is away (an album or Settings in its place): main.css
+    /// then shows the shell toolbar's way back instead of its library tools.
+    #[props(default)]
+    away: bool,
 ) -> Element {
     let window = dioxus::desktop::use_window();
     let (w_drag, w_dbl) = (window.clone(), window);
     rsx! {
-        header { class: "toolbar",
+        header { class: "toolbar", class: if away { "away" },
             onmousedown: move |e: MouseEvent| {
                 if e.trigger_button() == Some(MouseButton::Primary) {
                     w_drag.drag();
@@ -361,10 +365,7 @@ pub fn Shell() -> Element {
     use_context_provider(crate::keys::Keys::new);
     let library_shown = view() == View::Albums;
     rsx! {
-        match view() {
-            View::Albums => rsx! { LibraryToolbar {} },
-            View::Album(_) | View::Settings => rsx! { BackToolbar {} },
-        }
+        ShellToolbar { library_shown }
         // Sizes the queue panel from here on (app/assets/queue-fit.js).
         div { class: "workspace",
             onmounted: |_| { _ = dioxus::document::eval("window.__fitQueue?.();"); },
@@ -390,8 +391,27 @@ pub fn Shell() -> Element {
     }
 }
 
+/// The toolbar: the library's tools (search, order, filter) or, with an album
+/// or Settings in the library's place, the way back. One toolbar with both,
+/// as the library stays while away: going back shows its tools in the same
+/// frame as the library (grid-window.js's `returnNow`), not when the app's
+/// render arrives.
 #[component]
-fn LibraryToolbar() -> Element {
+fn ShellToolbar(library_shown: bool) -> Element {
+    let mut view = use_context::<Signal<View>>();
+    rsx! {
+        Toolbar { grow: true, away: !library_shown,
+            status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
+            LibraryTools {}
+            button { class: "back", onclick: move |_| view.set(View::Albums),
+                Svg { icon: Icon::Back } "Albums"
+            }
+        }
+    }
+}
+
+#[component]
+fn LibraryTools() -> Element {
     let mut library = use_context::<Signal<Library>>();
     let Library { order, query, favourites } = library();
     // A new order starts from the top, as soltra's.
@@ -401,7 +421,7 @@ fn LibraryToolbar() -> Element {
     };
     let direction = order.by.direction(order.reversed);
     rsx! {
-        Toolbar { grow: true, status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
+        div { class: "library-tools",
             SearchField {
                 value: query.clone(),
                 placeholder: "Search albums…",
@@ -467,18 +487,6 @@ fn ToolbarActions() -> Element {
             Svg { icon: Icon::Settings }
         }
         crate::keys::HelpControl {}
-    }
-}
-
-#[component]
-fn BackToolbar() -> Element {
-    let mut view = use_context::<Signal<View>>();
-    rsx! {
-        Toolbar { logo: false, status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
-            button { class: "back", onclick: move |_| view.set(View::Albums),
-                Svg { icon: Icon::Back } "Albums"
-            }
-        }
     }
 }
 
@@ -1446,7 +1454,10 @@ pub(crate) fn Cover(
     /// arrives.
     #[props(default)]
     placeholder: Option<u32>,
-    /// Loaded only once near the view (the default).
+    /// Loaded only once near the view (the default). Not lazy: loaded at once
+    /// and decoded as it's drawn, so it never shows blank while its pixels
+    /// are decoded again (the album grid, where decoding them in the
+    /// background made covers flicker while scrolling quickly).
     #[props(default = true)]
     lazy: bool,
 ) -> Element {
@@ -1458,7 +1469,7 @@ pub(crate) fn Cover(
             rsx! {
                 img { class: "cover", draggable: "false",
                     loading: if lazy { "lazy" } else { "eager" },
-                    decoding: "async",
+                    decoding: if lazy { "auto" } else { "sync" },
                     src: offline::cover_src(&id, size, album.as_deref()),
                     style: behind,
                 }

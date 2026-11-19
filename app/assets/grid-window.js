@@ -26,6 +26,32 @@
   let away = false;
   let anchor = null; // { index, offset }: the first row in view, its top from the page's top
 
+  // Covers the grid has shown lately, kept loaded: WebKit lets an image go
+  // once nothing on the page shows it, so a card scrolled out of the window
+  // and back again had to load its cover anew, blank meanwhile.
+  const KEEP = 600;
+  const kept = new Map(); // src → Image, least recently shown first
+  const keep = src => {
+    let img = kept.get(src);
+    if (img) kept.delete(src);
+    else {
+      img = new Image();
+      img.src = src;
+    }
+    kept.set(src, img);
+    if (kept.size > KEEP) kept.delete(kept.keys().next().value);
+  };
+  const keepCovers = records => {
+    for (const r of records) {
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1 || !n.closest('.grid-window')) continue;
+        for (const img of n.matches('img.cover') ? [n] : n.querySelectorAll('img.cover')) {
+          if (img.src) keep(img.src);
+        }
+      }
+    }
+  };
+
   const page = () => document.querySelector('main.page');
   // The shown grid's window: none while away, loading or with nothing found.
   const shownWindow = () => document.querySelector('.library:not(.away) .grid-window');
@@ -127,7 +153,8 @@
   // The app renders: a window moved, albums came or went, the library left
   // or returned, the page appeared (signing in). Handled before the page is
   // drawn (a mutation observer runs right after the changes).
-  new MutationObserver(() => {
+  new MutationObserver(records => {
+    keepCovers(records);
     const p = page();
     if (p && p !== watched) {
       if (watched) resized.unobserve(watched);
@@ -160,6 +187,26 @@
     grid.sent = null;
     if (sink) update();
   };
+
+  // Shows the library at once, going back from an album or Settings: the
+  // app's render of it takes a frame or two to arrive (the click goes to the
+  // app, the changes come back and wait for a frame), and finds the page
+  // already as it shows it. The page in its place is hidden until the app
+  // removes it, and the toolbar shows the library's tools. Called for the
+  // Back button, and by keys.js for Escape when it goes back.
+  grid.returnNow = () => {
+    const lib = document.querySelector('.library.away');
+    const p = page();
+    if (!lib || !p) return;
+    for (const el of p.children) if (el !== lib) el.style.display = 'none';
+    lib.querySelector('.grid-away')?.classList.replace('grid-away', 'grid');
+    lib.classList.remove('away');
+    // The toolbar's library tools in place of the way back (main.css).
+    document.querySelector('header.toolbar.away')?.classList.remove('away');
+  };
+  addEventListener('click', e => {
+    if (e.target instanceof Element && e.target.closest('button.back')) grid.returnNow();
+  }, true);
 
   // Scrolls the page so album `index` is in view (the least), so it's
   // rendered: then it can be selected.
