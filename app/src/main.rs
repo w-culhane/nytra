@@ -26,8 +26,9 @@ use subsonic::Client;
 const CSS: &str = include_str!("../assets/main.css");
 /// Scrolls further per mouse-wheel click than WebKitGTK does (see the file).
 const WHEEL_JS: &str = include_str!("../assets/wheel.js");
-/// Keeps your place in the album grid when it reflows (see the file).
-const ANCHOR_JS: &str = include_str!("../assets/anchor.js");
+/// Renders the album grid a window at a time, and keeps your place in it
+/// (see the file).
+const GRID_WINDOW_JS: &str = include_str!("../assets/grid-window.js");
 /// Sizes the queue panel to whole album columns (see the file).
 const QUEUE_FIT_JS: &str = include_str!("../assets/queue-fit.js");
 /// No browser context menu outside text fields (see the file).
@@ -69,7 +70,7 @@ fn main() {
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
                 .with_custom_head(format!(
-                    "<script>{WHEEL_JS}</script><script>{ANCHOR_JS}</script><script>{QUEUE_FIT_JS}</script>\
+                    "<script>{WHEEL_JS}</script><script>{GRID_WINDOW_JS}</script><script>{QUEUE_FIT_JS}</script>\
                      <script>{CONTEXT_MENU_JS}</script><script>{BACKDROP_JS}</script>\
                      <script>{KEYS_JS}</script>"
                 ))

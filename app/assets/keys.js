@@ -21,6 +21,7 @@
     + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
   const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
   const ITEM = '.grid .card[data-album], .tracks tr[data-track]';
+  const CARD = '.grid .card[data-index]';
   const SONG = '.queue-panel .queue-row[data-entry]';
 
   const keys = window.__keys = { sink: null, last: null, saved: null };
@@ -71,6 +72,9 @@
   });
 
   const rect = el => el.getBoundingClientRect();
+  // Still there to go back to: on the page and shown (the library stays on
+  // the page, hidden, while an album is open; focusing in it does nothing).
+  const present = el => !!el?.isConnected && el.getClientRects().length > 0;
   // The first of `els` that scrolls.
   const scroller = (...els) => els.find(el => el && el.scrollHeight > el.clientHeight + 1);
   const scrollerOf = el => {
@@ -130,6 +134,46 @@
     else if (dir === 'last') el.scrollTo(0, el.scrollHeight);
   };
 
+  // Selects album `index` of the grid: scrolled to first (grid-window.js),
+  // as only the albums near the view are on the page.
+  const selectAlbum = index => {
+    window.__grid?.reveal(index);
+    keys.focus(`.grid .card[data-index="${index}"]`);
+  };
+
+  // Through the album grid, by index: what's on the page is a window of it.
+  const pickAlbum = dir => {
+    const g = window.__grid;
+    const n = g?.count ?? 0;
+    if (!n || !g.cols) return;
+    const cards = [...document.querySelectorAll(CARD)];
+    const card = document.activeElement?.closest?.(CARD);
+    if (!card) {
+      // Nothing selected: start where you were, if that's in view, else at
+      // the first in view. Which way the key points doesn't matter yet.
+      if (dir === 'first') return selectAlbum(0);
+      if (dir === 'last') return selectAlbum(n - 1);
+      const last = cards.includes(keys.last) && inView(keys.last) ? keys.last : cards.find(inView);
+      if (last) select(last);
+      return;
+    }
+    const cur = Number(card.dataset.index), cols = g.cols;
+    const page = cols * Math.max(1, Math.floor(document.querySelector('main.page').clientHeight / g.rowH));
+    const lastRow = Math.floor((n - 1) / cols);
+    const to = {
+      left: cols > 1 ? cur - 1 : cur,
+      right: cols > 1 ? cur + 1 : cur,
+      up: cur - cols,
+      // Down from above a short last row lands on its last album.
+      down: cur + cols < n ? cur + cols : Math.floor(cur / cols) < lastRow ? n - 1 : cur,
+      pageup: cur - page,
+      pagedown: cur + page,
+      first: 0,
+      last: n - 1,
+    }[dir];
+    selectAlbum(Math.min(n - 1, Math.max(0, to ?? cur)));
+  };
+
   // Moves the selection, or scrolls where there's nothing to select.
   // dir: left, right, up, down, pageup, pagedown, first, last.
   keys.nav = dir => {
@@ -140,6 +184,7 @@
     if (np) {
       return scroll(scroller(np.querySelector('.np-view-next ol'), np.querySelector('.np-view-main')), dir);
     }
+    if (document.querySelector(CARD)) return pickAlbum(dir);
     const items = [...document.querySelectorAll(ITEM)];
     if (items.length) return pick(items, dir);
     scroll(document.querySelector('main.page'), dir);
@@ -168,7 +213,15 @@
     };
     attempt();
   };
-  keys.focusAlbum = id => keys.focus(`.grid .card[data-album="${CSS.escape(id)}"]`);
+  // Album `id`, at `index` of the grid (null: not there; it's selected if
+  // it's on the page).
+  keys.focusAlbum = (id, index) => {
+    if (index !== null && index !== undefined
+      && !document.querySelector(`.grid .card[data-album="${CSS.escape(id)}"]`)) {
+      window.__grid?.reveal(index);
+    }
+    keys.focus(`.grid .card[data-album="${CSS.escape(id)}"]`);
+  };
 
   // Into the queue panel (opening, maybe, so it may not be on the page yet):
   // selects the current song, else the first. Remembers where focus was.
@@ -186,8 +239,8 @@
   };
   // Back to where focus was before the queue panel, or the page's selection.
   keys.leaveQueue = () => {
-    const el = keys.beforeQueue?.isConnected ? keys.beforeQueue
-      : keys.last?.isConnected ? keys.last : null;
+    const el = present(keys.beforeQueue) ? keys.beforeQueue
+      : present(keys.last) ? keys.last : null;
     keys.beforeQueue = null;
     if (el) el.focus({ preventScroll: true });
     else document.activeElement?.blur();
@@ -204,7 +257,7 @@
       if (!seen) return;
       clearInterval(watch);
       const now = document.activeElement;
-      if (from.isConnected && (!now || now === document.body)) from.focus({ preventScroll: true });
+      if (present(from) && (!now || now === document.body)) from.focus({ preventScroll: true });
     }, 50);
     setTimeout(() => { if (!seen) clearInterval(watch); }, 2000);
   };
@@ -229,7 +282,7 @@
   keys.restore = fallback => {
     const el = keys.saved;
     keys.saved = null;
-    if (el?.isConnected) el.focus({ preventScroll: true });
+    if (present(el)) el.focus({ preventScroll: true });
     else if (fallback) keys.focus(fallback, false);
   };
 })();

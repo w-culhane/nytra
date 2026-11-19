@@ -323,25 +323,20 @@ input:focus-visible { outline: none; }
 /* ---- Album grid -------------------------------------------------------- */
 /* Art stretches to fill the row, so it resizes with the window. The queue
    panel is sized to take whole columns (queue-fit.js), so opening it doesn't;
-   anchor.js keeps the albums in view when the columns change. */
+   grid-window.js keeps the albums in view when the columns change. Only the
+   albums in view and a screen either side are on the page (grid-window.js
+   gives the rest their space), so neither scrolling nor showing the library
+   costs anything for them. */
 .grid { display: grid; gap: 6px var(--card-gap);
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
+/* The library stays on the page while an album or Settings is shown, hidden. */
+.library.away { display: none; }
 /* Little on a card has a render layer of its own. WebKit gives one to
    anything positioned, transformed, translucent or clipping its overflow, and
-   scrolling the page moves every layer in it, every frame: with seven on each
-   card, scrolling took 42 ms a frame at 5,000 albums (NYTRA_SMOKE_PERF=grid),
-   now 33. So the overlays stack in a grid cell and hide with visibility, the
-   focus ring is an outline, and only the title and the artist clip, for
-   their ellipsis.
-   Cards off screen skip layout and painting: otherwise each cover arriving
-   as the grid scrolls in relaid all of them (first scroll at 650 albums: 33
-   ms a frame, now 17), and showing or reordering the grid lays out every
-   card (650: 150 ms to show it, 240 without). It has its own cost per frame,
-   which grows with the library: without it, scrolling 5,000 albums takes 17
-   ms a frame, but showing them 1.8 s instead of 1.2. Until a card has been
-   drawn it's taken to be about as tall as one: its cover and caption. */
+   scrolling the page moves every layer in it, every frame. So the overlays
+   stack in a grid cell and hide with visibility, the focus ring is an
+   outline, and only the title and the artist clip, for their ellipsis. */
 .card { min-width: 0; cursor: pointer; padding: var(--card-pad); border-radius: 8px;
-  content-visibility: auto; contain-intrinsic-size: auto 242px;
   /* A selected card shows clear of the page's edge when scrolled to. */
   scroll-margin: 8px; }
 /* The cover, and over its corner the overlays, in one cell. */
@@ -357,7 +352,12 @@ input:focus-visible { outline: none; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
   border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }
 .caption { text-align: center; padding-top: 6px; }
+/* Each line its own fixed height, whatever its text and fonts (a fallback
+   font's taller line, a badge): every card is as tall as the others, so
+   grid-window.js can place rows it hasn't rendered. */
 .caption > div { white-space: nowrap; }
+.caption .title { height: 21px; line-height: 21px; }
+.caption .byline { height: 18px; line-height: 18px; }
 .caption .title { overflow: hidden; text-overflow: ellipsis; }
 .caption .muted { font-size: 13px; }
 /* The artist, then the saved badge, which stays whole when the name is cut. */

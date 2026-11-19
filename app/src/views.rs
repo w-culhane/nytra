@@ -357,7 +357,9 @@ pub fn Shell() -> Element {
     #[cfg(target_os = "linux")]
     crate::mpris::use_cover_art(offline.clone());
     crate::queue_store::use_queue_store(client, offline);
+    use_album_order(catalog);
     use_context_provider(crate::keys::Keys::new);
+    let library_shown = view() == View::Albums;
     rsx! {
         match view() {
             View::Albums => rsx! { LibraryToolbar {} },
@@ -367,8 +369,15 @@ pub fn Shell() -> Element {
         div { class: "workspace",
             onmounted: |_| { _ = dioxus::document::eval("window.__fitQueue?.();"); },
             main { class: "page",
+                // The library stays while an album or Settings is shown in
+                // its place, hidden, so going back shows it as it was, at
+                // once (app/assets/grid-window.js puts the page back where
+                // it was).
+                div { class: "library", class: if !library_shown { "away" },
+                    AlbumGrid { shown: library_shown }
+                }
                 match view() {
-                    View::Albums => rsx! { AlbumGrid {} },
+                    View::Albums => rsx! {},
                     View::Album(id) => rsx! { AlbumDetail { id } },
                     View::Settings => rsx! { Settings {} },
                 }
@@ -854,21 +863,13 @@ fn fmt_bytes(n: u64) -> String {
 
 // ---- Album grid ------------------------------------------------------------
 
-/// The whole library, arranged locally (instant sort and search).
-///
-/// TODO: virtualize (whole rows) for libraries of several thousand albums.
-/// WebKit's work per scrolled frame grows with the cards on the page, even
-/// skipped ones (`content-visibility`; see main.css): 17 ms at 650, 33 at
-/// 5,000, 157 at 20,000; showing the grid takes 0.15, 1.2 and 5 s. Measure
-/// with `NYTRA_SMOKE_PERF=grid` (app/src/smoke/perf.rs).
-#[component]
-fn AlbumGrid() -> Element {
-    let client = use_client();
+/// The albums shown, as indices into the catalog, in order: searched,
+/// filtered and sorted locally (instant, as soltra's library).
+#[derive(Clone, Copy)]
+pub struct AlbumOrder(pub Memo<Vec<usize>>);
+
+fn use_album_order(catalog: Signal<Catalog>) {
     let library = use_context::<Signal<Library>>();
-    let popups = use_context::<Popups>();
-    let catalog = use_context::<Signal<Catalog>>();
-    let saved = (use_context::<LibrarySync>().saved)();
-    let offline_now = (use_context::<Server>().unreachable)();
     let starred = use_context::<Favourites>().starred;
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
@@ -878,7 +879,67 @@ fn AlbumGrid() -> Element {
         }
         _ => Vec::new(),
     });
-    let starred = starred();
+    use_context_provider(|| AlbumOrder(order));
+}
+
+/// Which albums of [`AlbumOrder`] the grid renders: those in view and a
+/// screen either side, as app/assets/grid-window.js reports them.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+struct GridWindow {
+    first: usize,
+    count: usize,
+}
+
+/// Until the script has measured the grid: enough to fill a screen.
+const FIRST_WINDOW: GridWindow = GridWindow { first: 0, count: 60 };
+
+/// Feeds grid-window.js's reports to `window` until the grid goes.
+async fn listen_grid_window(mut window: Signal<GridWindow>) {
+    loop {
+        // As keys.rs's listener: the script holds on to `dioxus`, so the page
+        // keeps this eval's channel (WORKAROUND(dioxus-eval-gc) in smoke.rs);
+        // if it's lost anyway, listen again.
+        let mut eval = dioxus::document::eval(
+            "window.__grid.listen(m => dioxus.send(m)); await new Promise(() => {});",
+        );
+        loop {
+            match eval.recv::<GridWindow>().await {
+                Ok(w) => {
+                    if *window.peek() != w {
+                        window.set(w);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("album grid: lost the window channel ({e}); listening again");
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// The whole library, a window of it at a time: only the albums in view and
+/// a screen either side are on the page, so neither scrolling nor showing it
+/// costs anything for the rest (app/assets/grid-window.js keeps the space
+/// for them and says which to render). Kept while the library is away
+/// (`shown` false): its grid then isn't `.grid`, so nothing looking for the
+/// album grid finds it hidden.
+#[component]
+fn AlbumGrid(shown: bool) -> Element {
+    let client = use_client();
+    let library = use_context::<Signal<Library>>();
+    let popups = use_context::<Popups>();
+    let catalog = use_context::<Signal<Catalog>>();
+    let saved = (use_context::<LibrarySync>().saved)();
+    let offline_now = (use_context::<Server>().unreachable)();
+    let starred = (use_context::<Favourites>().starred)();
+    let AlbumOrder(order) = use_context::<AlbumOrder>();
+    let window = use_signal(|| FIRST_WINDOW);
+    use_hook(|| spawn(listen_grid_window(window)));
+    use_drop(|| {
+        _ = dioxus::document::eval("window.__grid?.listen(null);");
+    });
 
     let albums = match catalog() {
         Catalog::Loading { done, total } => return rsx! { LibraryLoading { done, total } },
@@ -894,7 +955,8 @@ fn AlbumGrid() -> Element {
         }
         Catalog::Ready(albums) => albums,
     };
-    if order.read().is_empty() {
+    let order = order.read();
+    if order.is_empty() {
         let none = if library.read().favourites && library.read().query.trim().is_empty() {
             "No favourites yet. Add albums and songs with their ♥ buttons, or f."
         } else {
@@ -902,18 +964,29 @@ fn AlbumGrid() -> Element {
         };
         return rsx! { p { class: "empty muted", "{none}" } };
     }
+    let n = order.len();
+    let GridWindow { first, count } = window();
+    let first = first.min(n);
+    let end = first.saturating_add(count).min(n);
 
     rsx! {
-        div { class: "grid", class: if offline_now { "offline" },
-            for album in order.read().iter().map(|&i| &albums[i]) {
-                AlbumCard {
-                    key: "{album.id}",
-                    id: album.id.clone(),
-                    name: album.name.clone(),
-                    artist: album.artist.clone(),
-                    cover: album.cover_art.clone(),
-                    starred: starred.albums.contains(&album.id),
-                    saved: saved.contains(&album.id),
+        // Its height, and the grid's padding above the first album rendered,
+        // are grid-window.js's: the space every album takes.
+        div { class: "grid-window", "data-count": "{n}",
+            div { class: if shown { "grid" } else { "grid-away" },
+                class: if offline_now { "offline" },
+                "data-first": "{first}",
+                for (index, album) in (first..end).map(|i| (i, &albums[order[i]])) {
+                    AlbumCard {
+                        key: "{album.id}",
+                        index,
+                        id: album.id.clone(),
+                        name: album.name.clone(),
+                        artist: album.artist.clone(),
+                        cover: album.cover_art.clone(),
+                        starred: starred.albums.contains(&album.id),
+                        saved: saved.contains(&album.id),
+                    }
                 }
             }
         }
@@ -925,6 +998,8 @@ fn AlbumGrid() -> Element {
 /// props are the same don't.
 #[component]
 fn AlbumCard(
+    /// Its place in the whole grid ([`AlbumOrder`]), for the keyboard.
+    index: usize,
     id: String,
     name: String,
     artist: Option<String>,
@@ -941,6 +1016,7 @@ fn AlbumCard(
         div { class: "card album", tabindex: "0",
             // The keyboard's selection (app/assets/keys.js).
             "data-album": "{id}",
+            "data-index": "{index}",
             onclick: {
                 let id = id.clone();
                 move |_| view.set(View::Album(id.clone()))
@@ -950,7 +1026,9 @@ fn AlbumCard(
                 move |e: MouseEvent| menus.open(&e, target.clone())
             },
             div { class: "art",
-                Cover { cover }
+                // Not lazy: the cards a screen either side are there so
+                // their covers are ready before they scroll into view.
+                Cover { cover, lazy: false }
                 button { class: "play-overlay", title: "Play",
                     onclick: {
                         let (client, id) = (client.clone(), id.clone());
@@ -1368,6 +1446,9 @@ pub(crate) fn Cover(
     /// arrives.
     #[props(default)]
     placeholder: Option<u32>,
+    /// Loaded only once near the view (the default).
+    #[props(default = true)]
+    lazy: bool,
 ) -> Element {
     match cover {
         Some(id) => {
@@ -1375,7 +1456,9 @@ pub(crate) fn Cover(
                 format!("background-image: url('{}');", offline::cover_src(&id, p, album.as_deref()))
             });
             rsx! {
-                img { class: "cover", loading: "lazy", draggable: "false",
+                img { class: "cover", draggable: "false",
+                    loading: if lazy { "lazy" } else { "eager" },
+                    decoding: "async",
                     src: offline::cover_src(&id, size, album.as_deref()),
                     style: behind,
                 }

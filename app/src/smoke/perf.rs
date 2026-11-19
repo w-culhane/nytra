@@ -131,7 +131,7 @@ async fn scroll_only() -> Result<(), String> {
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
     wait_until("first metadata sync done", SYNC_TIMEOUT, NO_SYNC).await?;
     let cards =
-        eval::<f64>("return document.querySelectorAll('.grid .card.album').length;").await?;
+        eval::<f64>("return Number(document.querySelector('.grid-window').dataset.count);").await?;
     println!("perf: {cards} albums");
     for (what, step) in [
         ("first, 100 px", 100),
@@ -206,7 +206,10 @@ async fn grid() -> Result<(), String> {
         shell.run(|mut s| s.catalog.set(Catalog::Ready(Arc::new(albums))));
         let rss_before = rss_mb();
 
-        const COUNT: &str = "document.querySelectorAll('.grid .card.album').length";
+        // Albums in the grid (only those near the view are on the page), once
+        // some are on it.
+        const COUNT: &str = "(document.querySelector('.grid .card.album') \
+            ? Number(document.querySelector('.library:not(.away) .grid-window')?.dataset.count) : -1)";
         const SEARCH: &str = "const i = document.querySelector('.toolbar .search input'); \
              i.value = Q; i.dispatchEvent(new Event('input', { bubbles: true }));";
         const FIRST: &str = "document.querySelector('.grid .card.album')?.dataset.album";
@@ -341,13 +344,16 @@ async fn settled_result(what: &str) -> Result<f64, String> {
 /// how long until the grid shows with the covers in view, and whether the
 /// album is where it was.
 async fn back_from_album() -> Result<String, String> {
-    // A real album (copies can't be opened) in view, a way down.
+    // A real album (copies can't be opened) in view, a way down, once the
+    // window there is rendered.
     let id = eval::<String>(
         "const page = document.querySelector('main.page'); page.scrollTop = 2000; \
-         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); \
          const top = page.getBoundingClientRect().top; \
-         const card = [...document.querySelectorAll('.grid .card.album')].find(c => \
-             c.getBoundingClientRect().top >= top && !c.dataset.album.includes('~')); \
+         let card; \
+         for (let i = 0; i < 120 && !card; i++) { \
+             await new Promise(r => requestAnimationFrame(r)); \
+             card = [...document.querySelectorAll('.grid .card.album')].find(c => \
+                 c.getBoundingClientRect().top >= top && !c.dataset.album.includes('~')); } \
          if (!card) return ''; \
          window.__backTo = [page.scrollTop, card.getBoundingClientRect().top - top]; \
          return card.dataset.album;",

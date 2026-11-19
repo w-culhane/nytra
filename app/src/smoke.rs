@@ -339,7 +339,7 @@ async fn same_toolbar_places(library: &str, view: &str) -> Result<(), String> {
 
 /// Opening and closing the queue panel takes two columns away and gives them
 /// back, without resizing the art (app/assets/queue-fit.js), and the album at
-/// the top of the view stays there (app/assets/anchor.js). Leaves the grid at
+/// the top of the view stays there (app/assets/grid-window.js). Leaves the grid at
 /// the top.
 async fn queue_panel_keeps_grid() -> Result<(), String> {
     // (first album in view, its top from the page's top, art width, columns)
@@ -653,9 +653,10 @@ async fn key_down(key: &str, shift: bool) -> Result<bool, String> {
         .ok_or_else(|| format!("{key} wasn't pressed"))
 }
 
-/// The focused album card's index in the grid, or -1 (an expression).
+/// The focused album card's index in the grid (its `data-index`: only the
+/// albums near the view are on the page), or -1 (an expression).
 const SELECTED_CARD: &str =
-    "[...document.querySelectorAll('.grid .card[data-album]')].indexOf(document.activeElement)";
+    "Number(document.activeElement?.closest?.('.grid .card[data-index]')?.dataset.index ?? -1)";
 
 async fn selected_card() -> Result<i64, String> {
     eval::<i64>(&format!("return {SELECTED_CARD};")).await

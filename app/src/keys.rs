@@ -618,6 +618,7 @@ struct Ctx {
     view: Signal<View>,
     library: Signal<Library>,
     catalog: Signal<Catalog>,
+    order: crate::views::AlbumOrder,
     np: Signal<NowPlaying>,
     queues: Signal<crate::queues::Queues>,
     np_open: Signal<bool>,
@@ -639,6 +640,7 @@ fn use_ctx() -> Ctx {
         view: use_context(),
         library: use_context(),
         catalog: use_context(),
+        order: use_context(),
         np: use_context(),
         queues: use_context(),
         np_open: use_context::<crate::now_playing::NowPlayingOpen>().0,
@@ -660,6 +662,14 @@ fn js(script: impl AsRef<str>) {
 }
 
 impl Ctx {
+    /// Where album `id` is in the grid, if it's shown.
+    fn album_index(&self, id: &str) -> Option<usize> {
+        let Catalog::Ready(albums) = &*self.catalog.peek() else {
+            return None;
+        };
+        self.order.0.peek().iter().position(|&i| albums[i].id == id)
+    }
+
     /// `live`: read so that the component rendering it follows changes
     /// (otherwise peek, as a task or handler should).
     fn state(&self, live: bool) -> State {
@@ -862,8 +872,13 @@ impl Ctx {
                     match current {
                         View::Album(id) => {
                             view.set(View::Albums);
-                            // Back on the album you opened.
-                            js(format!("window.__keys.focusAlbum({id:?});"));
+                            // Back on the album you opened, wherever it is
+                            // in the grid (only those in view are rendered).
+                            let index = self.album_index(&id);
+                            js(format!(
+                                "window.__keys.focusAlbum({id:?}, {});",
+                                index.map_or("null".to_owned(), |i| i.to_string())
+                            ));
                         }
                         View::Settings => view.set(View::Albums),
                         View::Albums if !library.peek().query.is_empty() => {
