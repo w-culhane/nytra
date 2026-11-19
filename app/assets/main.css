@@ -338,6 +338,12 @@ input:focus-visible { outline: none; }
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
 /* The library stays on the page while an album or Settings is shown, hidden. */
 .library.away { display: none; }
+/* No scroll anchoring in it: as the grid's window moves, the rows above the
+   view go and the grid's padding takes their place, so nothing in view
+   moves; WebKit saw the rows go and scrolled back by as many, every few
+   rows while scrolling quickly, emptying the view and flickering.
+   grid-window.js keeps the place itself. */
+.library { overflow-anchor: none; }
 /* Little on a card has a render layer of its own. WebKit gives one to
    anything positioned, transformed, translucent or clipping its overflow, and
    scrolling the page moves every layer in it, every frame. So the overlays

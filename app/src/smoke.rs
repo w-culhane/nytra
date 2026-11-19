@@ -169,6 +169,40 @@ fn wheel(clicks: u32, smooth: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Scrolling quickly, down then up, 300 px a frame: every frame has albums
+/// in view (only those near the view are rendered: app/assets/grid-window.js
+/// moves the window), and the page goes where it's scrolled to. WebKit's
+/// scroll anchoring once took the page back four rows each time the window
+/// moved, emptying the view: the grid flickered while scrolling quickly.
+async fn fast_scroll_keeps_the_view_full() -> Result<(), String> {
+    let problem = eval::<String>(
+        "const page = document.querySelector('main.page'); \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         page.scrollTop = 0; await frame(); \
+         const empty = [], back = []; \
+         for (const step of [300, -300]) { \
+             for (let i = 0; i < 40; i++) { \
+                 const was = page.scrollTop; \
+                 page.scrollTop = was + step; const want = page.scrollTop; \
+                 await frame(); \
+                 if (Math.abs(page.scrollTop - want) > 1) back.push(`${was}+${step}: ${page.scrollTop}`); \
+                 const v = page.getBoundingClientRect(); \
+                 const mid = (v.top + v.bottom) / 2; \
+                 if (![...document.querySelectorAll('.grid .card')].some(c => { \
+                     const r = c.getBoundingClientRect(); return r.top <= mid && r.bottom >= mid - 300; })) \
+                     empty.push(page.scrollTop); } } \
+         page.scrollTop = 0; await frame(); \
+         return empty.length || back.length \
+             ? `no albums in view at ${empty.join(', ')}; scrolled elsewhere: ${back.join('; ')}` : '';",
+    )
+    .await?;
+    if !problem.is_empty() {
+        return Err(format!("scrolling quickly: {problem}"));
+    }
+    println!("smoke:            scrolling quickly keeps albums in view");
+    Ok(())
+}
+
 /// A mouse wheel click scrolls well past WebKitGTK's (window height)^(2/3)
 /// px (app/assets/wheel.js), whether it arrives smooth or discrete.
 async fn wheel_scrolls_far() -> Result<(), String> {
@@ -553,6 +587,7 @@ async fn scenario() -> Result<(), String> {
     }
     shot("02-albums").await?;
     wheel_scrolls_far().await?;
+    fast_scroll_keeps_the_view_full().await?;
     let places = toolbar_places().await?;
     if !crate::account::SMOKE_SAVED.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("login was not saved (the save task did not finish)".into());
