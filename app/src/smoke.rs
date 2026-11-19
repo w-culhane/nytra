@@ -2118,8 +2118,9 @@ async fn refresh_in_background() -> Result<(), String> {
         return Err(format!("sync pill labels cut off: {}", cut.join("; ")));
     }
     // The ring and stop button hold still while the text changes.
+    // "gone" once the refresh ends (a quick library can finish meanwhile).
     let pill_at = "return ['.sync-pill .progress-ring', '.sync-pill-stop'].map(s => \
-        document.querySelector('.toolbar ' + s)?.getBoundingClientRect().left).join(',');";
+        document.querySelector('.toolbar ' + s)?.getBoundingClientRect().left ?? 'gone').join(',');";
     let before = eval::<String>(pill_at).await?;
     wait_for(
         "the refresh's text to change",
@@ -2129,7 +2130,7 @@ async fn refresh_in_background() -> Result<(), String> {
     )
     .await?;
     let after = eval::<String>(pill_at).await?;
-    if !after.contains("undefined") && after != before {
+    if !after.contains("gone") && after != before {
         return Err(format!(
             "the sync pill moved as its text changed: {before} → {after}"
         ));
