@@ -229,6 +229,12 @@ async fn grid() -> Result<(), String> {
         }
         let badge = saved_badge(shell).await?;
         let scroll = scroll_from_middle().await?;
+        // The same rows again: their cards drawn, so at their real size.
+        let again = scroll_from_middle().await?;
+        let card = eval::<f64>(
+            "return document.querySelector('.grid .card.album').getBoundingClientRect().height;",
+        )
+        .await?;
         println!("perf: --- {n} albums");
         println!("perf: show grid              {show:>7.1} ms");
         println!("perf: search \"e\" ({shown:.0} shown) {search:>7.1} ms");
@@ -236,6 +242,8 @@ async fn grid() -> Result<(), String> {
         println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
         println!("perf: a saved badge appears  {badge:>7.1} ms");
         println!("perf: scroll                 {scroll}");
+        println!("perf: scroll the same again  {again}");
+        println!("perf: (a card is {card:.0} px tall)");
         println!("perf: memory (MB)            before showing {rss_before}, now {}", rss_mb());
     }
     Ok(())
