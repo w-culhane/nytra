@@ -21,7 +21,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::{NO_SYNC, OFFLINE_SETTINGS_LAYOUT, SYNC_TIMEOUT, click, eval, wait_for, wait_until};
+use super::{
+    NO_SYNC, OFFLINE_SETTINGS_LAYOUT, SYNC_TIMEOUT, act, click, eval, wait_for, wait_until,
+};
 
 /// Albums opened so far: each measurement opens ones not opened before, so
 /// nothing comes from a cache.
@@ -228,6 +230,7 @@ async fn grid() -> Result<(), String> {
             );
         }
         let badge = saved_badge(shell).await?;
+        let back = back_from_album().await?;
         let scroll = scroll_from_middle().await?;
         // The same rows again: their cards drawn, so at their real size.
         let again = scroll_from_middle().await?;
@@ -241,6 +244,7 @@ async fn grid() -> Result<(), String> {
         println!("perf: clear search           {clear:>7.1} ms");
         println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
         println!("perf: a saved badge appears  {badge:>7.1} ms");
+        println!("perf: back from an album     {back}");
         println!("perf: scroll                 {scroll}");
         println!("perf: scroll the same again  {again}");
         println!("perf: (a card is {card:.0} px tall)");
@@ -333,8 +337,57 @@ async fn settled_result(what: &str) -> Result<f64, String> {
     Err(format!("timed out: {what}"))
 }
 
-/// From halfway down the grid, 60 frames 400 px apart: frame gaps.
+/// Opens an album (a real one, a little way down the grid) and goes back:
+/// how long until the grid shows with the covers in view, and whether the
+/// album is where it was.
+async fn back_from_album() -> Result<String, String> {
+    // A real album (copies can't be opened) in view, a way down.
+    let id = eval::<String>(
+        "const page = document.querySelector('main.page'); page.scrollTop = 2000; \
+         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); \
+         const top = page.getBoundingClientRect().top; \
+         const card = [...document.querySelectorAll('.grid .card.album')].find(c => \
+             c.getBoundingClientRect().top >= top && !c.dataset.album.includes('~')); \
+         if (!card) return ''; \
+         window.__backTo = [page.scrollTop, card.getBoundingClientRect().top - top]; \
+         return card.dataset.album;",
+    )
+    .await?;
+    if id.is_empty() {
+        return Err("no album to open in view".into());
+    }
+    let card = format!(
+        "document.querySelector('.grid .card[data-album=' + CSS.escape({}) + ']')",
+        serde_json::to_string(&id).map_err(|e| e.to_string())?
+    );
+    act(&format!("{card}.click();")).await?;
+    wait_for("the album page", "document.querySelector('.tracks tr')").await?;
+    // Covers in view loaded, as the smoke run's IMAGES_LOADED.
+    let ms = settle(
+        "document.querySelector('button.back').click()",
+        &format!("{card} && {}", super::IMAGES_LOADED),
+    )
+    .await?;
+    let [scroll_top, card_top] = eval::<[f64; 2]>(&format!(
+        "const page = document.querySelector('main.page'); \
+         return [page.scrollTop, {card}.getBoundingClientRect().top - page.getBoundingClientRect().top];"
+    ))
+    .await?;
+    let [was_scroll, was_top] = eval::<[f64; 2]>("return window.__backTo;").await?;
+    let place = if (card_top - was_top).abs() <= 2.0 {
+        "in place".to_owned()
+    } else {
+        format!("moved: scrolled {scroll_top:.0} px, not {was_scroll:.0}")
+    };
+    eval::<bool>("document.querySelector('main.page').scrollTop = 0; return true;").await?;
+    Ok(format!("{ms:>7.1} ms to the covers, {place}"))
+}
+
+/// From halfway down the grid, 60 frames 400 px apart: frame gaps, and the
+/// CPU time this process and WebKit's took a frame (what the frame rate
+/// could be, past the display's 60 a second).
 async fn scroll_from_middle() -> Result<String, String> {
+    let cpu_before = cpu_times();
     let [n, slow] = eval::<[f64; 2]>(
         "const page = document.querySelector('main.page'); \
          const frame = () => new Promise(r => requestAnimationFrame(r)); \
@@ -347,8 +400,22 @@ async fn scroll_from_middle() -> Result<String, String> {
          return [gaps.length, gaps.filter(g => g > 25).length];",
     )
     .await?;
+    let cpu_after = cpu_times();
     let gaps = eval::<Vec<f64>>("return window.__gaps;").await?;
-    Ok(format!("{}  janky {slow:.0}/{n:.0}", stats(gaps)))
+    let used = |name: Option<&str>| -> f64 {
+        cpu_after
+            .iter()
+            .filter(|(k, _)| name.is_none_or(|n| k.as_str() == n))
+            .map(|(k, ms)| ms - cpu_before.get(k).copied().unwrap_or(0.0))
+            .sum::<f64>()
+            / n.max(1.0)
+    };
+    Ok(format!(
+        "{}  janky {slow:.0}/{n:.0}, cpu {:.1} ms a frame (WebKit {:.1})",
+        stats(gaps),
+        used(None),
+        used(Some("WebKitWebProces"))
+    ))
 }
 
 /// Resident memory (MB) of this process and every process under it, by name.
