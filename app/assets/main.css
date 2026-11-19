@@ -602,8 +602,9 @@ input:focus-visible { outline: none; }
   gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
 .np-view-song { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.26;
-  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
-  overflow: hidden; }
+  overflow-wrap: anywhere; }
+.np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
+.np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
 .np-view-artist { font-size: 18px; }
 /* The album, as a link to its page. */
 .np-view-album { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
@@ -759,8 +760,8 @@ kbd { font: inherit; }
 .row-favourite .icon { width: 15px; height: 15px; }
 .row-favourite:hover:not(:disabled) { color: var(--accent); }
 :is(.tracks tr:hover, .tracks tr:focus) .row-favourite, .row-favourite.starred { visibility: visible; }
-/* The now playing view: beside the title, at its first line. */
-.np-view-title-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
-.np-view-title-row .np-view-title { flex: 1; min-width: 0; }
-.np-view-favourite { margin-top: clamp(2px, 0.6vw, 6px); }
-.np-view-favourite .icon { width: 22px; height: 22px; }
+/* The now playing view: after the title's last word, never wrapped apart from it. */
+.np-view-title-end { white-space: nowrap; }
+.np-view-favourite { display: inline-flex; vertical-align: middle; margin: -0.12em 0 0 0.25em;
+  height: var(--control-h); }
+.np-view-favourite .icon { width: 0.6em; height: 0.6em; min-width: 18px; min-height: 18px; }

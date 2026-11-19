@@ -64,6 +64,28 @@ pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
     after.chain(wrapped.into_iter().flatten()).cloned().collect()
 }
 
+/// A title up to its last word, and that word: the heart is kept with it.
+fn split_last_word(title: &str) -> (&str, &str) {
+    let title = title.trim_end();
+    match title.rfind(char::is_whitespace) {
+        Some(i) => {
+            let w = i + title[i..].chars().next().map_or(1, char::len_utf8);
+            (&title[..w], &title[w..])
+        }
+        None => ("", title),
+    }
+}
+
+/// The title shown whole, smaller the longer it is, so a long one doesn't
+/// crowd out the controls.
+fn title_size(title: &str) -> &'static str {
+    match title.chars().count() {
+        0..=40 => "",
+        41..=80 => "long",
+        _ => "longer",
+    }
+}
+
 #[component]
 pub fn NowPlayingView() -> Element {
     let NowPlayingOpen(mut open) = use_context::<NowPlayingOpen>();
@@ -90,6 +112,7 @@ pub fn NowPlayingView() -> Element {
         return rsx! {};
     };
     let song = t.song;
+    let (title_head, title_last) = split_last_word(&song.title);
     let next = up_next(&queue);
     let window = dioxus::desktop::use_window();
     let (w_drag, w_dbl) = (window.clone(), window);
@@ -135,11 +158,17 @@ pub fn NowPlayingView() -> Element {
                 }
                 div { class: "np-view-side",
                     div { class: "np-view-song",
-                        div { class: "np-view-title-row",
-                            h1 { class: "np-view-title", title: "{song.title}", "{song.title}" }
-                            crate::favourites::FavouriteButton { kind: library::StarKind::Song,
-                                id: song.id.clone(), album: song.album_id.clone(),
-                                class: "icon-button flat np-view-favourite" }
+                        // The heart follows the title's last word, kept on its
+                        // line, however the title wraps.
+                        h1 { class: "np-view-title {title_size(&song.title)}",
+                            "{title_head}"
+                            // A word too long for a line may still break.
+                            span { class: if title_last.chars().count() <= 24 { "np-view-title-end" },
+                                "{title_last}"
+                                crate::favourites::FavouriteButton { kind: library::StarKind::Song,
+                                    id: song.id.clone(), album: song.album_id.clone(),
+                                    class: "icon-button flat np-view-favourite" }
+                            }
                         }
                         div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
                         if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
@@ -212,6 +241,13 @@ mod tests {
 
     fn ids(v: &[Entry]) -> Vec<&str> {
         v.iter().map(|e| e.track.song.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_title_splits_before_its_last_word() {
+        assert_eq!(split_last_word("Tomorrow's Here Today"), ("Tomorrow's Here ", "Today"));
+        assert_eq!(split_last_word("Solitude"), ("", "Solitude"));
+        assert_eq!(split_last_word("Feijão  Dois "), ("Feijão  ", "Dois"));
     }
 
     #[test]
