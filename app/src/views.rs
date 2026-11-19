@@ -858,9 +858,9 @@ fn fmt_bytes(n: u64) -> String {
 ///
 /// TODO: virtualize (whole rows) for libraries of several thousand albums.
 /// WebKit's work per scrolled frame grows with the cards on the page, even
-/// skipped ones (`content-visibility`): 17 ms at 650, 42 at 5,000, 187 at
-/// 20,000; showing the grid takes 0.15, 1.2 and 5 s. Measure with
-/// `NYTRA_SMOKE_PERF=grid` (app/src/smoke/perf.rs).
+/// skipped ones (`content-visibility`; see main.css): 17 ms at 650, 33 at
+/// 5,000, 157 at 20,000; showing the grid takes 0.15, 1.2 and 5 s. Measure
+/// with `NYTRA_SMOKE_PERF=grid` (app/src/smoke/perf.rs).
 #[component]
 fn AlbumGrid() -> Element {
     let client = use_client();

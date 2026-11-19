@@ -7,9 +7,11 @@
   const observed = new WeakSet();
   let anchor = null; // { page, el, offset }: el's top, from the page's top
 
-  // The first card at least partly in view (cards are in row order).
+  // The first card at least partly in view (cards are in row order). The
+  // grid's children are kept up to date by the page: listing the cards
+  // afresh on every scroll event took a fifth of each frame at 20,000.
   const firstInView = page => {
-    const cards = page.querySelectorAll('.grid .card');
+    const cards = page.querySelector('.grid')?.children ?? [];
     const top = page.getBoundingClientRect().top;
     let lo = 0, hi = cards.length;
     while (lo < hi) {

@@ -326,31 +326,39 @@ input:focus-visible { outline: none; }
    anchor.js keeps the albums in view when the columns change. */
 .grid { display: grid; gap: 6px var(--card-gap);
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
-/* Cards off screen skip layout and painting: otherwise each cover arriving
-   as the grid scrolls in (every one, the first time after starting) relaid
-   all of them, and the first scroll through the library ran at 33 ms a frame,
-   mostly janky; now 17 (measured: NYTRA_SMOKE_PERF=scroll). Until a card has
-   been drawn it's taken to be about as tall as one: its cover (~180-200 px)
-   and caption. */
-.card { position: relative; min-width: 0; cursor: pointer; padding: var(--card-pad);
-  border-radius: 8px; content-visibility: auto; contain-intrinsic-size: auto 242px;
+/* Little on a card has a render layer of its own. WebKit gives one to
+   anything positioned, transformed, translucent or clipping its overflow, and
+   scrolling the page moves every layer in it, every frame: with seven on each
+   card, scrolling took 42 ms a frame at 5,000 albums (NYTRA_SMOKE_PERF=grid),
+   now 33. So the overlays stack in a grid cell and hide with visibility, the
+   focus ring is an outline, and only the title and the artist clip, for
+   their ellipsis.
+   Cards off screen skip layout and painting: otherwise each cover arriving
+   as the grid scrolls in relaid all of them (first scroll at 650 albums: 33
+   ms a frame, now 17), and showing or reordering the grid lays out every
+   card (650: 150 ms to show it, 240 without). It has its own cost per frame,
+   which grows with the library: without it, scrolling 5,000 albums takes 17
+   ms a frame, but showing them 1.8 s instead of 1.2. Until a card has been
+   drawn it's taken to be about as tall as one: its cover and caption. */
+.card { min-width: 0; cursor: pointer; padding: var(--card-pad); border-radius: 8px;
+  content-visibility: auto; contain-intrinsic-size: auto 242px;
   /* A selected card shows clear of the page's edge when scrolled to. */
   scroll-margin: 8px; }
-.card .art { position: relative; }
+/* The cover, and over its corner the overlays, in one cell. */
+.card .art { display: grid; }
+.card .art > * { grid-area: 1 / 1; }
 /* soltra's tiles: hovered, a card shows its tile (background.weak); selected
    from the keyboard (html.keyboard: keys in use, app/assets/keys.js), the
-   tile and a 2px accent border at its edge, clear of the cover and text. The
-   border is drawn inside the card (content-visibility clips anything outside
-   it) and over the cover (positioned, it would paint over an outline). */
+   tile and a 2px accent border at its edge, in its padding, clear of the
+   cover and text. */
 .card:hover, .card:focus-visible, .keyboard .card:focus { background: var(--tile); }
-.card:focus-visible, .keyboard .card:focus { outline: none; }
-:is(.card:focus-visible, .keyboard .card:focus)::after { content: ""; position: absolute;
-  inset: 0; z-index: 1; pointer-events: none; border: 2px solid var(--accent);
-  border-radius: inherit; }
+.card:focus-visible, .keyboard .card:focus { outline: 2px solid var(--accent);
+  outline-offset: -2px; }
 .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block;
   border-radius: var(--r-control); background: var(--tile) center / cover no-repeat; }
 .caption { text-align: center; padding-top: 6px; }
-.caption > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caption > div { white-space: nowrap; }
+.caption .title { overflow: hidden; text-overflow: ellipsis; }
 .caption .muted { font-size: 13px; }
 /* The artist, then the saved badge, which stays whole when the name is cut. */
 .caption .byline { display: flex; justify-content: center; align-items: center; gap: 5px; }
@@ -360,20 +368,26 @@ input:focus-visible { outline: none; }
 .saved-badge { display: inline-flex; flex: none; color: var(--muted); }
 .saved-badge .icon { width: 13px; height: 13px; }
 .offline .saved-badge { color: var(--accent); }
-.play-overlay { position: absolute; right: 8px; bottom: 8px; width: 38px; height: 38px;
-  padding: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent);
-  opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;
-  box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
+.play-overlay { justify-self: end; align-self: end; margin: 0 8px 8px 0;
+  width: 38px; height: 38px; padding: 0; border-radius: 50%; background: var(--accent);
+  color: var(--on-accent); box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
 .play-overlay .icon { width: 16px; height: 16px; fill: currentColor; margin-left: 2px; }
-.card:hover .play-overlay, .play-overlay:focus-visible { opacity: 1; transform: none; }
 /* Beside Play, smaller and quieter: adds the album to the queue. */
-.enqueue-overlay { position: absolute; right: 54px; bottom: 11px; width: 32px; height: 32px;
-  padding: 0; border-radius: 50%; color: #fff; background: rgb(0 0 0 / .55);
-  opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;
-  box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
+.enqueue-overlay { justify-self: end; align-self: end; margin: 0 54px 11px 0;
+  width: 32px; height: 32px; padding: 0; border-radius: 50%; color: #fff;
+  background: rgb(0 0 0 / .55); box-shadow: 0 2px 8px rgb(0 0 0 / .4); }
 .enqueue-overlay:hover:not(:disabled) { background: rgb(0 0 0 / .75); }
 .enqueue-overlay .icon { width: 16px; height: 16px; }
-.card:hover .enqueue-overlay, .enqueue-overlay:focus-visible { opacity: 1; transform: none; }
+/* The overlays show on a hovered card, rising into place. While their card
+   has focus they're there but clear, so Tab reaches them (hidden, they
+   couldn't be focused), and show when focused. */
+:is(.play-overlay, .enqueue-overlay) { visibility: hidden; }
+.card:is(:hover, :focus-within) :is(.play-overlay, .enqueue-overlay) { visibility: visible; }
+.card:focus-within:not(:hover) :is(.play-overlay, .enqueue-overlay):not(:focus-visible) {
+  opacity: 0; }
+.card:hover :is(.play-overlay, .enqueue-overlay),
+:is(.play-overlay, .enqueue-overlay):focus-visible { animation: overlay-in .12s; }
+@keyframes overlay-in { from { opacity: 0; transform: translateY(4px); } }
 
 /* soltra's loading screen: centered, max 480px wide, 12px apart. */
 .library-loading { flex: 1; display: flex; flex-direction: column; align-items: center;
