@@ -855,17 +855,20 @@ fn fmt_bytes(n: u64) -> String {
 // ---- Album grid ------------------------------------------------------------
 
 /// The whole library, arranged locally (instant sort and search).
-/// TODO: virtualize for libraries of many thousands of albums.
+///
+/// TODO: virtualize (whole rows) for libraries of several thousand albums.
+/// WebKit's work per scrolled frame grows with the cards on the page, even
+/// skipped ones (`content-visibility`): 17 ms at 650, 42 at 5,000, 187 at
+/// 20,000; showing the grid takes 0.15, 1.2 and 5 s. Measure with
+/// `NYTRA_SMOKE_PERF=grid` (app/src/smoke/perf.rs).
 #[component]
 fn AlbumGrid() -> Element {
     let client = use_client();
     let library = use_context::<Signal<Library>>();
-    let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
     let catalog = use_context::<Signal<Catalog>>();
     let saved = (use_context::<LibrarySync>().saved)();
     let offline_now = (use_context::<Server>().unreachable)();
-    let menus = use_menus();
     let starred = use_context::<Favourites>().starred;
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
@@ -903,48 +906,75 @@ fn AlbumGrid() -> Element {
     rsx! {
         div { class: "grid", class: if offline_now { "offline" },
             for album in order.read().iter().map(|&i| &albums[i]) {
-                div { key: "{album.id}", class: "card album", tabindex: "0",
-                    // The keyboard's selection (app/assets/keys.js).
-                    "data-album": "{album.id}",
+                AlbumCard {
+                    key: "{album.id}",
+                    id: album.id.clone(),
+                    name: album.name.clone(),
+                    artist: album.artist.clone(),
+                    cover: album.cover_art.clone(),
+                    starred: starred.albums.contains(&album.id),
+                    saved: saved.contains(&album.id),
+                }
+            }
+        }
+    }
+}
+
+/// One album in the grid. Its own component, with only what it shows: when
+/// the grid renders again (a search, a saved badge, a heart), cards whose
+/// props are the same don't.
+#[component]
+fn AlbumCard(
+    id: String,
+    name: String,
+    artist: Option<String>,
+    cover: Option<String>,
+    starred: bool,
+    saved: bool,
+) -> Element {
+    let client = use_client();
+    let mut view = use_context::<Signal<View>>();
+    let popups = use_context::<Popups>();
+    let menus = use_menus();
+    let target = Target::Album { id: id.clone(), name: name.clone() };
+    rsx! {
+        div { class: "card album", tabindex: "0",
+            // The keyboard's selection (app/assets/keys.js).
+            "data-album": "{id}",
+            onclick: {
+                let id = id.clone();
+                move |_| view.set(View::Album(id.clone()))
+            },
+            oncontextmenu: {
+                let target = target.clone();
+                move |e: MouseEvent| menus.open(&e, target.clone())
+            },
+            div { class: "art",
+                Cover { cover }
+                button { class: "play-overlay", title: "Play",
                     onclick: {
-                        let id = album.id.clone();
-                        move |_| view.set(View::Album(id.clone()))
+                        let (client, id) = (client.clone(), id.clone());
+                        move |e: MouseEvent| {
+                            e.stop_propagation();
+                            spawn(play_album(client.clone(), popups, id.clone(), false));
+                        }
                     },
-                    oncontextmenu: {
-                        let (id, name) = (album.id.clone(), album.name.clone());
-                        move |e: MouseEvent| menus.open(&e, Target::Album { id: id.clone(), name: name.clone() })
+                    Svg { icon: Icon::Play }
+                }
+                button { class: "enqueue-overlay", title: "Add to queue",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        crate::queue::enqueue(client.clone(), target.clone());
                     },
-                    div { class: "art",
-                        Cover { cover: album.cover_art.clone() }
-                        button { class: "play-overlay", title: "Play",
-                            onclick: {
-                                let (client, id) = (client.clone(), album.id.clone());
-                                move |e: MouseEvent| {
-                                    e.stop_propagation();
-                                    spawn(play_album(client.clone(), popups, id.clone(), false));
-                                }
-                            },
-                            Svg { icon: Icon::Play }
-                        }
-                        button { class: "enqueue-overlay", title: "Add to queue",
-                            onclick: {
-                                let (client, id, name) = (client.clone(), album.id.clone(), album.name.clone());
-                                move |e: MouseEvent| {
-                                    e.stop_propagation();
-                                    crate::queue::enqueue(client.clone(), Target::Album { id: id.clone(), name: name.clone() });
-                                }
-                            },
-                            Svg { icon: Icon::AddToQueue }
-                        }
-                    }
-                    div { class: "caption",
-                        div { class: "title", title: "{album.name}", "{album.name}" }
-                        div { class: "muted byline",
-                            span { {album.artist.clone().unwrap_or_default()} }
-                            if starred.albums.contains(&album.id) { FavouriteBadge {} }
-                            if saved.contains(&album.id) { SavedBadge {} }
-                        }
-                    }
+                    Svg { icon: Icon::AddToQueue }
+                }
+            }
+            div { class: "caption",
+                div { class: "title", title: "{name}", "{name}" }
+                div { class: "muted byline",
+                    span { {artist.unwrap_or_default()} }
+                    if starred { FavouriteBadge {} }
+                    if saved { SavedBadge {} }
                 }
             }
         }
