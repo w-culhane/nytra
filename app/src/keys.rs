@@ -1586,6 +1586,89 @@ mod tests {
         assert_eq!(routes(&press("K"), &grid()), Action::Nothing);
     }
 
+    /// keys.js reports only the keys it lists (claiming them before the
+    /// webview acts on them), so a key bound here but missing there never
+    /// arrives.
+    #[test]
+    fn keys_js_reports_every_bound_key() {
+        const JS: &str = include_str!("../assets/keys.js");
+        let listed = |set: &str| -> Vec<&str> {
+            let start = JS.find(&format!("const {set} = new Set([")).expect(set);
+            let list = &JS[start..start + JS[start..].find("]);").expect(set)];
+            list.split('\'').skip(1).step_by(2).collect()
+        };
+        let (plain, ctrl) = (listed("PLAIN"), listed("CTRL"));
+        let named = [
+            "Escape", "Enter", "Tab", "Backspace", "Delete", "Home", "End", "PageUp",
+            "PageDown", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "ContextMenu",
+            "F1", "F5", "F10",
+        ];
+        let printable: Vec<String> = (' '..='~').map(String::from).collect();
+        let keys = printable.iter().map(String::as_str).chain(named);
+        // Between them, every command is available in one of these.
+        let everything = State {
+            albums: true,
+            can_refresh: true,
+            playing: true,
+            queues: true,
+            several_queues: true,
+            queue_open: true,
+            album_selected: true,
+            ..State::default()
+        };
+        let states = [
+            everything.clone(),
+            State {
+                page: Page::Album,
+                track_selected: true,
+                ..everything.clone()
+            },
+            State {
+                queue_song: true,
+                ..everything.clone()
+            },
+            State {
+                now_playing: true,
+                ..everything
+            },
+        ];
+        let bound = |stroke: &Stroke| {
+            states
+                .iter()
+                .any(|s| matches!(route(stroke, s, false), Action::Run(_) | Action::PendingG))
+        };
+        for key in keys {
+            // keys.js gives a letter's case from Shift alone.
+            let letter = key.len() == 1 && key.chars().all(char::is_alphabetic);
+            for shift in [false, true] {
+                if letter && shift != key.chars().all(char::is_uppercase) {
+                    continue;
+                }
+                let stroke = Stroke {
+                    key: key.into(),
+                    shift,
+                    ..Stroke::default()
+                };
+                if bound(&stroke) {
+                    assert!(plain.contains(&key), "{key:?} is bound but keys.js doesn't report it");
+                }
+                // Ctrl chords are letters and punctuation (Escape is Escape
+                // with or without it, but nothing binds Ctrl+Escape).
+                let with_ctrl = Stroke {
+                    ctrl: true,
+                    ..stroke
+                };
+                if key.len() == 1 && bound(&with_ctrl) {
+                    let lower = key.to_lowercase();
+                    assert!(
+                        ctrl.contains(&lower.as_str()),
+                        "Ctrl+{key:?} is bound but keys.js doesn't report it"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn favourites_where_there_is_something_to_star() {
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);

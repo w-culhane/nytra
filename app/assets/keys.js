@@ -11,7 +11,7 @@
   // Keep these in step with `route` in keys.rs.
   const PLAIN = new Set(['?', ':', '/', ',', '<', '>', '+', '=', '-', ' ',
     'q', 'w', 'r', 'n', 'p', 's', 'S', 'm', 'h', 'j', 'k', 'l', 'g', 'G',
-    'a', 'A', 'f', 'F', 'x', 'J', 'K', '[', ']', 'Delete', 'ContextMenu', 'F10',
+    'a', 'A', 'f', 'F', 'x', 'D', 'J', 'K', '[', ']', 'Delete', 'ContextMenu', 'F10',
     'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
     'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F5']);
   const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r']);
