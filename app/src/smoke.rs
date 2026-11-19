@@ -264,8 +264,7 @@ async fn click(selector: &str) -> Result<(), String> {
 
 /// Lazy images out of view never load, so only wait for ones in view: in the
 /// window, and in the page where they're in it (the page scrolls, and ends
-/// above the bar). Ones in cards skipped off screen (`content-visibility`)
-/// aren't laid out at all: an empty box.
+/// above the bar). Ones not laid out (an empty box) don't count.
 const IMAGES_LOADED: &str = "[...document.images].every(i => { \
     const r = i.getBoundingClientRect(); \
     const page = i.closest('main.page')?.getBoundingClientRect(); \
@@ -662,6 +661,47 @@ async fn selected_card() -> Result<i64, String> {
     eval::<i64>(&format!("return {SELECTED_CARD};")).await
 }
 
+/// The selected album's tile and ring, and on the first card the look of a
+/// hovered one, its overlays in the cover's corner: they stack in a grid cell
+/// rather than being positioned (see main.css), so check where they land.
+/// Script can't hover, and the offscreen window never has focus, so :focus
+/// never matches: the selected card is given the page's own rules for it.
+async fn card_overlays() -> Result<(), String> {
+    act("const rules = [...document.styleSheets].flatMap(s => [...s.cssRules]); \
+         const selected = rules.filter(r => r.selectorText?.includes('.keyboard .card:focus')) \
+             .map(r => r.style.cssText).join(' '); \
+         const s = document.createElement('style'); s.id = 'smoke-hover'; \
+         s.textContent = `.grid .card.smoke-selected { ${selected} } \
+             .grid .card:first-child { background: var(--tile); } \
+             .grid .card:first-child :is(.play-overlay, .enqueue-overlay) { visibility: visible; }`; \
+         document.head.append(s); document.activeElement.classList.add('smoke-selected');")
+    .await?;
+    let ring = eval::<String>(
+        "return getComputedStyle(document.querySelector('.smoke-selected')).outlineStyle;",
+    )
+    .await?;
+    if ring != "solid" {
+        return Err(format!("the selected card's ring is {ring:?}"));
+    }
+    let off = eval::<[f64; 4]>(
+        "const card = document.querySelector('.grid .card'); \
+         const art = card.querySelector('.art').getBoundingClientRect(); \
+         const p = card.querySelector('.play-overlay').getBoundingClientRect(); \
+         const q = card.querySelector('.enqueue-overlay').getBoundingClientRect(); \
+         return [art.right - p.right, art.bottom - p.bottom, art.right - q.right, art.bottom - q.bottom];",
+    )
+    .await?;
+    // main.css: Play 8 px in from the corner, Add to queue 54 and 11.
+    let want = [8.0, 8.0, 54.0, 11.0];
+    if off.iter().zip(want).any(|(got, want)| (got - want).abs() > 1.0) {
+        return Err(format!("overlays {off:?} in from the cover's corner, not {want:?}"));
+    }
+    shot("02d2-card-selected-and-hovered").await?;
+    act("document.getElementById('smoke-hover').remove(); \
+         document.querySelector('.smoke-selected')?.classList.remove('smoke-selected');")
+    .await
+}
+
 /// Keyboard shortcuts (keys.rs): the help pane, moving through the albums,
 /// the command palette, and opening an album and going back to it.
 async fn keyboard() -> Result<(), String> {
@@ -714,6 +754,7 @@ async fn keyboard() -> Result<(), String> {
     let moved = 1 + cols;
     wait_for("the album below selected", &format!("{SELECTED_CARD} === {moved}")).await?;
     println!("smoke:            hjkl moves through {cols} columns");
+    card_overlays().await?;
 
     // The palette acts on that album, and gives focus back on closing.
     press(":").await?;
