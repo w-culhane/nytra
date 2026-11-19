@@ -674,12 +674,28 @@ async fn selected_card() -> Result<i64, String> {
     eval::<i64>(&format!("return {SELECTED_CARD};")).await
 }
 
+/// Points at album card `n` (`mouseenter`, as the pointer would), and waits
+/// for its overlays: only the card under the pointer or with focus has them.
+async fn hover_card(n: usize) -> Result<(), String> {
+    act(&format!(
+        "document.querySelectorAll('.grid .card.album')[{n}] \
+             .dispatchEvent(new MouseEvent('mouseenter'));"
+    ))
+    .await?;
+    wait_for(
+        &format!("album {n}'s overlays"),
+        &format!("document.querySelectorAll('.grid .card.album')[{n}]?.querySelector('.play-overlay')"),
+    )
+    .await
+}
+
 /// The selected album's tile and ring, and on the first card the look of a
 /// hovered one, its overlays in the cover's corner: they stack in a grid cell
 /// rather than being positioned (see main.css), so check where they land.
 /// Script can't hover, and the offscreen window never has focus, so :focus
 /// never matches: the selected card is given the page's own rules for it.
 async fn card_overlays() -> Result<(), String> {
+    hover_card(0).await?;
     act("const rules = [...document.styleSheets].flatMap(s => [...s.cssRules]); \
          const selected = rules.filter(r => r.selectorText?.includes('.keyboard .card:focus')) \
              .map(r => r.style.cssText).join(' '); \
@@ -1021,6 +1037,7 @@ async fn queue_controls() -> Result<(), String> {
 
     // The card's add button does what the menu's "Add to queue" does.
     let len = q.len();
+    hover_card(0).await?;
     click(".grid .card.album .enqueue-overlay").await?;
     wait_for(
         "card button: added to queue",
@@ -1328,6 +1345,7 @@ async fn several_queues() -> Result<(), String> {
         click("button.back").await?;
     }
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    hover_card(1).await?;
     let second_name = eval::<String>(
         "const card = document.querySelectorAll('.grid .card.album')[1]; \
          card.querySelector('.play-overlay').click(); \
@@ -1590,6 +1608,7 @@ async fn clear_all_queues() -> Result<(), String> {
     // Another album's queue beside the one playing, so there are two.
     click("button.back").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    hover_card(2).await?;
     act(
         "document.querySelectorAll('.grid .card.album')[2].querySelector('.play-overlay').click();          return true;",
     )

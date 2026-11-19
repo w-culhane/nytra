@@ -944,6 +944,10 @@ fn AlbumGrid(shown: bool) -> Element {
     let starred = (use_context::<Favourites>().starred)();
     let AlbumOrder(order) = use_context::<AlbumOrder>();
     let window = use_signal(|| FIRST_WINDOW);
+    // The card under the pointer, and the one last given focus: only they
+    // have their overlays (see AlbumCard).
+    let hovered = use_signal(|| None::<String>);
+    let focused = use_signal(|| None::<String>);
     use_hook(|| spawn(listen_grid_window(window)));
     use_drop(|| {
         _ = dioxus::document::eval("window.__grid?.listen(null);");
@@ -988,6 +992,10 @@ fn AlbumGrid(shown: bool) -> Element {
                     AlbumCard {
                         key: "{album.id}",
                         index,
+                        overlays: hovered.read().as_ref() == Some(&album.id)
+                            || focused.read().as_ref() == Some(&album.id),
+                        hovered,
+                        focused,
                         id: album.id.clone(),
                         name: album.name.clone(),
                         artist: album.artist.clone(),
@@ -1008,6 +1016,12 @@ fn AlbumGrid(shown: bool) -> Element {
 fn AlbumCard(
     /// Its place in the whole grid ([`AlbumOrder`]), for the keyboard.
     index: usize,
+    /// Its Play and Add to queue buttons, over the cover: only on the card
+    /// under the pointer or last given focus (they're a third of a card's
+    /// elements, and each card scrolled into the window makes them).
+    overlays: bool,
+    hovered: Signal<Option<String>>,
+    focused: Signal<Option<String>>,
     id: String,
     name: String,
     artist: Option<String>,
@@ -1020,11 +1034,34 @@ fn AlbumCard(
     let popups = use_context::<Popups>();
     let menus = use_menus();
     let target = Target::Album { id: id.clone(), name: name.clone() };
+    let (mut hovered, mut focused) = (hovered, focused);
     rsx! {
         div { class: "card album", tabindex: "0",
             // The keyboard's selection (app/assets/keys.js).
             "data-album": "{id}",
             "data-index": "{index}",
+            onmouseenter: {
+                let id = id.clone();
+                move |_| hovered.set(Some(id.clone()))
+            },
+            onmouseleave: {
+                let id = id.clone();
+                move |_| {
+                    if hovered.peek().as_ref() == Some(&id) {
+                        hovered.set(None);
+                    }
+                }
+            },
+            // Kept when focus leaves: going from the card to its own buttons
+            // must not take them away (CSS hides them on a card without it).
+            onfocusin: {
+                let id = id.clone();
+                move |_| {
+                    if focused.peek().as_ref() != Some(&id) {
+                        focused.set(Some(id.clone()));
+                    }
+                }
+            },
             onclick: {
                 let id = id.clone();
                 move |_| view.set(View::Album(id.clone()))
@@ -1037,22 +1074,27 @@ fn AlbumCard(
                 // Not lazy: the cards a screen either side are there so
                 // their covers are ready before they scroll into view.
                 Cover { cover, lazy: false }
-                button { class: "play-overlay", title: "Play",
-                    onclick: {
-                        let (client, id) = (client.clone(), id.clone());
-                        move |e: MouseEvent| {
-                            e.stop_propagation();
-                            spawn(play_album(client.clone(), popups, id.clone(), false));
-                        }
-                    },
-                    Svg { icon: Icon::Play }
-                }
-                button { class: "enqueue-overlay", title: "Add to queue",
-                    onclick: move |e: MouseEvent| {
-                        e.stop_propagation();
-                        crate::queue::enqueue(client.clone(), target.clone());
-                    },
-                    Svg { icon: Icon::AddToQueue }
+                if overlays {
+                    button { class: "play-overlay", title: "Play",
+                        onclick: {
+                            let (client, id) = (client.clone(), id.clone());
+                            move |e: MouseEvent| {
+                                e.stop_propagation();
+                                spawn(play_album(client.clone(), popups, id.clone(), false));
+                            }
+                        },
+                        Svg { icon: Icon::Play }
+                    }
+                    button { class: "enqueue-overlay", title: "Add to queue",
+                        onclick: {
+                            let (client, target) = (client.clone(), target.clone());
+                            move |e: MouseEvent| {
+                                e.stop_propagation();
+                                crate::queue::enqueue(client.clone(), target.clone());
+                            }
+                        },
+                        Svg { icon: Icon::AddToQueue }
+                    }
                 }
             }
             div { class: "caption",
