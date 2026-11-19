@@ -279,11 +279,7 @@ async fn settled(act: &str, cond: &str) -> Result<f64, String> {
     let js = format!(
         "window.__settled = null; window.__settle(() => {{ {act} }}, () => ({cond})); return true;"
     );
-    // Not retried (it acts); a lost result means it ran.
-    match dioxus::document::eval(&js).join::<bool>().await {
-        Ok(_) | Err(dioxus::document::EvalError::Finished) => {}
-        Err(e) => return Err(format!("eval: {e}")),
-    }
+    super::act(&js).await?;
     settled_result(cond).await
 }
 

@@ -236,6 +236,17 @@ async fn wait_for(what: &str, cond: &str) -> Result<(), String> {
     Err(format!("timed out waiting for {what}"))
 }
 
+/// Runs `js`, which acts on the page (clicks, presses, dispatches events),
+/// once. WORKAROUND(dioxus-eval-gc), see `eval`: not retried, because that
+/// would act twice (a double click toggling back, a key pressed twice). A lost
+/// result means the script ran.
+async fn act(js: &str) -> Result<(), String> {
+    match dioxus::document::eval(js).join::<serde_json::Value>().await {
+        Ok(_) | Err(dioxus::document::EvalError::Finished) => Ok(()),
+        Err(e) => Err(format!("eval: {e}")),
+    }
+}
+
 /// Clicks the first element matching `selector`, through the page so the real
 /// Dioxus handlers run.
 async fn click(selector: &str) -> Result<(), String> {
@@ -414,7 +425,7 @@ async fn toolbar_controls() -> Result<(), String> {
     )
     .await?;
     shot("02a-sort-menu").await?;
-    eval::<bool>(
+    act(
         "const o = [...document.querySelectorAll('.sort .option')]\
             .find(o => o.textContent === 'Recently Added'); o.click(); return !!o;",
     )
@@ -478,7 +489,7 @@ async fn toolbar_controls() -> Result<(), String> {
     )
     .await?;
     shot("02b-search").await?;
-    eval::<bool>(
+    act(
         "document.querySelector('.search input').dispatchEvent(\
             new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
@@ -580,7 +591,7 @@ async fn scenario() -> Result<(), String> {
 
     // Playback runs through the silent null output (see main.rs), so this
     // exercises streaming + decoding without making sound.
-    eval::<bool>(
+    act(
         "document.querySelector('.tracks tr')\
             .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
     )
@@ -619,20 +630,28 @@ async fn scenario() -> Result<(), String> {
 /// Presses `key` where focus is, as the keyboard would (keys.js and the page's
 /// own handlers both see it). Returns whether the app claimed it.
 async fn press(key: &str) -> Result<bool, String> {
-    eval::<bool>(&format!(
-        "const e = new KeyboardEvent('keydown', {{key: {key:?}, bubbles: true, cancelable: true}}); \
-         (document.activeElement ?? document.body).dispatchEvent(e); return e.defaultPrevented;"
-    ))
-    .await
+    key_down(key, false).await
 }
 
 /// As [`press`], with Shift held (which is what makes `J` a capital).
 async fn press_shift(key: &str) -> Result<bool, String> {
-    eval::<bool>(&format!(
-        "const e = new KeyboardEvent('keydown', {{key: {key:?}, shiftKey: true, bubbles: true, cancelable: true}}); \
-         (document.activeElement ?? document.body).dispatchEvent(e); return e.defaultPrevented;"
-    ))
-    .await
+    key_down(key, true).await
+}
+
+/// Dispatches one keydown, once (see [`act`]; retried, `?` once opened help
+/// and closed it again), and returns whether the app claimed it, read back
+/// separately.
+async fn key_down(key: &str, shift: bool) -> Result<bool, String> {
+    let js = format!(
+        "window.__pressed = null; \
+         const e = new KeyboardEvent('keydown', {{key: {key:?}, shiftKey: {shift}, bubbles: true, cancelable: true}}); \
+         (document.activeElement ?? document.body).dispatchEvent(e); \
+         window.__pressed = e.defaultPrevented; return true;"
+    );
+    act(&js).await?;
+    eval::<Option<bool>>("return window.__pressed;")
+        .await?
+        .ok_or_else(|| format!("{key} wasn't pressed"))
 }
 
 /// The focused album card's index in the grid, or -1 (an expression).
@@ -703,7 +722,7 @@ async fn keyboard() -> Result<(), String> {
         "document.activeElement?.id === 'command-query'",
     )
     .await?;
-    eval::<bool>(
+    act(
         "const q = document.getElementById('command-query'); q.value = 'open'; \
          q.dispatchEvent(new Event('input', {bubbles: true})); return true;",
     )
@@ -991,7 +1010,7 @@ async fn queue_panel() -> Result<(), String> {
 
     // Pressing a row and letting go without leaving it moves nothing.
     let order = |q: &player::Queue| q.entries().iter().map(|e| e.id).collect::<Vec<_>>();
-    eval::<bool>(
+    act(
         "const t = document.querySelector('.queue-row .queue-text'); \
          t.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
          t.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;",
@@ -1005,14 +1024,14 @@ async fn queue_panel() -> Result<(), String> {
 
     // Drag the last entry, by its title, over the first row, and let go.
     let last = q.entries().last().ok_or("empty queue")?.id;
-    eval::<bool>(
+    act(
         "const rows = document.querySelectorAll('.queue-row'); \
          rows[rows.length - 1].querySelector('.queue-text').dispatchEvent(\
              new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
          return true;",
     )
     .await?;
-    eval::<bool>(
+    act(
         "document.querySelector('.queue-row .title').dispatchEvent(\
              new MouseEvent('mouseover', {bubbles: true})); return true;",
     )
@@ -1027,7 +1046,7 @@ async fn queue_panel() -> Result<(), String> {
     )
     .await?;
     shot("04e-queue-drag").await?;
-    eval::<bool>(
+    act(
         "document.querySelector('.queue-row').dispatchEvent(\
              new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;",
     )
@@ -1060,7 +1079,7 @@ async fn queue_panel() -> Result<(), String> {
         .find(|e| Some(e.id) != q.current_id())
         .ok_or("no other entry")?
         .id;
-    eval::<bool>(&format!(
+    act(&format!(
         "document.querySelector(\".queue-row[data-entry='{target}']\")\
              .dispatchEvent(new MouseEvent('dblclick', {{bubbles: true}})); return true;"
     ))
@@ -1088,7 +1107,7 @@ async fn queue_panel() -> Result<(), String> {
         &format!("document.querySelectorAll('.queue-row').length === {}", q.len()),
     )
     .await?;
-    eval::<bool>(
+    act(
         "const l = document.querySelector('.queue-list'); l.scrollTop = 0; \
          const rows = l.querySelectorAll('.queue-row'); \
          rows[0].querySelector('.queue-text').dispatchEvent(\
@@ -1097,7 +1116,7 @@ async fn queue_panel() -> Result<(), String> {
     )
     .await?;
     wait_for("dragging", "document.querySelector('.queue-edge.bottom')").await?;
-    eval::<bool>(
+    act(
         "document.querySelector('.queue-edge.bottom').dispatchEvent(new MouseEvent('mouseenter')); \
          return true;",
     )
@@ -1107,7 +1126,7 @@ async fn queue_panel() -> Result<(), String> {
         "document.querySelector('.queue-list').scrollTop > 200",
     )
     .await?;
-    eval::<bool>(
+    act(
         "document.querySelector('.queue-edge.bottom').dispatchEvent(new MouseEvent('mouseleave')); \
          document.querySelector('.queue-body').dispatchEvent(new MouseEvent('mouseleave')); \
          return true;",
@@ -1517,7 +1536,7 @@ async fn clear_all_queues() -> Result<(), String> {
     // Another album's queue beside the one playing, so there are two.
     click("button.back").await?;
     wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
-    eval::<bool>(
+    act(
         "document.querySelectorAll('.grid .card.album')[2].querySelector('.play-overlay').click();          return true;",
     )
     .await?;
@@ -1702,7 +1721,7 @@ async fn queue_keys() -> Result<(), String> {
     let first_queue = queues.peek().active();
     press(":").await?;
     wait_for("palette", "document.activeElement?.id === 'command-query'").await?;
-    eval::<bool>(
+    act(
         "const q = document.getElementById('command-query'); q.value = 'new queue'; \
          q.dispatchEvent(new Event('input', {bubbles: true})); return true;",
     )
@@ -1900,7 +1919,7 @@ async fn now_playing_view() -> Result<(), String> {
     )
     .await?;
 
-    eval::<bool>(
+    act(
         "document.querySelector('.np-view').dispatchEvent(\
             new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
@@ -1931,7 +1950,7 @@ async fn volume_controls() -> Result<(), String> {
     let volume =
         try_consume_context::<Signal<crate::volume::Volume>>().ok_or("no volume")?;
     // A slider drag: input events with the new value.
-    eval::<bool>(
+    act(
         "const s = document.querySelector('.np-volume .slider'); \
          s.value = '0.4'; s.dispatchEvent(new Event('input', {bubbles: true})); return true;",
     )
@@ -2062,7 +2081,7 @@ async fn playback_error() -> Result<(), String> {
     .await?;
     shot("05-error").await?;
 
-    eval::<bool>(
+    act(
         "document.activeElement.dispatchEvent(\
             new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); return true;",
     )
@@ -2307,7 +2326,7 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     )
     .await?;
 
-    eval::<bool>(
+    act(
         "document.querySelector('.tracks tr:not(.disc)')\
             .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
     )
@@ -2439,7 +2458,7 @@ async fn offline() -> Result<subsonic::Client, String> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    eval::<bool>(
+    act(
         "document.querySelector('.tracks tr:not(.disc)')\
             .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
     )
