@@ -13,6 +13,18 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("NYTRA_SMOKE").map(PathBuf::from)
 }
 
+/// `NYTRA_SMOKE_HEADLESS`: the window is shown, as usual, on a headless
+/// Wayland compositor (scripts/smoke-headless.sh), so WebKit renders as it
+/// does on a desktop, with GL, which an offscreen GTK window can't. Only when
+/// the app's Wayland display is the headless one (`nytra-headless…`) and
+/// there's no X display to fall back to, so it never shows on a real desktop.
+pub fn headless() -> bool {
+    dir().is_some()
+        && std::env::var_os("NYTRA_SMOKE_HEADLESS").is_some()
+        && std::env::var("WAYLAND_DISPLAY").is_ok_and(|d| d.starts_with("nytra-headless"))
+        && std::env::var_os("DISPLAY").is_none()
+}
+
 /// Signals the signed-in shell provides, which the run (started above it,
 /// in the app's root) can't reach as contexts. Used through [`Self::run`].
 #[derive(Clone, Copy)]
@@ -2680,7 +2692,9 @@ async fn favourites_offline_then_sent(
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.
 pub async fn run() {
-    reparent_offscreen();
+    if !headless() {
+        reparent_offscreen();
+    }
     let result = if std::env::var_os("NYTRA_SMOKE_PERF").is_some() {
         perf::run().await
     } else {

@@ -67,6 +67,17 @@ fn main() {
     dioxus::LaunchBuilder::desktop()
         .with_cfg(
             dioxus::desktop::Config::new()
+                // WebKit's DMABUF renderer composites on the GPU, so scrolling
+                // moves tiles already painted instead of painting the page
+                // again every frame (rescaling every cover in view: scrolling
+                // the album grid took twice the CPU). Dioxus turns it off on
+                // any Wayland session for bugs seen with NVIDIA's driver
+                // (DioxusLabs/dioxus#3667); off there only, and in smoke runs
+                // rendering offscreen, where GTK can't make a GL context.
+                // Setting WEBKIT_DISABLE_DMABUF_RENDERER=1 turns it off anywhere.
+                .with_disable_dma_buf_on_wayland(
+                    nvidia_driver() || (smoke::dir().is_some() && !smoke::headless()),
+                )
                 // Dioxus adds a default Window/Edit menu bar; we don't want one.
                 .with_menu(None)
                 .with_custom_head(format!(
@@ -85,8 +96,9 @@ fn main() {
                         .with_title("Nytra")
                         // The toolbar doubles as the titlebar (views::Toolbar).
                         .with_decorations(false)
-                        // Smoke runs render offscreen: never map the window.
-                        .with_visible(smoke::dir().is_none())
+                        // Smoke runs render offscreen: never map the window,
+                        // unless on a headless compositor (smoke::headless).
+                        .with_visible(smoke::dir().is_none() || smoke::headless())
                         .with_background_color(bg)
                         .with_inner_size(dioxus::desktop::LogicalSize::new(1200.0, 800.0)),
                 ),
@@ -407,6 +419,11 @@ fn App() -> Element {
             views::PopupLayer {}
         }
     }
+}
+
+/// NVIDIA's own driver is loaded (see `with_disable_dma_buf_on_wayland`).
+fn nvidia_driver() -> bool {
+    std::path::Path::new("/sys/module/nvidia").exists()
 }
 
 pub fn use_player() -> PlayerHandle {
