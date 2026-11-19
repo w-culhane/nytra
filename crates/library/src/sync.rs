@@ -9,7 +9,9 @@
 //! - deletes albums and songs the server no longer has, with their files and covers.
 //!
 //! Nothing is changed unless the listing is complete: not while the server is
-//! scanning, and not when it lists fewer songs than its albums hold.
+//! scanning, and not when it lists fewer songs than its albums hold. Stars
+//! changed here are sent first, and any still unsent are kept over the
+//! listing (see [`crate::stars`]).
 //!
 //! **Files** ([`Store::sync_files`]) downloads every saved song that has no
 //! file yet, newest albums first, and each album's cover. It can be stopped at
@@ -22,8 +24,9 @@ use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, params};
-use subsonic::{Album, Client, Song};
+use subsonic::{Album, Client, Song, StarKind};
 
+use crate::stars::{overlaid, pending_overlay};
 use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, estimated_media_bytes, now};
 
 /// What a downloaded file was made from: when the server's song no longer
@@ -242,6 +245,9 @@ impl Store {
         client: &Client,
         mut progress: impl FnMut(SyncProgress),
     ) -> Result<MetadataReport> {
+        // So the listing has them (and if the server can't be reached,
+        // this is where that shows).
+        self.send_stars(client).await?;
         if client.scan_status().await?.scanning {
             return Err(Error::Scanning);
         }
@@ -445,6 +451,9 @@ impl Store {
         let mut stale_files = Vec::new();
         let mut db = self.db();
         let tx = db.transaction()?;
+        // Stars changed here that the server hasn't had yet stay as they are
+        // (in the same transaction, so a change made meanwhile can't slip by).
+        let stars = pending_overlay(&tx)?;
         let old_songs: HashMap<String, String> = {
             let mut stmt = tx.prepare("SELECT id, json FROM song")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -484,14 +493,21 @@ impl Store {
             let mut forget = tx.prepare("DELETE FROM file WHERE song_id = ?1")?;
             let mut record = tx.prepare("UPDATE file SET audio = ?2 WHERE song_id = ?1")?;
             for a in albums {
-                album_upsert.execute(params![a.id, serde_json::to_string(a)?])?;
+                let json = match overlaid(a, &stars, StarKind::Album, &a.id) {
+                    Some(a) => serde_json::to_string(&a)?,
+                    None => serde_json::to_string(a)?,
+                };
+                album_upsert.execute(params![a.id, json])?;
                 for (pos, s) in by_album
                     .get(a.id.as_str())
                     .into_iter()
                     .flatten()
                     .enumerate()
                 {
-                    let json = serde_json::to_string(s)?;
+                    let json = match overlaid(*s, &stars, StarKind::Song, &s.id) {
+                        Some(s) => serde_json::to_string(&s)?,
+                        None => serde_json::to_string(s)?,
+                    };
                     match old_songs.get(&s.id) {
                         None => changes.added += 1,
                         Some(old) if *old != json => changes.updated += 1,

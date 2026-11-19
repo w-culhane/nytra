@@ -10,6 +10,8 @@
 //!
 //! [`Store::sync_metadata`] makes the albums and songs match the server's, and
 //! [`Store::sync_files`] downloads their audio and covers (see [`sync`]).
+//! Favourites changed here are saved at once and sent when the server can be
+//! reached (see [`stars`]).
 //! Covers shown before their files are synced are cached in a second directory
 //! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`] and
 //! [`Store::fetch_cover`].
@@ -24,7 +26,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use subsonic::{Album, AlbumWithSongs, Client, Song};
 use tokio::io::AsyncWriteExt;
 
+pub mod stars;
 mod sync;
+pub use stars::{PendingStar, StarReport, Starred};
+pub use subsonic::StarKind;
 pub use sync::{
     Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions,
     SyncProgress, TrackDownload, Usage,
@@ -32,7 +37,7 @@ pub use sync::{
 
 const APP: &str = "nytra";
 /// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -172,6 +177,8 @@ pub struct Store {
     covers: PathBuf,
     /// Covers of everything else shown; may be emptied at any time.
     cover_cache: PathBuf,
+    /// Held while stars are sent (see [`Store::send_stars`]), one sender at a time.
+    sending_stars: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for Store {
@@ -225,7 +232,24 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 2);
+    if version < 3 {
+        conn.execute_batch(
+            "BEGIN;
+             -- Favourites changed here that the server hasn't had yet (see stars.rs):
+             -- the state wanted (at: when starred; NULL: unstarred), and seq, bumped
+             -- on every change.
+             CREATE TABLE star_outbox (
+                 kind TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 at TEXT,
+                 seq INTEGER NOT NULL,
+                 PRIMARY KEY (kind, id)
+             );
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )?;
+    }
+    debug_assert_eq!(SCHEMA_VERSION, 3);
     Ok(())
 }
 
@@ -311,6 +335,7 @@ impl Store {
             tracks,
             covers,
             cover_cache,
+            sending_stars: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -365,14 +390,21 @@ impl Store {
         Ok(Some(AlbumWithSongs { album, song }))
     }
 
-    /// Saves an album and its songs. Songs it no longer has lose their downloads.
+    /// Saves an album and its songs. Songs it no longer has lose their
+    /// downloads; stars changed here and not sent yet stay as they are.
     pub fn save_album(&self, album: &AlbumWithSongs) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
+        let stars = stars::pending_overlay(&tx)?;
+        let a = &album.album;
+        let json = match stars::overlaid(a, &stars, StarKind::Album, &a.id) {
+            Some(a) => serde_json::to_string(&a)?,
+            None => serde_json::to_string(a)?,
+        };
         tx.execute(
             "INSERT INTO album (id, json, has_songs) VALUES (?1, ?2, 1)
              ON CONFLICT (id) DO UPDATE SET json = excluded.json, has_songs = 1",
-            params![album.album.id, serde_json::to_string(&album.album)?],
+            params![album.album.id, json],
         )?;
         let old: Vec<String> = {
             let mut stmt = tx.prepare("SELECT id FROM song WHERE album_id = ?1")?;
@@ -403,12 +435,11 @@ impl Store {
                      pos = excluded.pos, json = excluded.json",
             )?;
             for (pos, s) in album.song.iter().enumerate() {
-                upsert.execute(params![
-                    s.id,
-                    album.album.id,
-                    pos as i64,
-                    serde_json::to_string(s)?
-                ])?;
+                let json = match stars::overlaid(s, &stars, StarKind::Song, &s.id) {
+                    Some(s) => serde_json::to_string(&s)?,
+                    None => serde_json::to_string(s)?,
+                };
+                upsert.execute(params![s.id, album.album.id, pos as i64, json])?;
             }
         }
         tx.commit()?;

@@ -3,6 +3,7 @@
 //! library.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -237,10 +238,17 @@ fn released(album: &Album) -> Option<(u32, u32, u32)> {
 }
 
 /// Indices into `albums` in display order: those matching every word of `query`
-/// (in name or artist), in `order`. Ties go by name, A–Z.
-pub fn arrange(albums: &[Album], order: SortOrder, query: &str) -> Vec<usize> {
+/// (in name or artist), and with `only`, among those, in `order`. Ties go by
+/// name, A–Z.
+pub fn arrange(
+    albums: &[Album],
+    order: SortOrder,
+    query: &str,
+    only: Option<&HashSet<String>>,
+) -> Vec<usize> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut shown: Vec<usize> = (0..albums.len())
+        .filter(|&i| only.is_none_or(|only| only.contains(&albums[i].id)))
         .filter(|&i| {
             if terms.is_empty() {
                 return true;
@@ -320,7 +328,7 @@ mod tests {
             album("epsilon", "Abe", Some("2022-01-01T00:00:00Z"), Some(1980)),
         ];
         let names = |by: Sort, reversed: bool| {
-            arrange(&albums, SortOrder { by, reversed }, "")
+            arrange(&albums, SortOrder { by, reversed }, "", None)
                 .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()
@@ -339,9 +347,20 @@ mod tests {
         assert!(!SortOrder::from(Sort::Name).descending());
 
         // Every word must match, in name or artist, ignoring case.
-        let found = arrange(&albums, Sort::Name.into(), "polish al");
+        let found = arrange(&albums, Sort::Name.into(), "polish al", None);
         assert_eq!(found.iter().map(|&i| albums[i].name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
-        assert!(arrange(&albums, Sort::Name.into(), "nothing").is_empty());
+        assert!(arrange(&albums, Sort::Name.into(), "nothing", None).is_empty());
+
+        // Only favourites, searched and sorted as before.
+        let favourites = HashSet::from(["gamma".to_owned(), "delta".to_owned(), "Alpha".to_owned()]);
+        let only = |query: &str| {
+            arrange(&albums, Sort::Name.into(), query, Some(&favourites))
+                .iter()
+                .map(|&i| albums[i].name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(only(""), ["Alpha", "delta", "gamma"]);
+        assert_eq!(only("abe"), ["delta", "gamma"]);
     }
 
     #[test]
@@ -364,7 +383,7 @@ mod tests {
             album("Bare", "Abe", None, Some(2010)),
         ];
         let names = |by: Sort, reversed: bool| {
-            arrange(&albums, SortOrder { by, reversed }, "")
+            arrange(&albums, SortOrder { by, reversed }, "", None)
                 .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()

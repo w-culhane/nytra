@@ -571,7 +571,8 @@ async fn scenario() -> Result<(), String> {
     playback_error().await?;
     refresh_in_background().await?;
     sync_and_play(&places).await?;
-    offline().await?;
+    let real = offline().await?;
+    favourites(real).await?;
     settings_and_sign_out().await
 }
 
@@ -2321,7 +2322,9 @@ async fn fetch_cover(id: &str, size: u32, album: Option<&str>) -> Result<String,
 /// the downloaded album still opens, shows its cover from disk at every size
 /// (the cover cache emptied first, so only covers kept with downloads remain),
 /// plays from its files, and the library says Offline.
-async fn offline() -> Result<(), String> {
+/// Returns the session's own client, which it replaces with one that can't
+/// reach the server.
+async fn offline() -> Result<subsonic::Client, String> {
     use dioxus::prelude::*;
 
     let mut session = try_consume_context::<crate::Session>().ok_or("no session")?;
@@ -2343,7 +2346,8 @@ async fn offline() -> Result<(), String> {
         return Err("the downloaded album's cover wasn't kept".into());
     }
 
-    let mut login = session.peek().as_ref().ok_or("signed out")?.login().clone();
+    let real = session.peek().clone().ok_or("signed out")?;
+    let mut login = real.login().clone();
     login.server = "http://127.0.0.1:9".into();
     let dead = subsonic::Client::from_login(login).map_err(|e| e.to_string())?;
     session.set(Some(dead));
@@ -2434,7 +2438,142 @@ async fn offline() -> Result<(), String> {
     )
     .await?;
     println!("smoke:            {saved} album(s) saved");
-    shot("08b-offline-library").await
+    shot("08b-offline-library").await?;
+    Ok(real)
+}
+
+/// Refresh can be pressed: nothing is syncing.
+const CAN_REFRESH: &str = "document.querySelector(\"button[title='Refresh library']:not(:disabled)\") \
+    && !document.querySelector('.toolbar .sync-pill')";
+
+/// Waits up to `timeout` for `cond` on the offline library.
+async fn wait_store(
+    what: &str,
+    timeout: Duration,
+    cond: impl Fn() -> Result<bool, library::Error>,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    while !cond().map_err(|e| e.to_string())? {
+        if start.elapsed() > timeout {
+            return Err(format!("timed out waiting for {what}"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("smoke: {:>6} ms  {what}", start.elapsed().as_millis());
+    Ok(())
+}
+
+/// Favourites while the server can't be reached (as [`offline`] leaves it):
+/// a track's heart changes at once, the change is kept (through a Refresh
+/// that can't reach the server too) and sent once the server is back. Then
+/// the Favourites filter, and the heart changed back, online. Whatever
+/// happens, the song ends as it was on the server.
+async fn favourites(real: subsonic::Client) -> Result<(), String> {
+    use library::StarKind;
+    let lib = dir().ok_or("no smoke dir")?.join("library");
+    let store = library::Store::open(&lib, &lib.join("cache")).map_err(|e| e.to_string())?;
+    let album: String =
+        eval("return document.querySelector('.grid .card.album')?.dataset.album ?? '';").await?;
+    let song = store
+        .album(&album)
+        .map_err(|e| e.to_string())?
+        .ok_or("the album isn't saved")?
+        .song
+        .into_iter()
+        .next()
+        .ok_or("an album without songs")?;
+    let was = song.starred.is_some();
+    let result = favourites_offline_then_sent(&real, &store, &album, &song.id, was).await;
+    let restored = real.set_starred(StarKind::Song, &song.id, was).await;
+    result?;
+    restored.map_err(|e| format!("couldn't put the song back as it was: {e}"))
+}
+
+async fn favourites_offline_then_sent(
+    real: &subsonic::Client,
+    store: &library::Store,
+    album: &str,
+    song: &str,
+    was: bool,
+) -> Result<(), String> {
+    use dioxus::prelude::*;
+    use library::StarKind;
+    let mut session = try_consume_context::<crate::Session>().ok_or("no session")?;
+    let heart = "document.querySelector('.tracks tr:not(.disc) .row-favourite')";
+    let shows = |on: bool| format!("{heart}?.getAttribute('aria-pressed') === '{on}'");
+    let on_server = async || -> Result<bool, String> {
+        let a = real.album(album).await.map_err(|e| e.to_string())?;
+        Ok(a.song.iter().any(|s| s.id == song && s.starred.is_some()))
+    };
+    if on_server().await? != was {
+        return Err("the saved song's star doesn't match the server's".into());
+    }
+
+    click(&format!(".grid .card.album[data-album={album:?}]")).await?;
+    wait_for("the first track's heart, as saved", &shows(was)).await?;
+    click(".tracks tr:not(.disc) .row-favourite").await?;
+    wait_for("the heart changed at once, offline", &shows(!was)).await?;
+    wait_store("the change saved, to send", Duration::from_secs(5), || {
+        Ok(store.pending_star_count()? == 1 && store.is_starred(StarKind::Song, song)? != was)
+    })
+    .await?;
+    shot("09-favourite-offline").await?;
+
+    // A Refresh that can't reach the server sends nothing and loses nothing.
+    click("button.back").await?;
+    wait_until("Refresh, offline", SYNC_TIMEOUT, CAN_REFRESH).await?;
+    click("button[title='Refresh library']").await?;
+    wait_until("the Refresh to fail", SYNC_TIMEOUT, CAN_REFRESH).await?;
+    if store.pending_star_count().map_err(|e| e.to_string())? != 1 || on_server().await? != was {
+        return Err("a Refresh offline lost or sent the change".into());
+    }
+
+    // Back online, Refresh sends it before listing the library, and the
+    // listing keeps it.
+    session.set(Some(real.clone()));
+    // Refresh's handler takes the client as the toolbar last drew it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    click("button[title='Refresh library']").await?;
+    wait_store("the change sent, by Refresh", SYNC_TIMEOUT, || {
+        Ok(store.pending_star_count()? == 0)
+    })
+    .await?;
+    wait_until("the Refresh to finish", SYNC_TIMEOUT, CAN_REFRESH).await?;
+    if on_server().await? == was {
+        return Err("the server didn't get the change".into());
+    }
+    if store.is_starred(StarKind::Song, song).map_err(|e| e.to_string())? == was {
+        return Err("the Refresh undid the change".into());
+    }
+
+    // Only favourites: the album shows if its song is now starred.
+    eval::<bool>("document.activeElement?.blur(); return true;").await?;
+    press_shift("F").await?;
+    wait_for("the Favourites filter on", "document.querySelector('.favourites-only[aria-pressed=true]')").await?;
+    let card = format!("document.querySelector('.grid .card.album[data-album={album:?}]')");
+    if was {
+        wait_for("favourites without the album", &format!("!{card}")).await?;
+    } else {
+        wait_for("the album among favourites", &card).await?;
+    }
+    shot("09b-favourites-filter").await?;
+    press_shift("F").await?;
+    wait_for("all albums again", "document.querySelector('.favourites-only[aria-pressed=false]')").await?;
+
+    // Online, a change goes straight to the server.
+    click(&format!(".grid .card.album[data-album={album:?}]")).await?;
+    wait_for("the track's heart, as sent", &shows(!was)).await?;
+    click(".tracks tr:not(.disc) .row-favourite").await?;
+    wait_for("the heart changed back", &shows(was)).await?;
+    wait_store("the change saved and sent at once", Duration::from_secs(10), || {
+        Ok(store.is_starred(StarKind::Song, song)? == was && store.pending_star_count()? == 0)
+    })
+    .await?;
+    if on_server().await? != was {
+        return Err("the change back didn't reach the server".into());
+    }
+    click("button.back").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await
 }
 
 /// The scripted run: renders offscreen, captures each step, exits non-zero on failure.

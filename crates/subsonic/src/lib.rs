@@ -49,6 +49,11 @@ impl Error {
         matches!(self, Self::Api { code: 40..=44, .. })
     }
 
+    /// The server doesn't have what was asked for (Subsonic's error 70).
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Api { code: 70, .. })
+    }
+
     /// The server couldn't be reached at all (offline, DNS, refused, timed out),
     /// as opposed to answering with an error.
     pub fn is_unreachable(&self) -> bool {
@@ -366,6 +371,15 @@ impl Client {
     pub async fn scrobble(&self, song_id: &str, submission: bool) -> Result<()> {
         let sub = if submission { "true" } else { "false" };
         self.call::<serde_json::Value>("scrobble", None, &[("id", song_id), ("submission", sub)])
+            .await
+            .map(drop)
+    }
+
+    /// Stars (makes a favourite) or unstars a song, album or artist. Either
+    /// way it's idempotent: starring something starred changes nothing.
+    pub async fn set_starred(&self, kind: StarKind, id: &str, starred: bool) -> Result<()> {
+        let endpoint = if starred { "star" } else { "unstar" };
+        self.call::<serde_json::Value>(endpoint, None, &[(kind.param(), id)])
             .await
             .map(drop)
     }

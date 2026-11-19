@@ -7,7 +7,7 @@ use std::time::Duration;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use player::{Command, Entry, EntryId, Place, PlayerHandle, Track};
-use subsonic::Client;
+use subsonic::{Client, StarKind};
 
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server, load_album, to_tracks};
@@ -227,12 +227,22 @@ pub fn MenuLayer() -> Element {
     let toasts = use_context::<Toasts>();
     let queues = use_context::<Signal<Queues>>();
     let mut view = use_context::<Signal<crate::View>>();
+    let favourites = use_context::<crate::favourites::Favourites>();
     let (Some(Menu { x, y, target, picking }), Some(client)) = (menu(), session.read().clone()) else {
         return rsx! {};
     };
     let (name, album, from) = match &target {
         Target::Album { name, .. } => (name.clone(), true, false),
         Target::Tracks { name, from, .. } => (name.clone(), false, from.is_some()),
+    };
+    // An album or one song can be a favourite.
+    let favourite = match &target {
+        Target::Album { id, .. } => Some((StarKind::Album, id.clone(), None)),
+        Target::Tracks { tracks, .. } if tracks.len() == 1 => {
+            let song = &tracks[0].song;
+            Some((StarKind::Song, song.id.clone(), song.album_id.clone()))
+        }
+        Target::Tracks { .. } => None,
     };
     let item = move |act: Act| {
         let (client, player, target) = (client.clone(), player.clone(), target.clone());
@@ -274,6 +284,12 @@ pub fn MenuLayer() -> Element {
     } else {
         (4, 0)
     };
+    // Below the queue items: a separator and the favourite item.
+    let (items, seps) = match favourite {
+        Some(_) if !picking => (items + 1, seps + 1),
+        _ => (items, seps),
+    };
+    let starred = favourite.as_ref().is_some_and(|(kind, id, _)| favourites.has(*kind, id));
     let height = items * ITEM_H + seps * SEP_H + MENU_BORDER;
     let focus = |e: MountedEvent| async move {
         _ = e.set_focus(true).await;
@@ -377,6 +393,19 @@ pub fn MenuLayer() -> Element {
                     button { class: "menu-item new-queue-item", role: "menuitem",
                         onclick: item(Act::Add(Dest::New)),
                         span { class: "menu-item-text", "Add to new queue" }
+                    }
+                }
+                if let Some((kind, id, album)) = favourite {
+                    div { class: "menu-sep", role: "separator" }
+                    button { class: "menu-item favourite-item", role: "menuitem",
+                        onclick: move |_| {
+                            menu.set(None);
+                            crate::favourites::toggle(kind, id.clone(), album.clone());
+                        },
+                        span { class: "menu-item-text",
+                            if starred { "Remove from favourites" } else { "Add to favourites" }
+                        }
+                        span { class: "menu-item-key", "f" }
                     }
                 }
             }

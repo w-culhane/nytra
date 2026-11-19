@@ -432,6 +432,13 @@ pub async fn sync_metadata(
     if let Ok(report) = &result {
         catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
     }
+    // The sync sent any favourites waiting, and may have brought others.
+    if let (Some(favourites), Some(offline)) = (
+        try_consume_context::<crate::favourites::Favourites>(),
+        try_consume_context::<Offline>(),
+    ) {
+        crate::favourites::reload(favourites, offline).await;
+    }
     Some(result)
 }
 
@@ -586,7 +593,8 @@ const SAVED_BADGES_EVERY: std::time::Duration = std::time::Duration::from_secs(3
 const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// While the server is unreachable, pings it now and then and clears the
-/// Offline state once it answers. (Nothing is synced: that's Refresh's job.)
+/// Offline state once it answers, then sends the favourites changed meanwhile.
+/// (Nothing else is synced: that's Refresh's job.)
 pub async fn watch_reconnect(client: Client, mut server: Server) {
     loop {
         tokio::time::sleep(RECONNECT_EVERY).await;
@@ -597,6 +605,13 @@ pub async fn watch_reconnect(client: Client, mut server: Server) {
             Ok(()) => {
                 tracing::info!("server reachable again");
                 server.unreachable.set(false);
+                if let (Some(favourites), Some(offline)) = (
+                    try_consume_context::<crate::favourites::Favourites>(),
+                    try_consume_context::<Offline>(),
+                ) && *favourites.waiting.peek() > 0
+                {
+                    crate::favourites::send(client.clone(), offline, server, favourites).await;
+                }
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }
@@ -655,11 +670,19 @@ pub async fn load_album(
             if let Some(mut server) = server {
                 server.unreachable.set(false);
             }
-            if let Some(store) = offline.store()
-                && let Err(e) = store.save_album(&album)
-            {
-                tracing::warn!("couldn't save album: {e}");
-            }
+            // As saved: with any favourites changed here and not sent yet.
+            let album = match offline.store() {
+                Some(store) => match store.save_album(&album).and_then(|()| store.album(id)) {
+                    Ok(Some(saved)) => saved,
+                    Ok(None) => album,
+                    Err(e) => {
+                        tracing::warn!("couldn't save album: {e}");
+                        album
+                    }
+                },
+                None => album,
+            };
+            crate::favourites::note_album(&album);
             Ok(album)
         }
         Err(e) => {

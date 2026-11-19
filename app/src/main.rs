@@ -1,6 +1,7 @@
 mod account;
 mod album;
 mod catalog;
+mod favourites;
 mod icons;
 mod keys;
 mod look;
@@ -107,6 +108,8 @@ pub struct Library {
     pub order: catalog::SortOrder,
     /// Non-empty → only albums matching every word.
     pub query: String,
+    /// Only favourites: albums starred, or with a starred song.
+    pub favourites: bool,
 }
 
 /// UI-side mirror of player state, fed by player events.
@@ -256,6 +259,8 @@ fn App() -> Element {
     use_context_provider(|| queue::Menus(Signal::new(None)));
     use_context_provider(|| queue::Toasts(Signal::new(None)));
     use_context_provider(|| queue::QueueOpen(Signal::new(false)));
+    // Here, not in the signed-in shell, for the right-click menus above it.
+    use_context_provider(favourites::Favourites::new);
     use_context_provider(|| now_playing::NowPlayingOpen(Signal::new(false)));
     // However the window closes, the queue and its position are saved first.
     dioxus::desktop::use_wry_event_handler(|event, _| {
@@ -273,6 +278,7 @@ fn App() -> Element {
         Signal::new(Library {
             order: catalog::SortOrder::default(),
             query: String::new(),
+            favourites: false,
         })
     });
 

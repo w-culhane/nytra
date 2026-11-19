@@ -7,10 +7,11 @@ use std::time::Duration;
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use player::{Command, PlaybackState, Repeat, Track};
-use subsonic::{Client, Credentials, Song};
+use subsonic::{Client, Credentials, Song, StarKind};
 
 use crate::album;
 use crate::catalog::{self, Catalog};
+use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::queue::{Target, use_menus};
 use crate::volume::Volume;
@@ -350,6 +351,7 @@ pub fn Shell() -> Element {
         let client = client.clone();
         || spawn(catalog::load(client, catalog, popups))
     });
+    crate::favourites::use_favourites(client.clone(), offline.clone(), server);
     crate::now_playing::use_cover_prefetch(client.clone(), offline.clone());
     #[cfg(target_os = "linux")]
     crate::mpris::use_cover_art(offline.clone());
@@ -381,7 +383,7 @@ pub fn Shell() -> Element {
 #[component]
 fn LibraryToolbar() -> Element {
     let mut library = use_context::<Signal<Library>>();
-    let Library { order, query } = library();
+    let Library { order, query, favourites } = library();
     // A new order starts from the top, as soltra's.
     let mut set_order = move |o: catalog::SortOrder| {
         library.write().order = o;
@@ -396,7 +398,7 @@ fn LibraryToolbar() -> Element {
                 on_input: move |q| library.write().query = q,
             }
             // The order, and its direction (soltra's toggle: the arrow shows
-            // which way it runs; hover says so in words).
+            // which way it runs; hover says so in words); then the filter.
             div { class: "sort",
                 Dropdown {
                     class: "sort-by",
@@ -409,6 +411,16 @@ fn LibraryToolbar() -> Element {
                     aria_label: "Reverse the order ({direction})",
                     onclick: move |_| set_order(catalog::SortOrder { reversed: !order.reversed, ..order }),
                     Svg { icon: if order.descending() { Icon::SortDescending } else { Icon::SortAscending } }
+                }
+                // Only favourites (pressed while on).
+                button { class: "icon-button toggle favourites-only",
+                    title: if favourites { "Showing favourites only (F)" } else { "Show favourites only (F)" },
+                    aria_pressed: "{favourites}",
+                    onclick: move |_| {
+                        library.write().favourites = !favourites;
+                        _ = dioxus::document::eval("document.querySelector('main.page')?.scrollTo(0, 0);");
+                    },
+                    Svg { icon: Icon::Heart }
                 }
             }
         }
@@ -505,6 +517,7 @@ fn OfflineSettings() -> Element {
     let sync = use_context::<LibrarySync>();
     let server = use_context::<Server>();
     let catalog = use_context::<Signal<Catalog>>();
+    let waiting = (use_context::<Favourites>().waiting)();
     use_hook({
         let offline = offline.clone();
         // While a sync runs, it keeps the figures current itself.
@@ -635,6 +648,15 @@ fn OfflineSettings() -> Element {
             div { class: "sync-details",
                 p { class: "sync-status muted", title: "{status}", "{status}" }
                 p { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
+                if waiting > 0 {
+                    p { class: "favourites-waiting muted",
+                        if waiting == 1 {
+                            "1 change to your favourites waiting to be sent"
+                        } else {
+                            "{count(waiting)} changes to your favourites waiting to be sent"
+                        }
+                    }
+                }
                 div { class: "sync-tracks",
                     for (slot, track) in slots {
                         div { key: "{slot}", class: "sync-track",
@@ -843,13 +865,16 @@ fn AlbumGrid() -> Element {
     let saved = (use_context::<LibrarySync>().saved)();
     let offline_now = (use_context::<Server>().unreachable)();
     let menus = use_menus();
+    let starred = use_context::<Favourites>().starred;
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
-            catalog::arrange(albums, l.order, &l.query)
+            let only = l.favourites.then(|| crate::favourites::albums(&starred.read()));
+            catalog::arrange(albums, l.order, &l.query, only.as_ref())
         }
         _ => Vec::new(),
     });
+    let starred = starred();
 
     let albums = match catalog() {
         Catalog::Loading { done, total } => return rsx! { LibraryLoading { done, total } },
@@ -866,7 +891,12 @@ fn AlbumGrid() -> Element {
         Catalog::Ready(albums) => albums,
     };
     if order.read().is_empty() {
-        return rsx! { p { class: "empty muted", "No albums found." } };
+        let none = if library.read().favourites && library.read().query.trim().is_empty() {
+            "No favourites yet. Add albums and songs with their ♥ buttons, or f."
+        } else {
+            "No albums found."
+        };
+        return rsx! { p { class: "empty muted", "{none}" } };
     }
 
     rsx! {
@@ -910,6 +940,7 @@ fn AlbumGrid() -> Element {
                         div { class: "title", title: "{album.name}", "{album.name}" }
                         div { class: "muted byline",
                             span { {album.artist.clone().unwrap_or_default()} }
+                            if starred.albums.contains(&album.id) { FavouriteBadge {} }
                             if saved.contains(&album.id) { SavedBadge {} }
                         }
                     }
@@ -1067,7 +1098,7 @@ fn AlbumDetail(id: String) -> Element {
         if n == 1 { "track" } else { "tracks" },
         album::length(a.album.duration, n),
     ));
-    let columns = if artist_column { 5 } else { 4 };
+    let columns = if artist_column { 6 } else { 5 };
 
     // Side by side: the release on the left stays put while the tracks scroll.
     rsx! {
@@ -1120,6 +1151,8 @@ fn AlbumDetail(id: String) -> Element {
                             Svg { icon: Icon::AddToQueue }
                             "Add to queue"
                         }
+                        FavouriteButton { kind: StarKind::Album, id: a.album.id.clone(),
+                            class: "icon-button favourite-album" }
                     }
                 }
             }
@@ -1131,6 +1164,7 @@ fn AlbumDetail(id: String) -> Element {
                         col { class: "num" }
                         col { class: "title" }
                         if artist_column { col { class: "artist" } }
+                        col { class: "fav" }
                         col { class: "saved" }
                         col { class: "dur" }
                     }
@@ -1144,6 +1178,7 @@ fn AlbumDetail(id: String) -> Element {
                             TrackRow { key: "{s.id}",
                                 index: i,
                                 song: s.clone(),
+                                album_id: a.album.id.clone(),
                                 guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
                                 artist_column,
                                 playing: playing_id.as_deref() == Some(s.id.as_str()),
@@ -1201,6 +1236,7 @@ fn TrackRow(
     /// Its place in the album, which the keyboard's selection names.
     index: usize,
     song: Song,
+    album_id: String,
     guest: Option<String>,
     artist_column: bool,
     playing: bool,
@@ -1235,6 +1271,10 @@ fn TrackRow(
             }
             if artist_column {
                 td { class: "muted artist", {song.artist.clone().unwrap_or_default()} }
+            }
+            td { class: "fav",
+                FavouriteButton { kind: StarKind::Song, id: song.id.clone(), album: Some(album_id),
+                    class: "row-favourite" }
             }
             td { class: "saved", if saved { SavedBadge {} } }
             td { class: "muted dur",
@@ -1340,6 +1380,8 @@ fn NowPlayingBar() -> Element {
                             }
                         }
                     }
+                    FavouriteButton { kind: StarKind::Song, id: t.song.id.clone(), album: t.song.album_id.clone(),
+                        class: "icon-button flat np-favourite" }
                 }
             }
             div { class: "np-center",

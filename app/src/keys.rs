@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use player::{Command as Player, Place, PlayerHandle, Repeat as Mode};
 use serde::Deserialize;
-use subsonic::Client;
+use subsonic::{Client, StarKind};
 
 use crate::catalog::{self, Catalog};
 use crate::icons::{Icon, Svg};
@@ -44,6 +44,11 @@ pub enum Command {
     AddToNewQueue,
     /// The selection's right-click menu (which can add to any queue).
     QueueMenu,
+    /// Star or unstar the selection (an album, or a track), or in the now
+    /// playing view, the song playing.
+    Favourite,
+    /// Show only favourite albums in the grid, or all of them again.
+    FavouritesOnly,
     /// The song selected in the queue panel: play it, remove it, move it.
     PlaySong,
     RemoveSong,
@@ -182,6 +187,8 @@ pub struct State {
     pub popup: bool,
     pub album_selected: bool,
     pub track_selected: bool,
+    /// The grid shows only favourites.
+    pub favourites_only: bool,
 }
 
 impl State {
@@ -253,7 +260,10 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (MoveSongUp, "K", "Move selected song up"),
         ]),
         // The view covers the page, so only it scrolls.
-        _ if s.now_playing => c.extend(scroll),
+        _ if s.now_playing => {
+            c.extend(scroll);
+            c.push((Favourite, "f", "Favourite / unfavourite this song"));
+        }
         Page::Albums if s.albums => {
             c.extend([
                 (Left, "h / ←", "Select left"),
@@ -273,11 +283,21 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (PlayNext, "A", "Play selected album next"),
                     (AddToNewQueue, "", "Add selected album to a new queue"),
                     (QueueMenu, MENU_KEYS, "Queue options for selected album"),
+                    (Favourite, "f", "Favourite / unfavourite selected album"),
                 ]);
             }
             c.extend([
                 (Sort, "s", "Next sort order"),
                 (ReverseSort, "S", "Reverse sort order"),
+                (
+                    FavouritesOnly,
+                    "F",
+                    if s.favourites_only {
+                        "Show all albums"
+                    } else {
+                        "Show favourites only"
+                    },
+                ),
             ]);
         }
         Page::Albums => {}
@@ -297,12 +317,14 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (PlayNext, "A", "Play selected track next"),
                     (AddToNewQueue, "", "Add selected track to a new queue"),
                     (QueueMenu, MENU_KEYS, "Queue options for selected track"),
+                    (Favourite, "f", "Favourite / unfavourite selected track"),
                 ]);
             } else {
                 c.extend([
                     (AddToQueue, "a", "Add album to queue"),
                     (PlayNext, "A", "Play album next"),
                     (AddToNewQueue, "", "Add album to a new queue"),
+                    (Favourite, "f", "Favourite / unfavourite album"),
                 ]);
             }
             c.extend([
@@ -488,6 +510,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "K" if s.queue_song => Some(MoveSongUp),
             "a" => Some(AddToQueue),
             "A" => Some(PlayNext),
+            "f" => Some(Favourite),
+            "F" => Some(FavouritesOnly),
             "[" => Some(PreviousQueue),
             "]" => Some(NextQueue),
             "D" => Some(RemoveQueue),
@@ -668,6 +692,7 @@ impl Ctx {
             popup: get!(self.popups).is_some(),
             album_selected: selection.album.is_some(),
             track_selected: selection.track.is_some(),
+            favourites_only: get!(self.library).favourites,
         }
     }
 
@@ -712,6 +737,30 @@ impl Ctx {
         }
     }
 
+    /// Track `i` of album `id`, saying why not if it can't be loaded.
+    async fn track(&self, id: &str, i: usize) -> Option<(subsonic::Song, Offline)> {
+        let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+        match crate::offline::load_album(&self.client, &offline, Some(self.server), id).await {
+            Ok(mut a) => (i < a.song.len()).then(|| (a.song.swap_remove(i), offline)),
+            Err(e) => {
+                crate::show_popup(self.popups, crate::Popup::load("Couldn't load this album", &e));
+                None
+            }
+        }
+    }
+
+    /// Stars or unstars `pick`.
+    async fn favourite(self, pick: Pick) {
+        match pick {
+            Pick::Album(id) => crate::favourites::toggle(StarKind::Album, id, None),
+            Pick::Track(id, i) => {
+                if let Some((song, _)) = self.track(&id, i).await {
+                    crate::favourites::toggle(StarKind::Song, song.id, Some(id));
+                }
+            }
+        }
+    }
+
     /// Adds `pick` to `dest`, or with `None`, opens its menu at the selection
     /// (as right-clicking it would).
     async fn add(self, pick: Pick, dest: Option<Dest>) {
@@ -727,22 +776,11 @@ impl Ctx {
                 }
             }
             Pick::Track(id, i) => {
-                let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
-                let album = crate::offline::load_album(&self.client, &offline, Some(self.server), &id).await;
-                let album = match album {
-                    Ok(a) => a,
-                    Err(e) => {
-                        return crate::show_popup(
-                            self.popups,
-                            crate::Popup::load("Couldn't load this album", &e),
-                        );
-                    }
-                };
-                let Some(song) = album.song.get(i) else {
+                let Some((song, offline)) = self.track(&id, i).await else {
                     return;
                 };
                 Target::Tracks {
-                    tracks: crate::offline::to_tracks(&self.client, &offline, std::slice::from_ref(song)),
+                    tracks: crate::offline::to_tracks(&self.client, &offline, std::slice::from_ref(&song)),
                     name: song.title.clone(),
                     from: Some(crate::queue::InAlbum { album: id, index: i }),
                 }
@@ -903,6 +941,21 @@ impl Ctx {
                     _ => None,
                 };
                 spawn(self.clone().add(pick, dest));
+            }
+            Favourite if state.now_playing => {
+                if let Some(t) = self.np.peek().track.clone() {
+                    crate::favourites::toggle(StarKind::Song, t.song.id, t.song.album_id);
+                }
+            }
+            Favourite => {
+                if let Some(pick) = self.pick(&state, &selection) {
+                    spawn(self.clone().favourite(pick));
+                }
+            }
+            FavouritesOnly => {
+                let only = library.peek().favourites;
+                library.write().favourites = !only;
+                js("document.querySelector('main.page')?.scrollTo(0, 0);");
             }
             PlaySong | RemoveSong | MoveSongDown | MoveSongUp => {
                 let Some(id) = selection.entry else {
@@ -1531,6 +1584,60 @@ mod tests {
         // Off the queue, Enter and the capitals are the page's again.
         assert_eq!(routes(&press("Enter"), &grid()), Action::Run(Open));
         assert_eq!(routes(&press("K"), &grid()), Action::Nothing);
+    }
+
+    #[test]
+    fn favourites_where_there_is_something_to_star() {
+        let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
+        let s = grid();
+        assert_eq!(routes(&press("f"), &s), Action::Run(Favourite));
+        assert_eq!(routes(&press("F"), &s), Action::Run(FavouritesOnly));
+        // Ctrl+F is still search.
+        let ctrl = Stroke {
+            ctrl: true,
+            ..press("f")
+        };
+        assert_eq!(routes(&ctrl, &s), Action::Run(Search));
+        // The grid needs a selection; the filter doesn't.
+        assert!(!has(&s, Favourite) && has(&s, FavouritesOnly));
+        let selected = State {
+            album_selected: true,
+            ..grid()
+        };
+        assert!(has(&selected, Favourite));
+        let label = |s: &State| {
+            commands(s)
+                .into_iter()
+                .find(|e| e.0 == FavouritesOnly)
+                .map(|e| e.2)
+        };
+        assert_eq!(label(&s), Some("Show favourites only"));
+        let only = State {
+            favourites_only: true,
+            ..grid()
+        };
+        assert_eq!(label(&only), Some("Show all albums"));
+        // An album page has its album, or the selected track.
+        let album = State {
+            page: Page::Album,
+            ..grid()
+        };
+        assert!(has(&album, Favourite) && !has(&album, FavouritesOnly));
+        // Now playing: the song playing; not in the queue panel.
+        let np = State {
+            now_playing: true,
+            playing: true,
+            ..grid()
+        };
+        assert!(has(&np, Favourite) && !has(&np, FavouritesOnly));
+        let queue = State {
+            queue_open: true,
+            queue_song: true,
+            playing: true,
+            ..grid()
+        };
+        assert!(!has(&queue, Favourite));
+        assert!(help_rows(&grid()).contains(&("F", "Show favourites only")));
     }
 
     #[test]

@@ -31,7 +31,8 @@ Keyboard shortcuts follow soltra's: `?` (or the toolbar's help button) lists
 the ones that apply where you are, and `:` opens a command palette. hjkl or the
 arrows move through the albums (j/k through an album's tracks), Enter opens or
 plays, Space plays and pauses, Esc goes back. `a` / `A` add the selection to
-the queue / play it next. `w` opens the queue panel and selects the current
+the queue / play it next; `f` adds it to (or removes it from) your favourites,
+and `F` shows only favourite albums. `w` opens the queue panel and selects the current
 song, where j/k move through it, J/K move a song, x removes one and Enter plays
 one; with the panel open, `[` / `]` switch queues. They're defined once, in `app/src/keys.rs`.
 
@@ -110,6 +111,11 @@ offline. Pass `--nocheck` to skip tests and desktop metadata validation.
       the server; already-Opus and small lossy files kept as they are), with covers.
       Settings shows the size on disk of the estimated total; offline, songs not
       synced yet are dimmed
+- [x] Favourite songs and albums (the server's stars): hearts on the album page,
+      tracks and now playing, in right-click menus, and a filter for the album grid
+      (albums starred or with a starred song). Changes show at once, are saved with
+      the offline library, and reach the server when it can be reached (straight
+      away, on reconnecting, or before a Refresh lists the library)
 - [ ] Sync controls (bitrate, pause, delete the offline copy)
 - [x] MPRIS desktop media controls on Linux
 - [ ] Scrobbling, artists/playlists, virtualized grid

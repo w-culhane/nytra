@@ -211,6 +211,7 @@ input:focus-visible { outline: none; }
    holds still, and beside it its direction (soltra's). */
 .sort { display: flex; gap: 2px; }
 .sort-by { width: 150px; }
+.sort .favourites-only { margin-left: 4px; }
 
 /* The page, and the queue panel beside it when open. */
 .workspace { flex: 1; min-height: 0; display: flex; gap: var(--section); }
@@ -446,8 +447,10 @@ input:focus-visible { outline: none; }
   background: color-mix(in srgb, var(--bg) var(--wash-safe-fade, 93%), transparent); }
 .album-tracks { background: color-mix(in srgb, var(--panel) var(--album-panel-opacity), transparent); }
 /* Two equal halves, edge to edge with the cover. */
-.album-info .actions { display: grid; grid-template-columns: 1fr 1fr; padding-top: 2px; }
-.album-info .actions .enqueue-album { grid-column: 1 / -1; }
+/* Play and Shuffle, then Add to queue and the album's heart (square). */
+.album-info .actions { display: grid; grid-template-columns: 1fr 1fr auto; padding-top: 2px; }
+.album-info .actions .shuffle-album { grid-column: 2 / -1; }
+.album-info .actions .enqueue-album { grid-column: 1 / 3; }
 @media (max-width: 899px) {
   .album-page { flex: none; flex-direction: column; }
   .album-side { width: auto; overflow: visible; flex-direction: row; gap: 20px; }
@@ -508,6 +511,7 @@ input:focus-visible { outline: none; }
 .tracks col.artist { width: 40%; }
 .tracks col.dur { width: 80px; }
 .tracks col.num { width: 40px; }
+.tracks col.fav { width: 30px; }
 .tracks col.saved { width: 22px; }
 .tracks td.saved { padding: 0; text-align: center; }
 .tracks td.saved .saved-badge { vertical-align: middle; }
@@ -739,3 +743,24 @@ kbd { font: inherit; }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:first-child { box-shadow: inset 2px 2px var(--accent), inset 0 -2px var(--accent); }
 :is(.tracks tr:focus-visible, .keyboard .tracks tr:focus) td:last-child { box-shadow: inset -2px 2px var(--accent), inset 0 -2px var(--accent); }
+
+/* ---- Favourites -------------------------------------------------------- */
+/* A heart: an outline, filled in the accent colour while starred. */
+.favourite.starred, .icon-button.flat.favourite.starred:hover:not(:disabled) { color: var(--accent); }
+.favourite.starred .icon { fill: currentColor; }
+.favourites-only[aria-pressed="true"] .icon { fill: currentColor; }
+/* On album cards, beside the artist: starred albums. */
+.favourite-badge { display: inline-flex; flex: none; color: var(--accent); }
+.favourite-badge .icon { width: 13px; height: 13px; fill: currentColor; }
+/* Track rows: shown on hover (or selected) until starred, then always. */
+.tracks td.fav { padding: 0; text-align: center; }
+.row-favourite { visibility: hidden; width: 24px; height: 24px; padding: 0; vertical-align: middle;
+  background: transparent; color: var(--muted); }
+.row-favourite .icon { width: 15px; height: 15px; }
+.row-favourite:hover:not(:disabled) { color: var(--accent); }
+:is(.tracks tr:hover, .tracks tr:focus) .row-favourite, .row-favourite.starred { visibility: visible; }
+/* The now playing view: beside the title, at its first line. */
+.np-view-title-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.np-view-title-row .np-view-title { flex: 1; min-width: 0; }
+.np-view-favourite { margin-top: clamp(2px, 0.6vw, 6px); }
+.np-view-favourite .icon { width: 22px; height: 22px; }

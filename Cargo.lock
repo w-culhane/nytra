@@ -2901,6 +2901,7 @@ dependencies = [
  "futures-util",
  "md5",
  "rusqlite",
+ "serde",
  "serde_json",
  "subsonic",
  "thiserror 2.0.21",

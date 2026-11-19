@@ -35,6 +35,43 @@ impl AlbumListType {
     }
 }
 
+/// What can be starred (made a favourite): each is starred on its own, so
+/// starring an album doesn't star its songs, nor the reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StarKind {
+    Song,
+    Album,
+    Artist,
+}
+
+impl StarKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Song => "song",
+            Self::Album => "album",
+            Self::Artist => "artist",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "song" => Some(Self::Song),
+            "album" => Some(Self::Album),
+            "artist" => Some(Self::Artist),
+            _ => None,
+        }
+    }
+
+    /// The `star` / `unstar` parameter that names one.
+    pub(crate) fn param(self) -> &'static str {
+        match self {
+            Self::Song => "id",
+            Self::Album => "albumId",
+            Self::Artist => "artistId",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Artist {

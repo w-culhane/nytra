@@ -135,7 +135,12 @@ pub fn NowPlayingView() -> Element {
                 }
                 div { class: "np-view-side",
                     div { class: "np-view-song",
-                        h1 { class: "np-view-title", title: "{song.title}", "{song.title}" }
+                        div { class: "np-view-title-row",
+                            h1 { class: "np-view-title", title: "{song.title}", "{song.title}" }
+                            crate::favourites::FavouriteButton { kind: library::StarKind::Song,
+                                id: song.id.clone(), album: song.album_id.clone(),
+                                class: "icon-button flat np-view-favourite" }
+                        }
                         div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
                         if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
                             button { class: "link np-view-album", title: "Open the album",
