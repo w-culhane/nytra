@@ -338,6 +338,7 @@ pub fn Shell() -> Element {
         })
     });
     let sync = use_context_provider(LibrarySync::new);
+    use_hook(|| crate::smoke::register_shell(sync));
     use_context_provider(|| Background(dioxus::core::current_scope_id()));
     use_hook({
         let offline = offline.clone();

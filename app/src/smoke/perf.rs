@@ -12,6 +12,12 @@
 //!
 //!   NYTRA_SMOKE_PERF=1 NYTRA_SMOKE_SYNC_LIMIT=60 NYTRA_SMOKE_TIMEOUT=400 \
 //!     RUST_LOG=info,library::lock=debug scripts/with-env.sh scripts/smoke.sh perf
+//!
+//! `NYTRA_SMOKE_PERF=scroll` only scrolls the grid; `NYTRA_SMOKE_PERF=grid`
+//! measures the album grid at larger library sizes (see [`grid`]):
+//!
+//!   NYTRA_SMOKE_PERF=grid NYTRA_SMOKE_ALBUMS=5000,20000 NYTRA_SMOKE_TIMEOUT=500 \
+//!     RUST_LOG=warn scripts/with-env.sh scripts/smoke.sh grid
 
 use std::time::{Duration, Instant};
 
@@ -146,8 +152,232 @@ async fn scroll_only() -> Result<(), String> {
     Ok(())
 }
 
+/// `NYTRA_SMOKE_PERF=grid`: how the album grid copes as the library grows.
+/// After the real library, it's repeated up to each size in
+/// `NYTRA_SMOKE_ALBUMS` (comma-separated; default 5000,20000): copies with
+/// new ids and the same names and covers. At each size:
+///
+/// - showing the grid (coming back from Settings: every card made anew);
+/// - searching ("e", most albums still match) and clearing the search;
+/// - reversing the order (every card moves), and back;
+/// - an album's saved badge appearing (as during a file sync);
+/// - scrolling, from halfway down;
+/// - memory, this process and WebKit's.
+///
+/// Times run from the change to the first frame after the page last
+/// changed. Copies can't be opened (their ids are made up).
+async fn grid() -> Result<(), String> {
+    use crate::catalog::Catalog;
+    use dioxus::prelude::{ReadableExt, WritableExt};
+    use std::sync::Arc;
+
+    wait_for("login form", "document.querySelector('.login form')").await?;
+    click(".login button[type=submit]").await?;
+    wait_for("album grid", "document.querySelector('.grid .card.album')").await?;
+    wait_until("first metadata sync done", SYNC_TIMEOUT, NO_SYNC).await?;
+    let shell = super::shell()?;
+    let real = shell
+        .run(|s| match &*s.catalog.peek() {
+            Catalog::Ready(albums) => Some(Arc::clone(albums)),
+            _ => None,
+        })
+        .ok_or("library not shown")?;
+    let sizes: Vec<usize> = std::env::var("NYTRA_SMOKE_ALBUMS")
+        .unwrap_or_else(|_| "5000,20000".into())
+        .split(',')
+        .map(|n| n.trim().parse().map_err(|_| format!("NYTRA_SMOKE_ALBUMS: bad size {n:?}")))
+        .collect::<Result<_, _>>()?;
+    eval::<bool>(SETTLE_JS).await?;
+    for n in std::iter::once(real.len()).chain(sizes) {
+        // Away from the grid, so the new library makes it whole.
+        click("button[title=Settings]").await?;
+        wait_for("Settings", "document.querySelector('.offline-settings')").await?;
+        let albums: Vec<subsonic::Album> = (0..n)
+            .map(|i| {
+                let mut a = real[i % real.len()].clone();
+                if i >= real.len() {
+                    a.id = format!("{}~{}", a.id, i / real.len());
+                }
+                a
+            })
+            .collect();
+        shell.run(|mut s| s.catalog.set(Catalog::Ready(Arc::new(albums))));
+        let rss_before = rss_mb();
+
+        const COUNT: &str = "document.querySelectorAll('.grid .card.album').length";
+        const SEARCH: &str = "const i = document.querySelector('.toolbar .search input'); \
+             i.value = Q; i.dispatchEvent(new Event('input', { bubbles: true }));";
+        const FIRST: &str = "document.querySelector('.grid .card.album')?.dataset.album";
+        let show = settle(
+            "document.querySelector(\"button[title=Settings]\").click()",
+            &format!("{COUNT} === {n}"),
+        )
+        .await?;
+        let search = settle(&SEARCH.replace("Q", "'e'"), &format!("{COUNT} !== {n}")).await?;
+        let shown = eval::<f64>(&format!("return {COUNT};")).await?;
+        let clear = settle(&SEARCH.replace("Q", "''"), &format!("{COUNT} === {n}")).await?;
+        let mut sort = Vec::new();
+        for _ in 0..2 {
+            let first = eval::<String>(&format!("return {FIRST};")).await?;
+            sort.push(
+                settle(
+                    "document.querySelector('.sort-direction').click()",
+                    &format!("{FIRST} !== {}", serde_json::to_string(&first).unwrap_or_default()),
+                )
+                .await?,
+            );
+        }
+        let badge = saved_badge(shell).await?;
+        let scroll = scroll_from_middle().await?;
+        println!("perf: --- {n} albums");
+        println!("perf: show grid              {show:>7.1} ms");
+        println!("perf: search \"e\" ({shown:.0} shown) {search:>7.1} ms");
+        println!("perf: clear search           {clear:>7.1} ms");
+        println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
+        println!("perf: a saved badge appears  {badge:>7.1} ms");
+        println!("perf: scroll                 {scroll}");
+        println!("perf: memory (MB)            before showing {rss_before}, now {}", rss_mb());
+    }
+    Ok(())
+}
+
+/// `window.__settle(act, cond)`: runs `act`, waits for `cond`, then for the
+/// page to stop changing; `window.__settled` is then the first frame after
+/// its last change (`performance.now()`), or -1 if `cond` never came true.
+/// Started without awaiting it, and read separately: an eval whose result
+/// is lost (WORKAROUND(dioxus-eval-gc) in smoke.rs) can't be run again, as
+/// it acts.
+const SETTLE_JS: &str = "window.__settle = async (act, cond) => { \
+    window.__settled = null; \
+    let last = performance.now(); \
+    const mo = new MutationObserver(() => { last = performance.now(); }); \
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true }); \
+    const frame = () => new Promise(r => requestAnimationFrame(r)); \
+    const t0 = performance.now(); \
+    act(); \
+    while (!cond()) { \
+        await frame(); \
+        if (performance.now() - t0 > 60000) { mo.disconnect(); window.__settled = -1; return; } } \
+    let quiet = 0, at = performance.now(); \
+    while (quiet < 3) { \
+        const before = last; await frame(); \
+        if (last !== before) quiet = 0; else if (quiet++ === 0) at = performance.now(); } \
+    mo.disconnect(); window.__settled = at; }; \
+    return true;";
+
+/// Starts `window.__settle` and returns when the page settled
+/// (`performance.now()`).
+async fn settled(act: &str, cond: &str) -> Result<f64, String> {
+    let js = format!(
+        "window.__settled = null; window.__settle(() => {{ {act} }}, () => ({cond})); return true;"
+    );
+    // Not retried (it acts); a lost result means it ran.
+    match dioxus::document::eval(&js).join::<bool>().await {
+        Ok(_) | Err(dioxus::document::EvalError::Finished) => {}
+        Err(e) => return Err(format!("eval: {e}")),
+    }
+    settled_result(cond).await
+}
+
+/// Milliseconds from `act` to the page settling with `cond` true.
+async fn settle(act: &str, cond: &str) -> Result<f64, String> {
+    let t0 = eval::<f64>("return performance.now();").await?;
+    // `act` runs inside __settle; its own start is a moment after t0.
+    Ok(settled(act, cond).await? - t0)
+}
+
+/// Marks the first album in view as saved, as a file sync does, and waits
+/// for its badge; then unmarks it. From just before the change.
+async fn saved_badge(shell: super::ShellSignals) -> Result<f64, String> {
+    use dioxus::prelude::{ReadableExt, WritableExt};
+    let id = eval::<String>(
+        "return [...document.querySelectorAll('.grid .card.album')] \
+             .find(c => !c.querySelector('.saved-badge'))?.dataset.album ?? '';",
+    )
+    .await?;
+    if id.is_empty() {
+        return Err("every album is saved".into());
+    }
+    let card = format!(
+        "document.querySelector('.grid .card[data-album=' + CSS.escape({}) + '] .saved-badge')",
+        serde_json::to_string(&id).map_err(|e| e.to_string())?
+    );
+    let was = shell.run(|s| s.saved.peek().clone());
+    let mut with = (*was).clone();
+    with.insert(id);
+    // Watches first (doing nothing; it can be run again), then changes the
+    // set from here.
+    eval::<bool>(&format!(
+        "window.__settled = null; window.__settle(() => {{}}, () => !!{card}); return true;"
+    ))
+    .await?;
+    let start = eval::<f64>("return performance.now();").await?;
+    shell.run(|mut s| s.saved.set(std::sync::Arc::new(with)));
+    let at = settled_result(&card).await?;
+    shell.run(|mut s| s.saved.set(was));
+    Ok(at - start)
+}
+
+/// Waits for a `__settle` already started.
+async fn settled_result(what: &str) -> Result<f64, String> {
+    for _ in 0..1200 {
+        if let Some(at) = eval::<Option<f64>>("return window.__settled;").await? {
+            return if at < 0.0 { Err(format!("timed out: {what}")) } else { Ok(at) };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("timed out: {what}"))
+}
+
+/// From halfway down the grid, 60 frames 400 px apart: frame gaps.
+async fn scroll_from_middle() -> Result<String, String> {
+    let [n, slow] = eval::<[f64; 2]>(
+        "const page = document.querySelector('main.page'); \
+         const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         page.scrollTop = page.scrollHeight / 2; await frame(); await frame(); \
+         const gaps = []; let last = performance.now(); \
+         for (let i = 0; i < 60; i++) { \
+             page.scrollTop += 400; await frame(); \
+             const now = performance.now(); gaps.push(now - last); last = now; } \
+         page.scrollTop = 0; window.__gaps = gaps; \
+         return [gaps.length, gaps.filter(g => g > 25).length];",
+    )
+    .await?;
+    let gaps = eval::<Vec<f64>>("return window.__gaps;").await?;
+    Ok(format!("{}  janky {slow:.0}/{n:.0}", stats(gaps)))
+}
+
+/// Resident memory (MB) of this process and every process under it, by name.
+fn rss_mb() -> String {
+    let mut by_name = std::collections::BTreeMap::<String, u64>::new();
+    for (pid, _, name, _) in our_procs() {
+        let kb = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|s| {
+                let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
+            .unwrap_or(0);
+        *by_name.entry(name).or_insert(0) += kb;
+    }
+    by_name
+        .into_iter()
+        .map(|(name, kb)| format!("{name} {}", kb / 1024))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// CPU time (ms) of this process and every process under it (WebKit's), by name.
 fn cpu_times() -> std::collections::BTreeMap<String, f64> {
+    let mut by_name = std::collections::BTreeMap::new();
+    for (_, _, name, ms) in our_procs() {
+        *by_name.entry(name).or_insert(0.0) += ms;
+    }
+    by_name
+}
+
+/// This process and every process under it: (pid, ppid, name, CPU ms).
+fn our_procs() -> Vec<(u32, u32, String, f64)> {
     let me = std::process::id();
     let mut procs = Vec::new(); // (pid, ppid, name, cpu ms)
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -183,13 +413,8 @@ fn cpu_times() -> std::collections::BTreeMap<String, f64> {
             break;
         }
     }
-    let mut by_name = std::collections::BTreeMap::new();
-    for (pid, _, name, ms) in procs {
-        if ours.contains(&pid) {
-            *by_name.entry(name).or_insert(0.0) += ms;
-        }
-    }
-    by_name
+    procs.retain(|(pid, ..)| ours.contains(pid));
+    procs
 }
 
 async fn measure(phase: &str) -> Result<(), String> {
@@ -292,8 +517,10 @@ async fn spinner_steps() -> Result<String, String> {
 /// Logs in (fresh library: a metadata sync runs first), then measures idle,
 /// during a file sync, and during a Refresh.
 pub(super) async fn run() -> Result<(), String> {
-    if std::env::var("NYTRA_SMOKE_PERF").as_deref() == Ok("scroll") {
-        return scroll_only().await;
+    match std::env::var("NYTRA_SMOKE_PERF").as_deref() {
+        Ok("scroll") => return scroll_only().await,
+        Ok("grid") => return grid().await,
+        _ => {}
     }
     wait_for("login form", "document.querySelector('.login form')").await?;
     click(".login button[type=submit]").await?;

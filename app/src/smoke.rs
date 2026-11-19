@@ -13,6 +13,46 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("NYTRA_SMOKE").map(PathBuf::from)
 }
 
+/// Signals the signed-in shell provides, which the run (started above it,
+/// in the app's root) can't reach as contexts. Used through [`Self::run`].
+#[derive(Clone, Copy)]
+struct ShellSignals {
+    scope: dioxus::prelude::ScopeId,
+    catalog: dioxus::prelude::Signal<crate::catalog::Catalog>,
+    saved: dioxus::prelude::Signal<
+        std::sync::Arc<std::collections::HashSet<String>>,
+    >,
+}
+
+thread_local! {
+    static SHELL: std::cell::Cell<Option<ShellSignals>> = const { std::cell::Cell::new(None) };
+}
+
+/// Called by the shell as it's made: lets a smoke run change what the album
+/// grid shows (see `perf::grid`). Does nothing outside smoke runs.
+pub fn register_shell(sync: crate::offline::LibrarySync) {
+    if dir().is_some() {
+        let catalog = dioxus::prelude::consume_context();
+        SHELL.set(Some(ShellSignals {
+            scope: dioxus::core::current_scope_id(),
+            catalog,
+            saved: sync.saved,
+        }));
+    }
+}
+
+impl ShellSignals {
+    /// Runs `f` as the shell, which owns the signals (used from elsewhere,
+    /// Dioxus warns they may be gone; the shell outlives the run).
+    fn run<O>(self, f: impl FnOnce(Self) -> O) -> O {
+        dioxus::core::Runtime::current().in_scope(self.scope, || f(self))
+    }
+}
+
+fn shell() -> Result<ShellSignals, String> {
+    SHELL.get().ok_or_else(|| "not signed in".to_owned())
+}
+
 /// Saves the webview's current rendering to `<dir>/<name>.png`.
 pub async fn snapshot(name: &str) -> Result<PathBuf, String> {
     use dioxus::desktop::wry::WebViewExtUnix;
