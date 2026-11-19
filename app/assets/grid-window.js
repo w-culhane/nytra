@@ -193,7 +193,8 @@
   // app, the changes come back and wait for a frame), and finds the page
   // already as it shows it. The page in its place is hidden until the app
   // removes it, and the toolbar shows the library's tools. Called for the
-  // Back button, and by keys.js for Escape when it goes back.
+  // Back button and Settings' (pressed, in Settings), and by keys.js for
+  // Escape when it goes back.
   grid.returnNow = () => {
     const lib = document.querySelector('.library.away');
     const p = page();
@@ -205,7 +206,11 @@
     document.querySelector('header.toolbar.away')?.classList.remove('away');
   };
   addEventListener('click', e => {
-    if (e.target instanceof Element && e.target.closest('button.back')) grid.returnNow();
+    // Back, or Settings pressed while in Settings (views.rs, ToolbarActions).
+    if (e.target instanceof Element
+      && e.target.closest('button.back, button[title=Settings][aria-pressed=true]')) {
+      grid.returnNow();
+    }
   }, true);
 
   // Scrolls the page so album `index` is in view (the least), so it's

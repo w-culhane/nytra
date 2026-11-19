@@ -218,6 +218,8 @@ async fn grid() -> Result<(), String> {
             &format!("{COUNT} === {n}"),
         )
         .await?;
+        // When it showed (the app's render can come after).
+        let show_at = eval::<f64>("return window.__met - window.__t0;").await?;
         let search = settle(&SEARCH.replace("Q", "'e'"), &format!("{COUNT} !== {n}")).await?;
         let shown = eval::<f64>(&format!("return {COUNT};")).await?;
         let clear = settle(&SEARCH.replace("Q", "''"), &format!("{COUNT} === {n}")).await?;
@@ -242,7 +244,7 @@ async fn grid() -> Result<(), String> {
         )
         .await?;
         println!("perf: --- {n} albums");
-        println!("perf: show grid              {show:>7.1} ms");
+        println!("perf: show grid              {show_at:>7.1} ms shown (page settled {show:.0} ms)");
         println!("perf: search \"e\" ({shown:.0} shown) {search:>7.1} ms");
         println!("perf: clear search           {clear:>7.1} ms");
         println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
@@ -260,7 +262,8 @@ async fn grid() -> Result<(), String> {
 /// `window.__settle(act, cond)`: runs `act`, waits for `cond`, then for the
 /// page to stop changing; `window.__settled` is then the first frame after
 /// its last change (`performance.now()`), or -1 if `cond` never came true,
-/// and `window.__met` the frame `cond` was first true in.
+/// and `window.__met` the frame `cond` was first true in (the next one, if
+/// `act` made it true: drawn then).
 /// Started without awaiting it, and read separately: an eval whose result
 /// is lost (WORKAROUND(dioxus-eval-gc) in smoke.rs) can't be run again, as
 /// it acts.
@@ -270,11 +273,13 @@ const SETTLE_JS: &str = "window.__settle = async (act, cond) => { \
     const mo = new MutationObserver(() => { last = performance.now(); }); \
     mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true }); \
     const frame = () => new Promise(r => requestAnimationFrame(r)); \
-    const t0 = performance.now(); \
+    const t0 = window.__t0 = performance.now(); \
     act(); \
+    let waited = false; \
     while (!cond()) { \
-        await frame(); \
+        await frame(); waited = true; \
         if (performance.now() - t0 > 60000) { mo.disconnect(); window.__settled = -1; return; } } \
+    if (!waited) await frame(); \
     window.__met = performance.now(); \
     let quiet = 0, at = performance.now(); \
     while (quiet < 3) { \
