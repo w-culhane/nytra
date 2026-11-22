@@ -157,41 +157,41 @@ pub fn NowPlayingView() -> Element {
                         placeholder: 96 }
                 }
                 div { class: "np-view-side",
-                    div { class: "np-view-song",
-                        // The heart follows the title's last word, kept on its
-                        // line, however the title wraps.
-                        h1 { class: "np-view-title {title_size(&song.title)}",
-                            "{title_head}"
-                            // A word too long for a line may still break.
-                            span { class: if title_last.chars().count() <= 24 { "np-view-title-end" },
-                                "{title_last}"
-                                crate::favourites::FavouriteButton { kind: library::StarKind::Song,
-                                    id: song.id.clone(), album: song.album_id.clone(),
-                                    class: "icon-button flat np-view-favourite" }
+                    div { class: "np-view-details",
+                        div { class: "np-view-song",
+                            // The heart follows the title's last word, kept on its
+                            // line, however the title wraps.
+                            h1 { class: "np-view-title {title_size(&song.title)}",
+                                "{title_head}"
+                                // A word too long for a line may still break.
+                                span { class: if title_last.chars().count() <= 24 { "np-view-title-end" },
+                                    "{title_last}"
+                                    crate::favourites::FavouriteButton { kind: library::StarKind::Song,
+                                        id: song.id.clone(), album: song.album_id.clone(),
+                                        class: "icon-button flat np-view-favourite" }
+                                }
+                            }
+                            div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
+                            if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
+                                button { class: "link np-view-album", title: "Open the album",
+                                    onclick: {
+                                        let id = id.clone();
+                                        move |_| {
+                                            view.set(View::Album(id.clone()));
+                                            open.set(false);
+                                        }
+                                    },
+                                    "{album}"
+                                }
                             }
                         }
-                        div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
-                        if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
-                            button { class: "link np-view-album", title: "Open the album",
-                                onclick: {
-                                    let id = id.clone();
-                                    move |_| {
-                                        view.set(View::Album(id.clone()));
-                                        open.set(false);
-                                    }
-                                },
-                                "{album}"
-                            }
-                        }
+                        SeekBar { duration: song.duration.unwrap_or(0) }
+                        PlaybackControls {}
+                        div { class: "np-view-volume", VolumeControl {} }
                     }
-                    SeekBar { duration: song.duration.unwrap_or(0) }
-                    PlaybackControls {}
-                    div { class: "np-view-volume", VolumeControl {} }
-                    section { class: "np-view-next",
-                        h2 { "Up next" }
-                        if next.is_empty() {
-                            p { class: "muted", "Nothing after this." }
-                        } else {
+                    if !next.is_empty() {
+                        section { class: "np-view-next",
+                            h2 { "Up next" }
                             ol {
                                 for e in next {
                                     li { key: "{e.id}", class: "np-view-next-row", "data-entry": "{e.id}",

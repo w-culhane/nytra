@@ -35,6 +35,8 @@ const QUEUE_FIT_JS: &str = include_str!("../assets/queue-fit.js");
 const CONTEXT_MENU_JS: &str = include_str!("../assets/context-menu.js");
 /// The now playing view's backdrop, as gradients (see the file).
 const BACKDROP_JS: &str = include_str!("../assets/backdrop.js");
+/// Holds the Now Playing controls in place during pointer interaction.
+const NOW_PLAYING_JS: &str = include_str!("../assets/now-playing.js");
 /// Keyboard shortcuts' key reports and selection (see the file, and keys.rs).
 const KEYS_JS: &str = include_str!("../assets/keys.js");
 
@@ -83,7 +85,7 @@ fn main() {
                 .with_custom_head(format!(
                     "<script>{WHEEL_JS}</script><script>{GRID_WINDOW_JS}</script><script>{QUEUE_FIT_JS}</script>\
                      <script>{CONTEXT_MENU_JS}</script><script>{BACKDROP_JS}</script>\
-                     <script>{KEYS_JS}</script>"
+                     <script>{NOW_PLAYING_JS}</script><script>{KEYS_JS}</script>"
                 ))
                 // X11 shows this; Wayland uses the installed icon for APP_ID.
                 .with_icon(
