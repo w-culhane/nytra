@@ -394,6 +394,7 @@ pub async fn sync_metadata(
     let showing = matches!(*catalog.peek(), Catalog::Ready(_));
     let mut step = sync.metadata;
     step.set(MetadataStep::Starting);
+    let covers = (client.clone(), store.clone());
     let client = client.clone();
     let result = on_worker(
         move |tx| async move {
@@ -431,6 +432,7 @@ pub async fn sync_metadata(
     unreachable.set(matches!(&result, Err(library::Error::Server(e)) if e.is_unreachable()));
     if let Ok(report) = &result {
         catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
+        cache_album_covers(covers.0, covers.1);
     }
     // The sync sent any favourites waiting, and may have brought others.
     if let (Some(favourites), Some(offline)) = (
@@ -440,6 +442,39 @@ pub async fn sync_metadata(
         crate::favourites::reload(favourites, offline).await;
     }
     Some(result)
+}
+
+/// The album grid's cover size.
+const GRID_COVER_SIZE: u32 = 300;
+
+/// Covers the background pass ([`cache_album_covers`]) fetches at once,
+/// leaving most of the store's turns for covers on screen.
+const ALBUM_COVERS_PARALLEL: usize = 2;
+
+/// Caches the grid cover of every album that has none saved, in the
+/// background, so the whole grid shows at once and offline (see
+/// [`library::Store::cache_album_covers`]). One pass at a time; not in smoke
+/// runs, whose timings it would disturb.
+fn cache_album_covers(client: Client, store: Arc<library::Store>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if crate::smoke::dir().is_some() || RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let cached = store
+            .cache_album_covers(
+                &client,
+                GRID_COVER_SIZE,
+                ALBUM_COVERS_PARALLEL,
+                COVER_CACHE_MAX,
+            )
+            .await;
+        if let Err(e) = cached {
+            tracing::info!("stopped caching the albums' covers: {e}");
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Sync in Settings: metadata first, so the files match what the server has

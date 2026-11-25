@@ -208,6 +208,10 @@ const COVER_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8);
 /// covers this old are fetched again (see [`Store::cover_is_stale`]).
 pub const COVER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
+/// About how big an album cover is at the grid's size (300 px; they average
+/// 30 KB), for [`Store::cache_album_covers`] to tell whether they'd all fit.
+pub const ALBUM_COVER_BYTES: u64 = 40 * 1024;
+
 /// How often a cached cover's access time is moved up as it's used: often
 /// enough to tell the covers in use from the rest, rarely enough that showing
 /// one seldom writes to the disk.
@@ -676,6 +680,66 @@ impl Store {
         serde_json::from_str::<Album>(&json).ok()?.cover_art
     }
 
+    /// Fetches into the cache the cover at `size` of every album without one
+    /// saved (at that size, or synced, which stands in for it), newest albums
+    /// first, `parallel` at a time: so the whole album grid shows at once, and
+    /// offline. Does nothing if all the albums' covers at about
+    /// [`ALBUM_COVER_BYTES`] each would take more than half of `max_bytes`
+    /// (the cache's limit), as trimming would only delete them again. Stops
+    /// at the first error that isn't about one cover (the server can't be
+    /// reached, or refuses the login). Returns how many were fetched.
+    pub async fn cache_album_covers(
+        &self,
+        client: &Client,
+        size: u32,
+        parallel: usize,
+        max_bytes: u64,
+    ) -> Result<usize> {
+        use futures_util::StreamExt;
+
+        let mut albums = self.albums()?;
+        if albums.len() as u64 * ALBUM_COVER_BYTES > max_bytes / 2 {
+            tracing::info!(
+                albums = albums.len(),
+                "too many albums to cache every cover"
+            );
+            return Ok(0);
+        }
+        albums.sort_by(|a, b| b.created.cmp(&a.created));
+        // Checked without marking them as used, unlike `cover`.
+        let saved = |id: &str, size: u32| {
+            self.covers.join(Self::cover_name(id, size)).is_file()
+                || self.cover_cache.join(Self::cover_name(id, size)).is_file()
+        };
+        let mut missing: Vec<String> = albums
+            .into_iter()
+            .filter_map(|a| a.cover_art)
+            .filter(|id| !saved(id, size) && !saved(id, PINNED_COVER_SIZE))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        missing.retain(|id| seen.insert(id.clone()));
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let total = missing.len();
+        // Owned ids: borrowed ones make the future too general to spawn.
+        let mut fetches = futures_util::stream::iter(missing)
+            .map(|id| async move { self.fetch_cover(client, &id, size).await })
+            .buffer_unordered(parallel.max(1));
+        let mut fetched = 0;
+        while let Some(result) = fetches.next().await {
+            match result {
+                Ok(_) => fetched += 1,
+                Err(Error::Server(e)) if e.is_unreachable() || e.is_auth() => {
+                    return Err(Error::Server(e));
+                }
+                Err(e) => tracing::debug!("couldn't cache an album's cover: {e}"),
+            }
+        }
+        tracing::info!(fetched, of = total, "cached the albums' covers");
+        Ok(fetched)
+    }
+
     /// Deletes the least recently used cached covers until the cache is at most
     /// `max_bytes`. Slow on a big cache (it lists the directory): call off the
     /// UI thread.
@@ -864,6 +928,74 @@ mod tests {
         store.fetch_cover(&client, "c0", 300).await.unwrap();
         assert_eq!(asked(), before + 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "cover c0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn caches_the_covers_of_albums_without_one() {
+        let (url, seen) = cover_server().await;
+        let client = Client::new(subsonic::Credentials {
+            server: url,
+            username: "u".into(),
+            password: "p".into(),
+        })
+        .unwrap();
+        let (store, dir) = temp_store("album-covers");
+        // a4 shares a1's cover; c2 is synced (and stands in for 300 px), c3
+        // cached already.
+        for (id, cover) in [
+            ("a1", "c1"),
+            ("a2", "c2"),
+            ("a3", "c3"),
+            ("a4", "c1"),
+            ("a5", "c5"),
+        ] {
+            let mut a = album(id, &[]);
+            a.album.cover_art = Some(cover.into());
+            store.save_album(&a).unwrap();
+        }
+        std::fs::write(
+            store
+                .covers
+                .join(Store::cover_name("c2", PINNED_COVER_SIZE)),
+            b"x",
+        )
+        .unwrap();
+        std::fs::write(store.cover_cache.join(Store::cover_name("c3", 300)), b"x").unwrap();
+
+        // Too many to fit in the cache: none.
+        let fits_one = 3 * ALBUM_COVER_BYTES;
+        assert_eq!(
+            store
+                .cache_album_covers(&client, 300, 2, fits_one)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(seen.lock().unwrap().0.is_empty());
+
+        let roomy = 100 * ALBUM_COVER_BYTES;
+        assert_eq!(
+            store
+                .cache_album_covers(&client, 300, 2, roomy)
+                .await
+                .unwrap(),
+            2
+        );
+        let mut asked: Vec<String> = seen.lock().unwrap().0.keys().cloned().collect();
+        asked.sort();
+        assert_eq!(asked, ["c1", "c5"]);
+        for id in ["c1", "c5"] {
+            assert!(store.cover_cache.join(Store::cover_name(id, 300)).is_file());
+        }
+        // All there now: nothing more to ask for.
+        assert_eq!(
+            store
+                .cache_album_covers(&client, 300, 2, roomy)
+                .await
+                .unwrap(),
+            0
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
