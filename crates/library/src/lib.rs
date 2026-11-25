@@ -37,6 +37,9 @@ pub use sync::{
 };
 
 const APP: &str = "nytra";
+const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
+const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
+    # Nytra can download this media again from the server.\n";
 /// Bumped whenever the schema changes; see [`migrate`].
 const SCHEMA_VERSION: i32 = 3;
 
@@ -342,6 +345,15 @@ impl Store {
         for d in [&tracks, &covers, &cover_cache] {
             std::fs::create_dir_all(d)?;
             remove_partial(d);
+        }
+        for d in [&tracks, &covers] {
+            let tag = d.join(CACHE_TAG_NAME);
+            if !std::fs::read(&tag).is_ok_and(|contents| contents == CACHE_TAG.as_bytes()) {
+                // Keep playback available even if writing the backup marker fails.
+                if let Err(e) = std::fs::write(&tag, CACHE_TAG) {
+                    tracing::warn!("couldn't write {}: {e}", tag.display());
+                }
+            }
         }
         let conn = Connection::open(dir.join("library.db"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

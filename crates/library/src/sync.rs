@@ -676,6 +676,8 @@ impl Store {
     }
 
     pub fn usage(&self, kbps: u32) -> Result<Usage> {
+        // A restored database can still list media excluded from the backup.
+        self.forget_all_missing()?;
         let mut usage = Usage {
             last_file_sync: self.last_file_sync(),
             metadata_synced: self.metadata_synced(),
@@ -703,7 +705,9 @@ impl Store {
             }
         }
         for entry in std::fs::read_dir(&self.covers)?.flatten() {
-            usage.bytes += entry.metadata().map_or(0, |m| m.len());
+            if entry.file_name() != crate::CACHE_TAG_NAME {
+                usage.bytes += entry.metadata().map_or(0, |m| m.len());
+            }
         }
         Ok(usage)
     }
@@ -907,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn files_deleted_by_hand_are_downloaded_again() {
+    fn restored_library_queues_missing_media() {
         let (store, dir) = temp_store("sync-missing");
         let songs = vec![song("a1", "a", 1, "a1", 60), song("a2", "a", 2, "a2", 60)];
         store
@@ -915,8 +919,20 @@ mod tests {
             .unwrap();
         fake_file(&store, &songs[0]);
         fake_file(&store, &songs[1]);
-        std::fs::remove_file(store.tracks.join("a1.opus")).unwrap();
-        store.forget_all_missing().unwrap();
+        drop(store);
+
+        // Simulate a backup that kept the account database and cache tags.
+        for media in ["tracks", "covers"] {
+            let tag = dir.join(media).join(crate::CACHE_TAG_NAME);
+            assert_eq!(std::fs::read_to_string(tag).unwrap(), crate::CACHE_TAG);
+        }
+        assert!(!dir.join(crate::CACHE_TAG_NAME).exists());
+        for song in &songs {
+            std::fs::remove_file(dir.join("tracks").join(format!("{}.opus", song.id))).unwrap();
+        }
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
+        let usage = store.usage(128).unwrap();
+        assert_eq!((usage.songs, usage.offline, usage.bytes), (2, 0, 0));
         let jobs: Vec<_> = store
             .jobs(None)
             .unwrap()
@@ -926,7 +942,7 @@ mod tests {
                 Job::Cover(_) => None,
             })
             .collect();
-        assert_eq!(jobs, ["a1"]);
+        assert_eq!(jobs, ["a1", "a2"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
