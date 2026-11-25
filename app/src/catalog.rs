@@ -287,8 +287,7 @@ pub fn arrange(
                 .then_with(|| known_first(dates[a], dates[b], false))
                 .then_with(|| by_name(a, b))
         }
-        Sort::Released => known_first(dates[a], dates[b], descending)
-            .then_with(|| by_name(a, b)),
+        Sort::Released => known_first(dates[a], dates[b], descending).then_with(|| by_name(a, b)),
         // ISO 8601 timestamps sort chronologically as text.
         Sort::Added => known_first(
             albums[a].created.as_deref(),
@@ -322,7 +321,12 @@ mod tests {
     fn sorts_both_ways_and_searches() {
         let albums = vec![
             album("beta", "Zed", Some("2024-01-01T00:00:00Z"), Some(1999)),
-            album("Alpha", "Polish Ambassador", Some("2025-01-01T00:00:00Z"), Some(2010)),
+            album(
+                "Alpha",
+                "Polish Ambassador",
+                Some("2025-01-01T00:00:00Z"),
+                Some(2010),
+            ),
             album("gamma", "Abe", Some("2023-01-01T00:00:00Z"), Some(2010)),
             album("delta", "Abe", None, None),
             album("epsilon", "Abe", Some("2022-01-01T00:00:00Z"), Some(1980)),
@@ -333,26 +337,57 @@ mod tests {
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(Sort::Name, false), ["Alpha", "beta", "delta", "epsilon", "gamma"]);
-        assert_eq!(names(Sort::Name, true), ["gamma", "epsilon", "delta", "beta", "Alpha"]);
+        assert_eq!(
+            names(Sort::Name, false),
+            ["Alpha", "beta", "delta", "epsilon", "gamma"]
+        );
+        assert_eq!(
+            names(Sort::Name, true),
+            ["gamma", "epsilon", "delta", "beta", "Alpha"]
+        );
         // By artist; an artist's albums oldest first, the undated last.
-        assert_eq!(names(Sort::Artist, false), ["epsilon", "gamma", "delta", "Alpha", "beta"]);
-        assert_eq!(names(Sort::Artist, true), ["beta", "Alpha", "epsilon", "gamma", "delta"]);
+        assert_eq!(
+            names(Sort::Artist, false),
+            ["epsilon", "gamma", "delta", "Alpha", "beta"]
+        );
+        assert_eq!(
+            names(Sort::Artist, true),
+            ["beta", "Alpha", "epsilon", "gamma", "delta"]
+        );
         // Newest first; ties by name; unknown last either way.
-        assert_eq!(names(Sort::Released, false), ["Alpha", "gamma", "beta", "epsilon", "delta"]);
-        assert_eq!(names(Sort::Released, true), ["epsilon", "beta", "Alpha", "gamma", "delta"]);
-        assert_eq!(names(Sort::Added, false), ["Alpha", "beta", "gamma", "epsilon", "delta"]);
-        assert_eq!(names(Sort::Added, true), ["epsilon", "gamma", "beta", "Alpha", "delta"]);
+        assert_eq!(
+            names(Sort::Released, false),
+            ["Alpha", "gamma", "beta", "epsilon", "delta"]
+        );
+        assert_eq!(
+            names(Sort::Released, true),
+            ["epsilon", "beta", "Alpha", "gamma", "delta"]
+        );
+        assert_eq!(
+            names(Sort::Added, false),
+            ["Alpha", "beta", "gamma", "epsilon", "delta"]
+        );
+        assert_eq!(
+            names(Sort::Added, true),
+            ["epsilon", "gamma", "beta", "Alpha", "delta"]
+        );
         assert!(SortOrder::from(Sort::Added).descending());
         assert!(!SortOrder::from(Sort::Name).descending());
 
         // Every word must match, in name or artist, ignoring case.
         let found = arrange(&albums, Sort::Name.into(), "polish al", None);
-        assert_eq!(found.iter().map(|&i| albums[i].name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|&i| albums[i].name.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha"]
+        );
         assert!(arrange(&albums, Sort::Name.into(), "nothing", None).is_empty());
 
         // Only favourites, searched and sorted as before.
-        let favourites = HashSet::from(["gamma".to_owned(), "delta".to_owned(), "Alpha".to_owned()]);
+        let favourites =
+            HashSet::from(["gamma".to_owned(), "delta".to_owned(), "Alpha".to_owned()]);
         let only = |query: &str| {
             arrange(&albums, Sort::Name.into(), query, Some(&favourites))
                 .iter()
@@ -374,12 +409,28 @@ mod tests {
         };
         let albums = vec![
             // Same year, dates opposite to their names.
-            dated("Aardvark", json_date(2026, Some(4), Some(9)), json_date(2026, Some(4), Some(9))),
-            dated("Zebra", json_date(2026, Some(10), Some(16)), serde_json::json!({})),
+            dated(
+                "Aardvark",
+                json_date(2026, Some(4), Some(9)),
+                json_date(2026, Some(4), Some(9)),
+            ),
+            dated(
+                "Zebra",
+                json_date(2026, Some(10), Some(16)),
+                serde_json::json!({}),
+            ),
             // A reissue goes by its original date, not the edition's.
-            dated("Reissue", json_date(2010, Some(3), None), json_date(2026, Some(12), Some(1))),
+            dated(
+                "Reissue",
+                json_date(2010, Some(3), None),
+                json_date(2026, Some(12), Some(1)),
+            ),
             // Only the edition's date known; then only the bare year.
-            dated("Edition", serde_json::json!({}), json_date(2026, None, None)),
+            dated(
+                "Edition",
+                serde_json::json!({}),
+                json_date(2026, None, None),
+            ),
             album("Bare", "Abe", None, Some(2010)),
         ];
         let names = |by: Sort, reversed: bool| {
@@ -397,7 +448,10 @@ mod tests {
             ["Bare", "Reissue", "Edition", "Aardvark", "Zebra"]
         );
         // An artist's albums in the same order, oldest first.
-        assert_eq!(names(Sort::Artist, false), ["Bare", "Reissue", "Edition", "Aardvark", "Zebra"]);
+        assert_eq!(
+            names(Sort::Artist, false),
+            ["Bare", "Reissue", "Edition", "Aardvark", "Zebra"]
+        );
     }
 
     fn json_date(year: u32, month: Option<u32>, day: Option<u32>) -> serde_json::Value {

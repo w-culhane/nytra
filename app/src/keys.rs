@@ -753,7 +753,10 @@ impl Ctx {
         match crate::offline::load_album(&self.client, &offline, Some(self.server), id).await {
             Ok(mut a) => (i < a.song.len()).then(|| (a.song.swap_remove(i), offline)),
             Err(e) => {
-                crate::show_popup(self.popups, crate::Popup::load("Couldn't load this album", &e));
+                crate::show_popup(
+                    self.popups,
+                    crate::Popup::load("Couldn't load this album", &e),
+                );
                 None
             }
         }
@@ -777,7 +780,9 @@ impl Ctx {
         let target = match pick {
             Pick::Album(id) => {
                 let name = match &*self.catalog.peek() {
-                    Catalog::Ready(albums) => albums.iter().find(|a| a.id == id).map(|a| a.name.clone()),
+                    Catalog::Ready(albums) => {
+                        albums.iter().find(|a| a.id == id).map(|a| a.name.clone())
+                    }
                     _ => None,
                 };
                 Target::Album {
@@ -790,16 +795,30 @@ impl Ctx {
                     return;
                 };
                 Target::Tracks {
-                    tracks: crate::offline::to_tracks(&self.client, &offline, std::slice::from_ref(&song)),
+                    tracks: crate::offline::to_tracks(
+                        &self.client,
+                        &offline,
+                        std::slice::from_ref(&song),
+                    ),
                     name: song.title.clone(),
-                    from: Some(crate::queue::InAlbum { album: id, index: i }),
+                    from: Some(crate::queue::InAlbum {
+                        album: id,
+                        index: i,
+                    }),
                 }
             }
         };
         match dest {
             Some(dest) => {
-                crate::queue::add(self.client, self.player, self.popups, self.toasts, target, dest)
-                    .await;
+                crate::queue::add(
+                    self.client,
+                    self.player,
+                    self.popups,
+                    self.toasts,
+                    target,
+                    dest,
+                )
+                .await;
             }
             None => {
                 // Where the selection is: by its left edge, halfway down.
@@ -986,7 +1005,9 @@ impl Ctx {
                     RemoveSong => {
                         // The selection moves on to the next song (or the one
                         // before, at the end).
-                        let next = entries.get(at + 1).or(at.checked_sub(1).and_then(|i| entries.get(i)));
+                        let next = entries
+                            .get(at + 1)
+                            .or(at.checked_sub(1).and_then(|i| entries.get(i)));
                         player.send(Player::Remove(vec![id]));
                         match next {
                             Some(e) => js(format!("window.__keys.focusEntry({}, -1);", e.id)),
@@ -1496,7 +1517,15 @@ mod tests {
             several_queues: true,
             ..np.clone()
         };
-        for c in [Help, Settings, Queue, NextQueue, ClearQueues, PlaySong, RemoveSong] {
+        for c in [
+            Help,
+            Settings,
+            Queue,
+            NextQueue,
+            ClearQueues,
+            PlaySong,
+            RemoveSong,
+        ] {
             assert!(!has(&np_queue, c), "{c:?} under now playing");
         }
         assert!(has(&np_queue, Palette) && has(&np_queue, Down) && has(&np_queue, Back));
@@ -1614,9 +1643,23 @@ mod tests {
         };
         let (plain, ctrl) = (listed("PLAIN"), listed("CTRL"));
         let named = [
-            "Escape", "Enter", "Tab", "Backspace", "Delete", "Home", "End", "PageUp",
-            "PageDown", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "ContextMenu",
-            "F1", "F5", "F10",
+            "Escape",
+            "Enter",
+            "Tab",
+            "Backspace",
+            "Delete",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "ContextMenu",
+            "F1",
+            "F5",
+            "F10",
         ];
         let printable: Vec<String> = (' '..='~').map(String::from).collect();
         let keys = printable.iter().map(String::as_str).chain(named);
@@ -1665,7 +1708,10 @@ mod tests {
                     ..Stroke::default()
                 };
                 if bound(&stroke) {
-                    assert!(plain.contains(&key), "{key:?} is bound but keys.js doesn't report it");
+                    assert!(
+                        plain.contains(&key),
+                        "{key:?} is bound but keys.js doesn't report it"
+                    );
                 }
                 // Ctrl chords are letters and punctuation (Escape is Escape
                 // with or without it, but nothing binds Ctrl+Escape).
@@ -1779,7 +1825,11 @@ mod tests {
             assert!(!has(&hidden, c), "{c:?} with the panel hidden");
         }
         let rows = help_rows(&hidden);
-        assert!(!rows.iter().any(|r| r.0 == "[ / ]" || r.0 == "J / K" || r.0 == "x / Delete"));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.0 == "[ / ]" || r.0 == "J / K" || r.0 == "x / Delete")
+        );
         assert!(rows.contains(&("a", "Add selected album to queue")));
         let shown = State {
             queue_open: true,

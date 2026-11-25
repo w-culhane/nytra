@@ -158,8 +158,7 @@ async fn plays_seeks_and_advances() {
     let dur = Duration::from_secs(tracks[1].song.duration.expect("duration").into());
     player.send(Command::Seek(dur - Duration::from_secs(2)));
     let e = wait_for(&mut rx, "auto-advance after track end", |e| {
-        current(e).is_some_and(|(i, _)| i != 1)
-            || *e == Event::StateChanged(PlaybackState::Stopped)
+        current(e).is_some_and(|(i, _)| i != 1) || *e == Event::StateChanged(PlaybackState::Stopped)
     })
     .await;
     if let Some((index, _)) = current(&e) {
@@ -265,9 +264,11 @@ async fn edits_near_track_end() {
     // Seek to the last seconds, then queue track 4 to play next.
     let dur = Duration::from_secs(tracks[0].song.duration.expect("duration").into());
     player.send(Command::Seek(dur - Duration::from_secs(2)));
-    wait_for(&mut rx, "near the end", |e| {
-        matches!(e, Event::Position(p) if *p + Duration::from_secs(2) >= dur)
-    })
+    wait_for(
+        &mut rx,
+        "near the end",
+        |e| matches!(e, Event::Position(p) if *p + Duration::from_secs(2) >= dur),
+    )
     .await;
     player.send(Command::Add {
         tracks: vec![tracks[3].clone()],
@@ -278,9 +279,11 @@ async fn edits_near_track_end() {
     })
     .await;
     assert_eq!(current(&e).unwrap().1, tracks[3].song.id);
-    wait_for(&mut rx, "playing it", |e| {
-        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1))
-    })
+    wait_for(
+        &mut rx,
+        "playing it",
+        |e| matches!(e, Event::Position(p) if *p >= Duration::from_secs(1)),
+    )
     .await;
 
     // Remove it while it plays: track 2 (now at index 1) takes over.
@@ -490,9 +493,11 @@ fn duration(t: &Track) -> Duration {
 async fn near_end(player: &player::PlayerHandle, rx: &mut UnboundedReceiver<Event>, track: &Track) {
     let dur = duration(track);
     player.send(Command::Seek(dur - Duration::from_secs(2)));
-    wait_for(rx, "near the end", |e| {
-        matches!(e, Event::Position(p) if *p + Duration::from_secs(3) >= dur)
-    })
+    wait_for(
+        rx,
+        "near the end",
+        |e| matches!(e, Event::Position(p) if *p + Duration::from_secs(3) >= dur),
+    )
     .await;
 }
 
@@ -535,7 +540,9 @@ async fn repeat_one_replays() {
                     assert_eq!(q.current_id(), entry, "moved off the repeated entry");
                     continue;
                 }
-                Event::StateChanged(PlaybackState::Stopped) => panic!("stopped instead of repeating"),
+                Event::StateChanged(PlaybackState::Stopped) => {
+                    panic!("stopped instead of repeating")
+                }
                 Event::Error { title, detail, .. } => panic!("{title}: {detail}"),
                 _ => continue,
             }
@@ -626,7 +633,12 @@ async fn jump_move_shuffle_clear() {
         start: 0,
     });
     let e = wait_for(&mut rx, "the queue", |e| queue(e).is_some()).await;
-    let ids: Vec<_> = queue(&e).unwrap().entries().iter().map(|en| en.id).collect();
+    let ids: Vec<_> = queue(&e)
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|en| en.id)
+        .collect();
     wait_for(&mut rx, "playing", |e| {
         *e == Event::StateChanged(PlaybackState::Playing)
     })
@@ -638,9 +650,11 @@ async fn jump_move_shuffle_clear() {
     })
     .await;
     assert_eq!(current(&e).unwrap().1, tracks[2].song.id);
-    wait_for(&mut rx, "playing it", |e| {
-        matches!(e, Event::Position(p) if *p >= Duration::from_secs(1))
-    })
+    wait_for(
+        &mut rx,
+        "playing it",
+        |e| matches!(e, Event::Position(p) if *p >= Duration::from_secs(1)),
+    )
     .await;
 
     // Moving the playing entry to the front: still current, still playing,
@@ -659,7 +673,10 @@ async fn jump_move_shuffle_clear() {
     .await;
 
     player.send(Command::SetShuffle(true));
-    let e = wait_for(&mut rx, "shuffled", |e| queue(e).is_some_and(|q| q.shuffle())).await;
+    let e = wait_for(&mut rx, "shuffled", |e| {
+        queue(e).is_some_and(|q| q.shuffle())
+    })
+    .await;
     assert_eq!(queue(&e).unwrap().current_id(), Some(ids[2]));
     wait_for(&mut rx, "still playing", |e| match e {
         Event::Position(p) if *p < Duration::from_secs(1) => panic!("restarted after shuffling"),
@@ -673,7 +690,10 @@ async fn jump_move_shuffle_clear() {
         *e == Event::StateChanged(PlaybackState::Stopped)
     })
     .await;
-    wait_for(&mut rx, "emptied", |e| queue(e).is_some_and(|q| q.is_empty())).await;
+    wait_for(&mut rx, "emptied", |e| {
+        queue(e).is_some_and(|q| q.is_empty())
+    })
+    .await;
 }
 
 /// A restored queue waits, stopped, on its current entry; Play resumes that
@@ -742,9 +762,11 @@ async fn switch_keeps_both_queues() {
         tracks: tracks.clone(),
         start: 0,
     });
-    wait_for(&mut rx, "playing A from 3 s", |e| {
-        matches!(e, Event::Position(p) if *p >= Duration::from_secs(3))
-    })
+    wait_for(
+        &mut rx,
+        "playing A from 3 s",
+        |e| matches!(e, Event::Position(p) if *p >= Duration::from_secs(3)),
+    )
     .await;
 
     // To B (the same songs, another current entry), playing from 20 s.
@@ -803,7 +825,10 @@ async fn switch_keeps_both_queues() {
         to: SavedQueue::of(&b, b_at),
         play: false,
     });
-    let e = wait_for(&mut rx, "A switched out again", |e| switched_out(e, 3).is_some()).await;
+    let e = wait_for(&mut rx, "A switched out again", |e| {
+        switched_out(e, 3).is_some()
+    })
+    .await;
     assert_eq!(switched_out(&e, 3).unwrap().1, a_at);
 
     // And A, played again, resumes where it was.
@@ -813,7 +838,9 @@ async fn switch_keeps_both_queues() {
         play: true,
     });
     wait_for(&mut rx, "A resuming", |e| match e {
-        Event::Position(p) if *p > Duration::from_millis(500) && *p + Duration::from_millis(500) < a_at => {
+        Event::Position(p)
+            if *p > Duration::from_millis(500) && *p + Duration::from_millis(500) < a_at =>
+        {
             panic!("A resumed at {p:?}, not {a_at:?}")
         }
         Event::Position(p) => *p >= a_at + Duration::from_secs(1),

@@ -836,7 +836,9 @@ pub fn prefetch_cover(client: &Client, offline: &Offline, server: Server, id: &s
         return;
     };
     if *server.unreachable.peek()
-        || store.cover(id, size).is_some_and(|p| !store.cover_is_stale(&p))
+        || store
+            .cover(id, size)
+            .is_some_and(|p| !store.cover_is_stale(&p))
     {
         return;
     }

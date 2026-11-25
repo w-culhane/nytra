@@ -87,7 +87,11 @@ impl SavedOne {
             name: slot.name.clone(),
             source: slot.source.clone(),
             used: slot.used,
-            songs: queue.entries().iter().map(|e| e.track.song.clone()).collect(),
+            songs: queue
+                .entries()
+                .iter()
+                .map(|e| e.track.song.clone())
+                .collect(),
             current: queue.current_index(),
             unshuffled: queue.unshuffled_indices(),
             repeat: queue.repeat().into(),
@@ -143,7 +147,10 @@ impl Saved {
         Some(Self {
             server: login.server.clone(),
             username: login.username.clone(),
-            active: queues.slots().iter().position(|s| s.id == queues.active())?,
+            active: queues
+                .slots()
+                .iter()
+                .position(|s| s.id == queues.active())?,
             queues: saved,
         })
     }
@@ -233,8 +240,7 @@ pub fn restore(
         return false;
     };
     let login = client.login();
-    if saved.server != login.server || saved.username != login.username || saved.queues.is_empty()
-    {
+    if saved.server != login.server || saved.username != login.username || saved.queues.is_empty() {
         return false;
     }
     let active = saved.active.min(saved.queues.len() - 1);
@@ -400,7 +406,10 @@ mod tests {
         let text = r#"{"server":"s","username":"u","songs":[{"id":"a","title":"A"}],
             "current":0,"unshuffled":null,"repeat":"one","position_ms":1200}"#;
         let single: SavedSingle = serde_json::from_str(text).unwrap();
-        assert_eq!((single.server.as_str(), single.username.as_str()), ("s", "u"));
+        assert_eq!(
+            (single.server.as_str(), single.username.as_str()),
+            ("s", "u")
+        );
         assert_eq!(single.queue.name, "");
         assert_eq!(single.queue.songs.len(), 1);
         assert_eq!(single.queue.repeat, SavedRepeat::One);

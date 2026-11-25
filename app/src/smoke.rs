@@ -31,9 +31,7 @@ pub fn headless() -> bool {
 struct ShellSignals {
     scope: dioxus::prelude::ScopeId,
     catalog: dioxus::prelude::Signal<crate::catalog::Catalog>,
-    saved: dioxus::prelude::Signal<
-        std::sync::Arc<std::collections::HashSet<String>>,
-    >,
+    saved: dioxus::prelude::Signal<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 thread_local! {
@@ -470,10 +468,8 @@ async fn toolbar_controls() -> Result<(), String> {
     )
     .await?;
     shot("02a-sort-menu").await?;
-    act(
-        "const o = [...document.querySelectorAll('.sort .option')]\
-            .find(o => o.textContent === 'Recently Added'); o.click(); return !!o;",
-    )
+    act("const o = [...document.querySelectorAll('.sort .option')]\
+            .find(o => o.textContent === 'Recently Added'); o.click(); return !!o;")
     .await?;
     wait_for(
         "sort set to Recently Added",
@@ -615,9 +611,14 @@ async fn scenario() -> Result<(), String> {
          obs.disconnect(); return [marks.page ?? -1, marks.wash ?? -1];",
     )
     .await?;
-    println!("smoke:            album page at {page:.0} ms, its backdrop's colours at {wash:.0} ms");
+    println!(
+        "smoke:            album page at {page:.0} ms, its backdrop's colours at {wash:.0} ms"
+    );
     if wash < 0.0 || wash - page > 16.0 {
-        return Err(format!("the backdrop's colours came {:.0} ms after the page", wash - page));
+        return Err(format!(
+            "the backdrop's colours came {:.0} ms after the page",
+            wash - page
+        ));
     }
     wait_for("track list", "document.querySelector('.tracks tr')").await?;
     shot("03-album").await?;
@@ -637,10 +638,8 @@ async fn scenario() -> Result<(), String> {
 
     // Playback runs through the silent null output (see main.rs), so this
     // exercises streaming + decoding without making sound.
-    act(
-        "document.querySelector('.tracks tr')\
-            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
-    )
+    act("document.querySelector('.tracks tr')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;")
     .await?;
     wait_for(
         "playback to start",
@@ -719,7 +718,9 @@ async fn hover_card(n: usize) -> Result<(), String> {
     .await?;
     wait_for(
         &format!("album {n}'s overlays"),
-        &format!("document.querySelectorAll('.grid .card.album')[{n}]?.querySelector('.play-overlay')"),
+        &format!(
+            "document.querySelectorAll('.grid .card.album')[{n}]?.querySelector('.play-overlay')"
+        ),
     )
     .await
 }
@@ -757,8 +758,14 @@ async fn card_overlays() -> Result<(), String> {
     .await?;
     // main.css: Play 8 px in from the corner, Add to queue 54 and 11.
     let want = [8.0, 8.0, 54.0, 11.0];
-    if off.iter().zip(want).any(|(got, want)| (got - want).abs() > 1.0) {
-        return Err(format!("overlays {off:?} in from the cover's corner, not {want:?}"));
+    if off
+        .iter()
+        .zip(want)
+        .any(|(got, want)| (got - want).abs() > 1.0)
+    {
+        return Err(format!(
+            "overlays {off:?} in from the cover's corner, not {want:?}"
+        ));
     }
     shot("02d2-card-selected-and-hovered").await?;
     act("document.getElementById('smoke-hover').remove(); \
@@ -786,7 +793,12 @@ async fn keyboard() -> Result<(), String> {
         "return [...document.querySelectorAll('.keys-help .keys-row span')].map(s => s.textContent);",
     )
     .await?;
-    for want in ["Select album", "Open selected album", "Command palette", "Next sort order"] {
+    for want in [
+        "Select album",
+        "Open selected album",
+        "Command palette",
+        "Next sort order",
+    ] {
         if !rows.iter().any(|r| r == want) {
             return Err(format!("help doesn't list \"{want}\": {rows:?}"));
         }
@@ -816,7 +828,11 @@ async fn keyboard() -> Result<(), String> {
     .await?;
     press("j").await?;
     let moved = 1 + cols;
-    wait_for("the album below selected", &format!("{SELECTED_CARD} === {moved}")).await?;
+    wait_for(
+        "the album below selected",
+        &format!("{SELECTED_CARD} === {moved}"),
+    )
+    .await?;
     println!("smoke:            hjkl moves through {cols} columns");
     card_overlays().await?;
 
@@ -849,7 +865,11 @@ async fn keyboard() -> Result<(), String> {
     // Enter opens it; j selects its first track; Escape goes back to it.
     let id = eval::<String>("return document.activeElement.dataset.album;").await?;
     press("Enter").await?;
-    wait_for("the album page", "document.querySelector('.tracks tr[data-track]')").await?;
+    wait_for(
+        "the album page",
+        "document.querySelector('.tracks tr[data-track]')",
+    )
+    .await?;
     press("j").await?;
     wait_for(
         "its first track selected",
@@ -858,7 +878,11 @@ async fn keyboard() -> Result<(), String> {
     .await?;
     // Help there lists the album page's keys, not the grid's.
     press("?").await?;
-    wait_for("help on the album page", "document.querySelector('.keys-help .keys-rows')").await?;
+    wait_for(
+        "help on the album page",
+        "document.querySelector('.keys-help .keys-rows')",
+    )
+    .await?;
     let rows = eval::<Vec<String>>(
         "return [...document.querySelectorAll('.keys-help .keys-row span')].map(s => s.textContent);",
     )
@@ -877,7 +901,11 @@ async fn keyboard() -> Result<(), String> {
     }
     shot("03a-album-help").await?;
     press("Escape").await?;
-    wait_for("help closed, the track selected again", "document.activeElement?.dataset?.track === '0'").await?;
+    wait_for(
+        "help closed, the track selected again",
+        "document.activeElement?.dataset?.track === '0'",
+    )
+    .await?;
     press("Escape").await?;
     wait_for(
         "back on the albums, that album selected",
@@ -986,7 +1014,10 @@ async fn queue_controls() -> Result<(), String> {
     .await?;
     let q = wait_for_queue("the track queued next", |q| q.len() == before.len() + 1).await?;
     let i = q.current_index().ok_or("nothing current after queueing")?;
-    let next = q.entries().get(i + 1).ok_or("nothing after the current entry")?;
+    let next = q
+        .entries()
+        .get(i + 1)
+        .ok_or("nothing after the current entry")?;
     if q.current_id() != Some(current.id) {
         return Err("queueing changed the current track".into());
     }
@@ -999,7 +1030,11 @@ async fn queue_controls() -> Result<(), String> {
     // The menu takes this Escape: it closes, and the page stays (the keyboard
     // shortcuts' Back leaves it alone).
     press("Escape").await?;
-    wait_for("menu closed by Escape", "!document.querySelector('.context-menu')").await?;
+    wait_for(
+        "menu closed by Escape",
+        "!document.querySelector('.context-menu')",
+    )
+    .await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     if eval::<bool>("return !document.querySelector('.album-page');").await? {
         return Err("Escape closing the menu also left the album page".into());
@@ -1130,17 +1165,13 @@ async fn queue_panel() -> Result<(), String> {
 
     // Drag the last entry, by its title, over the first row, and let go.
     let last = q.entries().last().ok_or("empty queue")?.id;
-    act(
-        "const rows = document.querySelectorAll('.queue-row'); \
+    act("const rows = document.querySelectorAll('.queue-row'); \
          rows[rows.length - 1].querySelector('.queue-text').dispatchEvent(\
              new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
-         return true;",
-    )
+         return true;")
     .await?;
-    act(
-        "document.querySelector('.queue-row .title').dispatchEvent(\
-             new MouseEvent('mouseover', {bubbles: true})); return true;",
-    )
+    act("document.querySelector('.queue-row .title').dispatchEvent(\
+             new MouseEvent('mouseover', {bubbles: true})); return true;")
     .await?;
     wait_for(
         "drop mark above the first row, the dragged one dimmed, edge zones",
@@ -1152,10 +1183,8 @@ async fn queue_panel() -> Result<(), String> {
     )
     .await?;
     shot("04e-queue-drag").await?;
-    act(
-        "document.querySelector('.queue-row').dispatchEvent(\
-             new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;",
-    )
+    act("document.querySelector('.queue-row').dispatchEvent(\
+             new MouseEvent('mouseup', {bubbles: true, button: 0})); return true;")
     .await?;
     wait_for_queue("the entry moved to the top", |q| {
         q.entries().first().map(|e| e.id) == Some(last) && q.current_id() == Some(cur)
@@ -1210,7 +1239,10 @@ async fn queue_panel() -> Result<(), String> {
     let q = wait_for_queue("40 more entries", |now| now.len() == q.len() + 40).await?;
     wait_for(
         "the panel listing them",
-        &format!("document.querySelectorAll('.queue-row').length === {}", q.len()),
+        &format!(
+            "document.querySelectorAll('.queue-row').length === {}",
+            q.len()
+        ),
     )
     .await?;
     act(
@@ -1238,7 +1270,11 @@ async fn queue_panel() -> Result<(), String> {
          return true;",
     )
     .await?;
-    wait_for("drag ended", "!document.querySelector('.queue-edge, .dragged')").await?;
+    wait_for(
+        "drag ended",
+        "!document.querySelector('.queue-edge, .dragged')",
+    )
+    .await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let now = wait_for_queue("the queue", |_| true).await?;
     let ids = |q: &player::Queue| q.entries().iter().map(|e| e.id).collect::<Vec<_>>();
@@ -1260,11 +1296,14 @@ async fn queue_remembered() -> Result<(), String> {
         .and_then(|s| s.peek().clone())
         .ok_or("not logged in")?;
     let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
-    let crate::Position(position) = try_consume_context::<crate::Position>().ok_or("no position")?;
+    let crate::Position(position) =
+        try_consume_context::<crate::Position>().ok_or("no position")?;
 
     // Paused a few seconds in, so the position holds still.
     let start = std::time::Instant::now();
-    while now_playing.peek().state != PlaybackState::Playing || *position.peek() < Duration::from_secs(2) {
+    while now_playing.peek().state != PlaybackState::Playing
+        || *position.peek() < Duration::from_secs(2)
+    {
         if start.elapsed() > Duration::from_secs(15) {
             return Err("not playing".into());
         }
@@ -1319,13 +1358,18 @@ async fn queue_remembered() -> Result<(), String> {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let shown = *position.peek();
-    if now_playing.peek().state != PlaybackState::Stopped || shown.abs_diff(at) > Duration::from_millis(500) {
+    if now_playing.peek().state != PlaybackState::Stopped
+        || shown.abs_diff(at) > Duration::from_millis(500)
+    {
         return Err(format!(
             "restored as {:?} at {shown:?}, not stopped at {at:?}",
             now_playing.peek().state
         ));
     }
-    println!("smoke:            queue restored, stopped at {:.1} s", at.as_secs_f64());
+    println!(
+        "smoke:            queue restored, stopped at {:.1} s",
+        at.as_secs_f64()
+    );
     shot("04f-queue-restored").await?;
 
     click(".np-controls .play").await?;
@@ -1335,7 +1379,8 @@ async fn queue_remembered() -> Result<(), String> {
         if now_playing.peek().state == PlaybackState::Playing && p + Duration::from_secs(1) < at {
             return Err(format!("played from {p:?}, not the saved {at:?}"));
         }
-        if now_playing.peek().state == PlaybackState::Playing && p > at + Duration::from_millis(500) {
+        if now_playing.peek().state == PlaybackState::Playing && p > at + Duration::from_millis(500)
+        {
             if p > at + Duration::from_secs(6) {
                 return Err(format!("resumed at {p:?}, not near {at:?}"));
             }
@@ -1346,10 +1391,17 @@ async fn queue_remembered() -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    println!("smoke: {:>6} ms  resumed where it was", start.elapsed().as_millis());
+    println!(
+        "smoke: {:>6} ms  resumed where it was",
+        start.elapsed().as_millis()
+    );
 
     click(".np-volume .queue-toggle").await?;
-    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await
+    wait_for(
+        "queue panel closed",
+        "!document.querySelector('.queue-panel')",
+    )
+    .await
 }
 
 /// Playing another album starts a second queue named after it; the first is
@@ -1364,7 +1416,8 @@ async fn several_queues() -> Result<(), String> {
 
     let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
     let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
-    let crate::Position(position) = try_consume_context::<crate::Position>().ok_or("no position")?;
+    let crate::Position(position) =
+        try_consume_context::<crate::Position>().ok_or("no position")?;
     let songs = |q: &player::Queue| {
         q.entries()
             .iter()
@@ -1417,14 +1470,19 @@ async fn several_queues() -> Result<(), String> {
     }
     let parked_at = {
         let qs = queues.peek();
-        let p = qs.get(first).and_then(|s| s.parked.as_ref()).ok_or("first queue not kept")?;
+        let p = qs
+            .get(first)
+            .and_then(|s| s.parked.as_ref())
+            .ok_or("first queue not kept")?;
         if songs(&p.queue) != before {
             return Err("the first queue was kept changed".into());
         }
         p.position
     };
     if parked_at < Duration::from_secs(1) {
-        return Err(format!("the first queue kept at {parked_at:?}, not where it was"));
+        return Err(format!(
+            "the first queue kept at {parked_at:?}, not where it was"
+        ));
     }
 
     click(".np-volume .queue-toggle").await?;
@@ -1449,7 +1507,9 @@ async fn several_queues() -> Result<(), String> {
         let (state, p) = (now_playing.peek().state, *position.peek());
         let back = queues.peek().active() == first && songs(&now_playing.peek().queue) == before;
         if back && state == PlaybackState::Playing && p + Duration::from_secs(1) < parked_at {
-            return Err(format!("the first queue played from {p:?}, not {parked_at:?}"));
+            return Err(format!(
+                "the first queue played from {p:?}, not {parked_at:?}"
+            ));
         }
         if back && state == PlaybackState::Playing && p > parked_at + Duration::from_millis(500) {
             break;
@@ -1513,7 +1573,10 @@ async fn several_queues() -> Result<(), String> {
     click(&format!(".context-menu .queue-item[data-queue='{second}']")).await?;
     wait_for(
         "message: added to the second queue",
-        &format!("document.querySelector('.toast')?.textContent.startsWith({:?})", format!("Added to {second_name}: ")),
+        &format!(
+            "document.querySelector('.toast')?.textContent.startsWith({:?})",
+            format!("Added to {second_name}: ")
+        ),
     )
     .await?;
     let start = std::time::Instant::now();
@@ -1528,7 +1591,11 @@ async fn several_queues() -> Result<(), String> {
     }
     open_menu(".grid .card.album").await?;
     click(".context-menu .pick-queue-item").await?;
-    wait_for("the queues to pick from", "document.querySelector('.context-menu .queue-item')").await?;
+    wait_for(
+        "the queues to pick from",
+        "document.querySelector('.context-menu .queue-item')",
+    )
+    .await?;
     // Escape steps back out of them, then closes the menu.
     press("Escape").await?;
     wait_for(
@@ -1537,7 +1604,11 @@ async fn several_queues() -> Result<(), String> {
     )
     .await?;
     click(".context-menu .pick-queue-item").await?;
-    wait_for("the queues to pick from", "document.querySelector('.context-menu .new-queue-item')").await?;
+    wait_for(
+        "the queues to pick from",
+        "document.querySelector('.context-menu .new-queue-item')",
+    )
+    .await?;
     click(".context-menu .new-queue-item").await?;
     wait_for(
         "message: new queue",
@@ -1600,7 +1671,10 @@ async fn several_queues() -> Result<(), String> {
     }
 
     click(".queue-switcher .dropdown-field").await?;
-    click(&format!(".queue-option[data-queue='{second}'] .remove-queue")).await?;
+    click(&format!(
+        ".queue-option[data-queue='{second}'] .remove-queue"
+    ))
+    .await?;
     wait_for(
         "one queue left",
         "!document.querySelector('.queue-menu') || document.querySelectorAll('.queue-option').length === 1",
@@ -1616,7 +1690,11 @@ async fn several_queues() -> Result<(), String> {
         click(".dropdown-backdrop").await?;
     }
     click(".np-volume .queue-toggle").await?;
-    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+    wait_for(
+        "queue panel closed",
+        "!document.querySelector('.queue-panel')",
+    )
+    .await?;
     // Back on the album page, where the steps after this start.
     click(".grid .card.album").await?;
     wait_for("album page", "document.querySelector('.tracks tr')").await
@@ -1634,8 +1712,12 @@ async fn clear_all_queues() -> Result<(), String> {
 
     let (tracks, current, name) = {
         let np = now_playing.peek();
-        let tracks: Vec<player::Track> =
-            np.queue.entries().iter().map(|e| (*e.track).clone()).collect();
+        let tracks: Vec<player::Track> = np
+            .queue
+            .entries()
+            .iter()
+            .map(|e| (*e.track).clone())
+            .collect();
         let current = np.queue.current_index().unwrap_or(0);
         (tracks, current, queues.peek().active_slot().name.clone())
     };
@@ -1651,7 +1733,10 @@ async fn clear_all_queues() -> Result<(), String> {
     let start = std::time::Instant::now();
     while !(queues.peek().slots().len() >= 2 && queues.peek().settled()) {
         if start.elapsed() > Duration::from_secs(20) {
-            return Err(format!("no second queue ({} queues)", queues.peek().slots().len()));
+            return Err(format!(
+                "no second queue ({} queues)",
+                queues.peek().slots().len()
+            ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1705,7 +1790,11 @@ async fn clear_all_queues() -> Result<(), String> {
     .await?;
     shot("04k-queues-cleared").await?;
     click(".np-volume .queue-toggle").await?;
-    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+    wait_for(
+        "queue panel closed",
+        "!document.querySelector('.queue-panel')",
+    )
+    .await?;
 
     // The same songs again, for the steps after, from the album page they start on.
     crate::queues::play(tracks, current, None, &name, None);
@@ -1734,7 +1823,15 @@ async fn queue_keys() -> Result<(), String> {
 
     let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
     let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
-    let ids = move || -> Vec<u64> { now_playing.peek().queue.entries().iter().map(|e| e.id).collect() };
+    let ids = move || -> Vec<u64> {
+        now_playing
+            .peek()
+            .queue
+            .entries()
+            .iter()
+            .map(|e| e.id)
+            .collect()
+    };
     // Polls `done` (state, not the page) until true.
     async fn wait_until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
         let start = std::time::Instant::now();
@@ -1746,7 +1843,8 @@ async fn queue_keys() -> Result<(), String> {
         }
         Ok(())
     }
-    const FOCUSED: &str = "Number(document.activeElement?.closest?.('.queue-panel .queue-row')?.dataset.entry ?? -1)";
+    const FOCUSED: &str =
+        "Number(document.activeElement?.closest?.('.queue-panel .queue-row')?.dataset.entry ?? -1)";
     let focused = || async { eval::<i64>(&format!("return {FOCUSED};")).await };
 
     eval::<bool>("document.activeElement?.blur(); return true;").await?;
@@ -1758,15 +1856,25 @@ async fn queue_keys() -> Result<(), String> {
     .await?;
     let first = focused().await?;
     press("j").await?;
-    wait_for("j: the next song selected", &format!("{FOCUSED} !== {first} && {FOCUSED} >= 0")).await?;
+    wait_for(
+        "j: the next song selected",
+        &format!("{FOCUSED} !== {first} && {FOCUSED} >= 0"),
+    )
+    .await?;
     let song = focused().await? as u64;
-    let at = ids().iter().position(|&i| i == song).ok_or("selected song not in the queue")?;
+    let at = ids()
+        .iter()
+        .position(|&i| i == song)
+        .ok_or("selected song not in the queue")?;
     if at + 2 >= ids().len() {
         return Err("too few songs after the current one to move".into());
     }
 
     press_shift("J").await?;
-    wait_until("J: the song moved down", || ids().get(at + 1) == Some(&song)).await?;
+    wait_until("J: the song moved down", || {
+        ids().get(at + 1) == Some(&song)
+    })
+    .await?;
     wait_for("J: still selected", &format!("{FOCUSED} === {song}")).await?;
     shot("04l-queue-keys").await?;
     press_shift("K").await?;
@@ -1776,7 +1884,11 @@ async fn queue_keys() -> Result<(), String> {
     let after = ids()[at + 1];
     press("x").await?;
     wait_until("x: the song removed", || !ids().contains(&song)).await?;
-    wait_for("x: the next song selected", &format!("{FOCUSED} === {after}")).await?;
+    wait_for(
+        "x: the next song selected",
+        &format!("{FOCUSED} === {after}"),
+    )
+    .await?;
     press("Enter").await?;
     wait_until("Enter: the selected song playing", || {
         let np = now_playing.peek();
@@ -1793,7 +1905,8 @@ async fn queue_keys() -> Result<(), String> {
 
     // On the album page: a adds the album, A plays the selected track next.
     eval::<bool>("document.activeElement?.blur(); return true;").await?;
-    let tracks = eval::<usize>("return document.querySelectorAll('.tracks tr[data-track]').length;").await?;
+    let tracks =
+        eval::<usize>("return document.querySelectorAll('.tracks tr[data-track]').length;").await?;
     let len = ids().len();
     press("a").await?;
     wait_until("a: the album added", || ids().len() == len + tracks).await?;
@@ -1862,7 +1975,11 @@ async fn queue_keys() -> Result<(), String> {
 
     // With the panel hidden, the queue keys do nothing, and help leaves them out.
     click(".np-volume .queue-toggle").await?;
-    wait_for("queue panel closed", "!document.querySelector('.queue-panel')").await?;
+    wait_for(
+        "queue panel closed",
+        "!document.querySelector('.queue-panel')",
+    )
+    .await?;
     press("]").await?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     if queues.peek().active() != first_queue {
@@ -1876,13 +1993,18 @@ async fn queue_keys() -> Result<(), String> {
     .await?;
     for label in ["Previous / next queue", "Move selected song down / up"] {
         if rows.iter().any(|r| r == label) {
-            return Err(format!("help lists \"{label}\" with the queue panel hidden"));
+            return Err(format!(
+                "help lists \"{label}\" with the queue panel hidden"
+            ));
         }
     }
     press("Escape").await?;
     wait_for("help closed", "!document.querySelector('.keys-help')").await?;
     crate::queues::remove(second);
-    wait_until("the second queue removed", || queues.peek().slots().len() == 1).await?;
+    wait_until("the second queue removed", || {
+        queues.peek().slots().len() == 1
+    })
+    .await?;
     wait_until("still playing", || {
         now_playing.peek().state == player::PlaybackState::Playing
     })
@@ -1908,7 +2030,12 @@ async fn now_playing_view() -> Result<(), String> {
         }
         Ok::<(), String>(())
     };
-    let song = now_playing.peek().track.clone().ok_or("nothing playing")?.song;
+    let song = now_playing
+        .peek()
+        .track
+        .clone()
+        .ok_or("nothing playing")?
+        .song;
 
     // The view's cover for the song playing is fetched ahead, before the view
     // ever opens (the server can take a second or more to make that size).
@@ -1919,7 +2046,9 @@ async fn now_playing_view() -> Result<(), String> {
     let start = std::time::Instant::now();
     while store.cover(&cover, size).is_none() {
         if start.elapsed() > Duration::from_secs(10) {
-            return Err(format!("the playing song's {size} px cover wasn't fetched ahead"));
+            return Err(format!(
+                "the playing song's {size} px cover wasn't fetched ahead"
+            ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -2018,9 +2147,13 @@ async fn now_playing_view() -> Result<(), String> {
 
     // Scrolled down, then the song changes: up next starts from the top.
     let first: u64 = expected[0].parse().map_err(|_| "bad entry id")?;
-    eval::<bool>("document.querySelector('.np-view-next ol').scrollTop = 300; return true;").await?;
+    eval::<bool>("document.querySelector('.np-view-next ol').scrollTop = 300; return true;")
+        .await?;
     click(".np-view-next-row").await?;
-    wait_for_queue("the up-next song playing", |q| q.current_id() == Some(first)).await?;
+    wait_for_queue("the up-next song playing", |q| {
+        q.current_id() == Some(first)
+    })
+    .await?;
     wait_for(
         "up next back at the top",
         "document.querySelector('.np-view-next ol').scrollTop === 0",
@@ -2034,10 +2167,19 @@ async fn now_playing_view() -> Result<(), String> {
     .await?;
     wait_for("closed by Escape", "!document.querySelector('.np-view')").await?;
 
-    let song = now_playing.peek().track.clone().ok_or("nothing playing")?.song;
+    let song = now_playing
+        .peek()
+        .track
+        .clone()
+        .ok_or("nothing playing")?
+        .song;
     let album = song.album.clone().ok_or("the song has no album")?;
     click(".np-open").await?;
-    wait_for("the view open again", "document.querySelector('.np-view-album')").await?;
+    wait_for(
+        "the view open again",
+        "document.querySelector('.np-view-album')",
+    )
+    .await?;
     click(".np-view-album").await?;
     wait_for(
         "closed, on the album's page",
@@ -2055,13 +2197,10 @@ async fn now_playing_view() -> Result<(), String> {
 /// play to a silent output, which the player still reports the volume of).
 async fn volume_controls() -> Result<(), String> {
     use dioxus::prelude::*;
-    let volume =
-        try_consume_context::<Signal<crate::volume::Volume>>().ok_or("no volume")?;
+    let volume = try_consume_context::<Signal<crate::volume::Volume>>().ok_or("no volume")?;
     // A slider drag: input events with the new value.
-    act(
-        "const s = document.querySelector('.np-volume .slider'); \
-         s.value = '0.4'; s.dispatchEvent(new Event('input', {bubbles: true})); return true;",
-    )
+    act("const s = document.querySelector('.np-volume .slider'); \
+         s.value = '0.4'; s.dispatchEvent(new Event('input', {bubbles: true})); return true;")
     .await?;
     wait_for(
         "slider at 40%",
@@ -2332,7 +2471,8 @@ async fn refresh_in_background() -> Result<(), String> {
     .await
 }
 
-const OFFLINE_SETTINGS_LAYOUT: &str = "return ['.offline-settings .sync-now', '.settings-page > .panel:last-child']
+const OFFLINE_SETTINGS_LAYOUT: &str =
+    "return ['.offline-settings .sync-now', '.settings-page > .panel:last-child']
     .map(selector => {
         const {x, y, width, height} = document.querySelector(selector).getBoundingClientRect();
         return [x, y, width, height];
@@ -2434,10 +2574,8 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     )
     .await?;
 
-    act(
-        "document.querySelector('.tracks tr:not(.disc)')\
-            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
-    )
+    act("document.querySelector('.tracks tr:not(.disc)')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;")
     .await?;
     let now_playing = try_consume_context::<Signal<crate::NowPlaying>>().ok_or("no now playing")?;
     let crate::Position(position) =
@@ -2566,10 +2704,8 @@ async fn offline() -> Result<subsonic::Client, String> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    act(
-        "document.querySelector('.tracks tr:not(.disc)')\
-            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;",
-    )
+    act("document.querySelector('.tracks tr:not(.disc)')\
+            .dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return true;")
     .await?;
     let crate::Position(position) =
         try_consume_context::<crate::Position>().ok_or("no position")?;
@@ -2710,14 +2846,22 @@ async fn favourites_offline_then_sent(
     if on_server().await? == was {
         return Err("the server didn't get the change".into());
     }
-    if store.is_starred(StarKind::Song, song).map_err(|e| e.to_string())? == was {
+    if store
+        .is_starred(StarKind::Song, song)
+        .map_err(|e| e.to_string())?
+        == was
+    {
         return Err("the Refresh undid the change".into());
     }
 
     // Only favourites: the album shows if its song is now starred.
     eval::<bool>("document.activeElement?.blur(); return true;").await?;
     press_shift("F").await?;
-    wait_for("the Favourites filter on", "document.querySelector('.favourites-only[aria-pressed=true]')").await?;
+    wait_for(
+        "the Favourites filter on",
+        "document.querySelector('.favourites-only[aria-pressed=true]')",
+    )
+    .await?;
     let card = format!("document.querySelector('.grid .card.album[data-album={album:?}]')");
     if was {
         wait_for("favourites without the album", &format!("!{card}")).await?;
@@ -2726,16 +2870,22 @@ async fn favourites_offline_then_sent(
     }
     shot("09b-favourites-filter").await?;
     press_shift("F").await?;
-    wait_for("all albums again", "document.querySelector('.favourites-only[aria-pressed=false]')").await?;
+    wait_for(
+        "all albums again",
+        "document.querySelector('.favourites-only[aria-pressed=false]')",
+    )
+    .await?;
 
     // Online, a change goes straight to the server.
     click(&format!(".grid .card.album[data-album={album:?}]")).await?;
     wait_for("the track's heart, as sent", &shows(!was)).await?;
     click(".tracks tr:not(.disc) .row-favourite").await?;
     wait_for("the heart changed back", &shows(was)).await?;
-    wait_store("the change saved and sent at once", Duration::from_secs(10), || {
-        Ok(store.is_starred(StarKind::Song, song)? == was && store.pending_star_count()? == 0)
-    })
+    wait_store(
+        "the change saved and sent at once",
+        Duration::from_secs(10),
+        || Ok(store.is_starred(StarKind::Song, song)? == was && store.pending_star_count()? == 0),
+    )
     .await?;
     if on_server().await? != was {
         return Err("the change back didn't reach the server".into());

@@ -146,18 +146,29 @@ pub async fn add(
         Dest::Queue(id) => {
             // It may have become the one played since the menu opened.
             if queues.peek().active() == id {
-                player.send(Command::Add { tracks, place: Place::End });
+                player.send(Command::Add {
+                    tracks,
+                    place: Place::End,
+                });
             } else if !queues.write().add_to_parked(id, tracks) {
                 return;
             }
-            let queue = queues.peek().get(id).map(|s| s.name.clone()).unwrap_or_default();
+            let queue = queues
+                .peek()
+                .get(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             format!("Added to {queue}: {name}")
         }
         Dest::New => {
             let mut q = player::Queue::new(crate::catalog::seed());
             q.add(tracks, Place::End);
             let id = queues.write().park_new(&name, source, q);
-            let queue = queues.peek().get(id).map(|s| s.name.clone()).unwrap_or_default();
+            let queue = queues
+                .peek()
+                .get(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             format!("New queue: {queue}")
         }
     };
@@ -197,7 +208,9 @@ async fn play_from(client: Client, popups: Popups, at: InAlbum) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     /// The album, from the start or shuffled.
-    Play { shuffle: bool },
+    Play {
+        shuffle: bool,
+    },
     /// The track's album, from the track.
     PlayFrom,
     Open,
@@ -228,7 +241,16 @@ pub fn MenuLayer() -> Element {
     let queues = use_context::<Signal<Queues>>();
     let mut view = use_context::<Signal<crate::View>>();
     let favourites = use_context::<crate::favourites::Favourites>();
-    let (Some(Menu { x, y, target, picking }), Some(client)) = (menu(), session.read().clone()) else {
+    let (
+        Some(Menu {
+            x,
+            y,
+            target,
+            picking,
+        }),
+        Some(client),
+    ) = (menu(), session.read().clone())
+    else {
         return rsx! {};
     };
     let (name, album, from) = match &target {
@@ -289,7 +311,9 @@ pub fn MenuLayer() -> Element {
         Some(_) if !picking => (items + 1, seps + 1),
         _ => (items, seps),
     };
-    let starred = favourite.as_ref().is_some_and(|(kind, id, _)| favourites.has(*kind, id));
+    let starred = favourite
+        .as_ref()
+        .is_some_and(|(kind, id, _)| favourites.has(*kind, id));
     let height = items * ITEM_H + seps * SEP_H + MENU_BORDER;
     let focus = |e: MountedEvent| async move {
         _ = e.set_focus(true).await;

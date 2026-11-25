@@ -60,12 +60,18 @@ pub struct SyncOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncProgress {
     /// Listing the server's albums: how many so far, of roughly `total`.
-    Albums { done: usize, total: usize },
+    Albums {
+        done: usize,
+        total: usize,
+    },
     /// The server's album list, before it's checked and saved (to show at once).
     AlbumsListed(Vec<Album>),
     /// Listing the server's songs: how many so far, of `total` (what the
     /// albums hold; the count can pass it if songs were added meanwhile).
-    Songs { done: usize, total: usize },
+    Songs {
+        done: usize,
+        total: usize,
+    },
     /// Saving the listing (one transaction; a while for a big library).
     Saving,
     Downloading(DownloadProgress),
@@ -785,7 +791,10 @@ mod tests {
     fn calibrates_opus_estimates_from_downloaded_files() {
         let (store, dir) = temp_store("sync-calibration");
         store
-            .apply_listing(&[album("a", "2024", 1)], vec![song("a1", "a", 1, "One", 100)])
+            .apply_listing(
+                &[album("a", "2024", 1)],
+                vec![song("a1", "a", 1, "One", 100)],
+            )
             .unwrap();
         // Too little history: estimates are taken as they are.
         let calibration = store.size_calibration(128).unwrap();
@@ -800,7 +809,10 @@ mod tests {
             .unwrap();
         let calibration = store.size_calibration(128).unwrap();
         assert_eq!(calibration.scale(1_000_000), 1_100_000);
-        assert_eq!(store.size_calibration(96).unwrap().scale(1_000_000), 1_000_000);
+        assert_eq!(
+            store.size_calibration(96).unwrap().scale(1_000_000),
+            1_000_000
+        );
         // And it learns from what this sync downloads.
         calibration.record(1_000_000, 1_600_000);
         assert_eq!(calibration.scale(1_000_000), 862_500);

@@ -11,7 +11,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{Command, Event, EntryId, Msg, Output, PlaybackState, Queue, SavedQueue, Track};
+use crate::{Command, EntryId, Event, Msg, Output, PlaybackState, Queue, SavedQueue, Track};
 
 /// A loggable description of `cmd`. Never the tracks themselves: their stream
 /// URLs carry the auth token.
@@ -23,7 +23,10 @@ fn summary(cmd: &Command) -> String {
         Command::Add { tracks, place } => format!("Add({} tracks, {place:?})", tracks.len()),
         Command::Restore(q) => format!("Restore({})", saved_summary(q)),
         Command::Switch { token, to, play } => {
-            format!("Switch(token {token}, to {}, play {play})", saved_summary(to))
+            format!(
+                "Switch(token {token}, to {}, play {play})",
+                saved_summary(to)
+            )
         }
         other => format!("{other:?}"),
     }
@@ -241,7 +244,8 @@ impl Engine {
                 self.queue.add(tracks, place);
                 if was_empty {
                     // Something to resume from: Play starts here.
-                    self.queue.set_current(self.queue.entries().first().map(|e| e.id));
+                    self.queue
+                        .set_current(self.queue.entries().first().map(|e| e.id));
                 }
                 self.edited();
             }

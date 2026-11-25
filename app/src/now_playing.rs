@@ -61,7 +61,10 @@ pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
     };
     let after = entries[cur + 1..].iter();
     let wrapped = (queue.repeat() == Repeat::All).then(|| entries[..cur].iter());
-    after.chain(wrapped.into_iter().flatten()).cloned().collect()
+    after
+        .chain(wrapped.into_iter().flatten())
+        .cloned()
+        .collect()
 }
 
 /// A title up to its last word, and that word: the heart is kept with it.
@@ -245,7 +248,10 @@ mod tests {
 
     #[test]
     fn the_title_splits_before_its_last_word() {
-        assert_eq!(split_last_word("Tomorrow's Here Today"), ("Tomorrow's Here ", "Today"));
+        assert_eq!(
+            split_last_word("Tomorrow's Here Today"),
+            ("Tomorrow's Here ", "Today")
+        );
         assert_eq!(split_last_word("Solitude"), ("", "Solitude"));
         assert_eq!(split_last_word("Feijão  Dois "), ("Feijão  ", "Dois"));
     }

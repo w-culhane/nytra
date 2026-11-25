@@ -147,7 +147,11 @@ impl Queue {
     /// current entry (None if `tracks` is empty).
     pub fn replace(&mut self, tracks: Vec<Track>, start: usize) -> Option<EntryId> {
         self.entries = self.make_entries(tracks);
-        let start = self.entries.get(start).or(self.entries.first()).map(|e| e.id);
+        let start = self
+            .entries
+            .get(start)
+            .or(self.entries.first())
+            .map(|e| e.id);
         self.current = start;
         if self.unshuffled.is_some() {
             self.unshuffled = Some(self.ids());
@@ -456,7 +460,12 @@ mod tests {
         q.add(vec![track(10)], Place::Next);
         q.add(vec![track(11)], Place::End);
         assert_eq!(song_of(&q, q.next(true)), Some(10));
-        let id5 = q.entries().iter().find(|e| e.track.song.id == "s5").unwrap().id;
+        let id5 = q
+            .entries()
+            .iter()
+            .find(|e| e.track.song.id == "s5")
+            .unwrap()
+            .id;
         q.remove(&[id5]);
         q.move_to(q.entries()[0].id, 3); // reordering play order only
         q.set_shuffle(false);
@@ -494,7 +503,11 @@ mod tests {
         assert_eq!(order_of(&r), (0..8).collect::<Vec<_>>());
 
         // A broken unshuffled order (not each index once) means unshuffled.
-        for bad in [vec![0, 0, 1, 2, 3, 4, 5, 6], vec![0, 1], vec![0, 1, 2, 3, 4, 5, 6, 99]] {
+        for bad in [
+            vec![0, 0, 1, 2, 3, 4, 5, 6],
+            vec![0, 1],
+            vec![0, 1, 2, 3, 4, 5, 6, 99],
+        ] {
             r.restore(saved.clone(), Some(99), Some(bad), Repeat::Off);
             assert!(!r.shuffle());
             assert_eq!(r.current_id(), None, "out-of-range current");

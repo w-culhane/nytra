@@ -330,7 +330,11 @@ fn App() -> Element {
                             queues.write().queue_seen();
                         }
                     }
-                    Event::SwitchedOut { token, queue, position } => {
+                    Event::SwitchedOut {
+                        token,
+                        queue,
+                        position,
+                    } => {
                         queues.write().switched_out(token, queue, position);
                     }
                     Event::StateChanged(s) => now_playing.write().state = s,

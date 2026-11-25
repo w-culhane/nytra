@@ -13,12 +13,12 @@ use crate::album;
 use crate::catalog::{self, Catalog};
 use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
-use crate::queue::{Target, use_menus};
-use crate::volume::Volume;
 use crate::offline::{
     self, Background, LibrarySync, MetadataStep, Offline, Server, SyncState, load_album, to_tracks,
     tracks_from, use_offline,
 };
+use crate::queue::{Target, use_menus};
+use crate::volume::Volume;
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
     Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
@@ -413,7 +413,11 @@ fn ShellToolbar(library_shown: bool) -> Element {
 #[component]
 fn LibraryTools() -> Element {
     let mut library = use_context::<Signal<Library>>();
-    let Library { order, query, favourites } = library();
+    let Library {
+        order,
+        query,
+        favourites,
+    } = library();
     // A new order starts from the top, as soltra's.
     let mut set_order = move |o: catalog::SortOrder| {
         library.write().order = o;
@@ -579,7 +583,11 @@ fn OfflineSettings() -> Element {
         })
         .or_else(|| {
             usage.as_ref().filter(|u| u.metadata_synced).map(|u| {
-                format!("{} of {} songs downloaded", count(u.offline), count(u.songs))
+                format!(
+                    "{} of {} songs downloaded",
+                    count(u.offline),
+                    count(u.songs)
+                )
             })
         })
         .unwrap_or_default();
@@ -882,7 +890,9 @@ fn use_album_order(catalog: Signal<Catalog>) {
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
-            let only = l.favourites.then(|| crate::favourites::albums(&starred.read()));
+            let only = l
+                .favourites
+                .then(|| crate::favourites::albums(&starred.read()));
             catalog::arrange(albums, l.order, &l.query, only.as_ref())
         }
         _ => Vec::new(),
@@ -899,7 +909,10 @@ struct GridWindow {
 }
 
 /// Until the script has measured the grid: enough to fill a screen.
-const FIRST_WINDOW: GridWindow = GridWindow { first: 0, count: 60 };
+const FIRST_WINDOW: GridWindow = GridWindow {
+    first: 0,
+    count: 60,
+};
 
 /// Feeds grid-window.js's reports to `window` until the grid goes.
 async fn listen_grid_window(mut window: Signal<GridWindow>) {
@@ -1033,7 +1046,10 @@ fn AlbumCard(
     let mut view = use_context::<Signal<View>>();
     let popups = use_context::<Popups>();
     let menus = use_menus();
-    let target = Target::Album { id: id.clone(), name: name.clone() };
+    let target = Target::Album {
+        id: id.clone(),
+        name: name.clone(),
+    };
     let (mut hovered, mut focused) = (hovered, focused);
     rsx! {
         div { class: "card album", tabindex: "0",
@@ -1370,7 +1386,10 @@ fn one_track(tracks: &[Track], i: usize, song: &Song, album: &str) -> Target {
     Target::Tracks {
         tracks: tracks.get(i).cloned().into_iter().collect(),
         name: song.title.clone(),
-        from: Some(crate::queue::InAlbum { album: album.to_owned(), index: i }),
+        from: Some(crate::queue::InAlbum {
+            album: album.to_owned(),
+            index: i,
+        }),
     }
 }
 
@@ -1506,7 +1525,10 @@ pub(crate) fn Cover(
     match cover {
         Some(id) => {
             let behind = placeholder.map(|p| {
-                format!("background-image: url('{}');", offline::cover_src(&id, p, album.as_deref()))
+                format!(
+                    "background-image: url('{}');",
+                    offline::cover_src(&id, p, album.as_deref())
+                )
             });
             rsx! {
                 img { class: "cover", draggable: "false",
@@ -1573,7 +1595,11 @@ fn NowPlayingBar() -> Element {
 pub(crate) fn PlaybackControls() -> Element {
     let np = use_context::<Signal<NowPlaying>>();
     let player = use_player();
-    let NowPlaying { track, state, queue } = np();
+    let NowPlaying {
+        track,
+        state,
+        queue,
+    } = np();
     let (shuffle, repeat) = (queue.shuffle(), queue.repeat());
     let (repeat_title, next_repeat) = match repeat {
         Repeat::Off => ("Repeat: off", Repeat::All),

@@ -45,7 +45,11 @@ impl SavedQueue {
     /// `queue` as it stands, `position` into its current entry.
     pub fn of(queue: &Queue, position: Duration) -> Self {
         Self {
-            tracks: queue.entries().iter().map(|e| Track::clone(&e.track)).collect(),
+            tracks: queue
+                .entries()
+                .iter()
+                .map(|e| Track::clone(&e.track))
+                .collect(),
             current: queue.current_index(),
             unshuffled: queue.unshuffled_indices(),
             repeat: queue.repeat(),
@@ -101,11 +105,16 @@ pub enum Command {
     Previous,
     Seek(Duration),
     /// Change tracks without starting playback if paused or stopped.
-    Skip { forward: bool },
+    Skip {
+        forward: bool,
+    },
     /// Seek relative to the engine's current position, in signed microseconds.
     SeekRelative(i64),
     /// Seek only if this queue entry is still current.
-    SeekTo { entry: EntryId, position: Duration },
+    SeekTo {
+        entry: EntryId,
+        position: Duration,
+    },
     /// 0.0..=1.0 on the cubic scale desktop volume controls show, so 0.5
     /// here is 50% in GNOME's mixer. Sets this app's volume in the system
     /// mixer (not a separate one in the app).
@@ -137,7 +146,10 @@ pub enum Event {
     /// This app's volume in the system mixer (cubic, as `SetVolume`), when it
     /// is first known (once audio is playing, since the system restores it per
     /// app) and whenever it changes, from here or the desktop's mixer.
-    Volume { level: f32, muted: bool },
+    Volume {
+        level: f32,
+        muted: bool,
+    },
     /// Mute changed before the mixer reported its volume level.
     Muted(bool),
     /// Something went wrong. Playback errors have already stopped playback.
@@ -176,7 +188,10 @@ enum Msg {
     Bus(gstreamer::Message),
     /// playbin accepted the next queue entry for a gapless transition.
     /// `generation` says which loaded track it follows (see `Engine::generation`).
-    Gapless { generation: u64, id: EntryId },
+    Gapless {
+        generation: u64,
+        id: EntryId,
+    },
 }
 
 #[derive(Clone)]

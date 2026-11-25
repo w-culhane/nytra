@@ -587,11 +587,22 @@ mod tests {
         let mut qs = Queues::new();
         let a = qs.active();
         let mut q = Queue::new(1);
-        q.add(parked(2).entries().iter().map(|e| Track::clone(&e.track)).collect(), player::Place::End);
+        q.add(
+            parked(2)
+                .entries()
+                .iter()
+                .map(|e| Track::clone(&e.track))
+                .collect(),
+            player::Place::End,
+        );
         let b = qs.park_new("Help!", Some("album:h".into()), q);
         assert_eq!(qs.active(), a, "not played");
         assert!(qs.can_switch_to(b));
-        let more: Vec<Track> = parked(3).entries().iter().map(|e| Track::clone(&e.track)).collect();
+        let more: Vec<Track> = parked(3)
+            .entries()
+            .iter()
+            .map(|e| Track::clone(&e.track))
+            .collect();
         assert!(qs.add_to_parked(b, more.clone()));
         assert_eq!(qs.get(b).unwrap().parked.as_ref().unwrap().queue.len(), 5);
         assert!(!qs.add_to_parked(a, more), "the played one isn't parked");

@@ -5,7 +5,12 @@ use subsonic::{Album, AlbumWithSongs, ItemDate, Song};
 
 /// "Album", "EP", "Single", "Compilation" or "Soundtrack", when the server says.
 pub fn release_label(album: &Album) -> Option<&'static str> {
-    let has = |t: &str| album.release_types.iter().any(|r| r.eq_ignore_ascii_case(t));
+    let has = |t: &str| {
+        album
+            .release_types
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(t))
+    };
     let primary = album.release_types.first()?.to_ascii_lowercase();
     Some(match primary.as_str() {
         "album" if has("compilation") || album.is_compilation == Some(true) => "Compilation",
@@ -40,7 +45,11 @@ pub fn year(album: &Album) -> Option<u32> {
 /// reads "Released in 1997 on Rhino"; with neither date nor label, nothing.
 pub fn release_lines(album: &Album) -> Vec<String> {
     let (original, edition) = (album.original_release_date, album.release_date);
-    let first = if original.year.is_some() { original } else { edition };
+    let first = if original.year.is_some() {
+        original
+    } else {
+        edition
+    };
     let when = match (first.month, date(first)) {
         (Some(_), Some(d)) => Some(d),
         (None, Some(year)) => Some(format!("in {year}")),
@@ -58,7 +67,11 @@ pub fn release_lines(album: &Album) -> Vec<String> {
     let on = (!labels.is_empty()).then(|| format!("on {}", labels.join(", ")));
     let mut lines = Vec::new();
     if when.is_some() || on.is_some() {
-        let parts: Vec<String> = ["Released".to_string()].into_iter().chain(when).chain(on).collect();
+        let parts: Vec<String> = ["Released".to_string()]
+            .into_iter()
+            .chain(when)
+            .chain(on)
+            .collect();
         lines.push(parts.join(" "));
     }
     if original.year.is_some() && edition.year.is_some() && edition != original {
@@ -70,8 +83,18 @@ pub fn release_lines(album: &Album) -> Vec<String> {
 /// "April 5, 2010", "April 2010" or "2010", as far as the date is known.
 fn date(d: ItemDate) -> Option<String> {
     const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August", "September",
-        "October", "November", "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
     let year = d.year?;
     let month = d.month.and_then(|m| MONTHS.get(m.checked_sub(1)? as usize));
@@ -193,16 +216,27 @@ mod tests {
     #[test]
     fn labels_releases() {
         let label = |v| release_label(&album(v).album);
-        assert_eq!(label(json!({ "releaseTypes": ["ep", "remix"] })), Some("EP"));
+        assert_eq!(
+            label(json!({ "releaseTypes": ["ep", "remix"] })),
+            Some("EP")
+        );
         assert_eq!(label(json!({ "releaseTypes": ["single"] })), Some("Single"));
-        assert_eq!(label(json!({ "releaseTypes": ["album", "compilation"] })), Some("Compilation"));
+        assert_eq!(
+            label(json!({ "releaseTypes": ["album", "compilation"] })),
+            Some("Compilation")
+        );
         assert_eq!(label(json!({ "releaseTypes": ["album"] })), Some("Album"));
         assert_eq!(label(json!({})), None);
     }
 
     #[test]
     fn lists_every_genre() {
-        let g = |v| genres(&album(v).album).into_iter().map(String::from).collect::<Vec<_>>();
+        let g = |v| {
+            genres(&album(v).album)
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             g(json!({ "genre": "Drum and Bass",
                 "genres": [{ "name": "Drum and Bass" }, { "name": "Neurofunk" }] })),
@@ -225,7 +259,10 @@ mod tests {
         assert_eq!(year(&album(reissue.clone()).album), Some(2010));
         assert_eq!(
             lines(reissue),
-            ["Released April 5, 2010 on Vision Recordings", "Reissued April 9, 2012"]
+            [
+                "Released April 5, 2010 on Vision Recordings",
+                "Reissued April 9, 2012"
+            ]
         );
         let same = json!({ "year": 2024, "month": 5, "day": 5 });
         assert_eq!(
@@ -234,20 +271,30 @@ mod tests {
             ["Released May 5, 2024 on Flyance Records"]
         );
         assert_eq!(
-            lines(json!({ "originalReleaseDate": { "year": 1997 }, "recordLabels": [{ "name": "Rhino" }] })),
+            lines(
+                json!({ "originalReleaseDate": { "year": 1997 }, "recordLabels": [{ "name": "Rhino" }] })
+            ),
             ["Released in 1997 on Rhino"]
         );
-        assert_eq!(lines(json!({ "recordLabels": [{ "name": "Rhino" }] })), ["Released on Rhino"]);
+        assert_eq!(
+            lines(json!({ "recordLabels": [{ "name": "Rhino" }] })),
+            ["Released on Rhino"]
+        );
         // No label (none listed, a blank name, or MusicBrainz's "[no label]"
         // for a self-release): no "on …" at all.
         let day = json!({ "year": 2017, "month": 5, "day": 26 });
-        assert_eq!(lines(json!({ "originalReleaseDate": day })), ["Released May 26, 2017"]);
+        assert_eq!(
+            lines(json!({ "originalReleaseDate": day })),
+            ["Released May 26, 2017"]
+        );
         assert_eq!(
             lines(json!({ "originalReleaseDate": day, "recordLabels": [{ "name": " " }] })),
             ["Released May 26, 2017"]
         );
         assert_eq!(
-            lines(json!({ "originalReleaseDate": day, "recordLabels": [{ "name": "[no label]" }] })),
+            lines(
+                json!({ "originalReleaseDate": day, "recordLabels": [{ "name": "[no label]" }] })
+            ),
             ["Released May 26, 2017"]
         );
         assert!(lines(json!({ "originalReleaseDate": {}, "releaseDate": {} })).is_empty());

@@ -21,8 +21,8 @@
 //! All calls are synchronous and quick (one SQLite connection behind a mutex),
 //! except the syncs, which talk to the server.
 
-use std::path::{Path, PathBuf};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -34,8 +34,8 @@ mod sync;
 pub use stars::{PendingStar, StarReport, Starred};
 pub use subsonic::StarKind;
 pub use sync::{
-    Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions,
-    SyncProgress, TrackDownload, Usage,
+    Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions, SyncProgress,
+    TrackDownload, Usage,
 };
 
 const APP: &str = "nytra";
@@ -541,7 +541,10 @@ impl Store {
         }
         let cached = self.cover_cache.join(&name);
         let meta = std::fs::metadata(&cached).ok().filter(|m| m.is_file())?;
-        if meta.accessed().map_or(true, |t| age(t) >= COVER_TOUCH_EVERY) {
+        if meta
+            .accessed()
+            .map_or(true, |t| age(t) >= COVER_TOUCH_EVERY)
+        {
             let touched = std::fs::File::open(&cached).and_then(|f| {
                 f.set_times(std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now()))
             });
@@ -590,10 +593,14 @@ impl Store {
             if path.is_file() && !self.cover_is_stale(&path) {
                 return Ok(0);
             }
-            self.fetch_cover_to(client, cover_id, size, &path, |_| {}).await
+            self.fetch_cover_to(client, cover_id, size, &path, |_| {})
+                .await
         }
         .await;
-        let mut fetching = self.fetching_covers.lock().unwrap_or_else(|p| p.into_inner());
+        let mut fetching = self
+            .fetching_covers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         // No one else waiting (the map holds one, this the other).
         if Arc::strong_count(&lock) == 2 {
             fetching.remove(&name);
@@ -769,11 +776,16 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new((HashMap::new(), 0)));
-        let (counts, now, first) = (Arc::clone(&seen), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counts, now, first) = (
+            Arc::clone(&seen),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
         tokio::spawn(async move {
             loop {
                 let (mut conn, _) = listener.accept().await.unwrap();
-                let (counts, now, first) = (Arc::clone(&counts), Arc::clone(&now), Arc::clone(&first));
+                let (counts, now, first) =
+                    (Arc::clone(&counts), Arc::clone(&now), Arc::clone(&first));
                 tokio::spawn(async move {
                     let mut buf = vec![0; 4096];
                     let n = conn.read(&mut buf).await.unwrap();
@@ -819,11 +831,17 @@ mod tests {
         let (store, dir) = temp_store("cover-fetches");
         // Twelve covers, each asked for twice at once.
         let ids: Vec<String> = (0..12).map(|i| format!("c{i}")).collect();
-        let fetches = ids.iter().chain(&ids).map(|id| store.fetch_cover(&client, id, 300));
+        let fetches = ids
+            .iter()
+            .chain(&ids)
+            .map(|id| store.fetch_cover(&client, id, 300));
         let paths = futures_util::future::join_all(fetches).await;
         for (path, id) in paths.into_iter().zip(ids.iter().chain(&ids)) {
             let path = path.unwrap_or_else(|e| panic!("{id}: {e}"));
-            assert_eq!(std::fs::read_to_string(path).unwrap(), format!("cover {id}"));
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                format!("cover {id}")
+            );
         }
         {
             let (counts, most) = &*seen.lock().unwrap();
@@ -963,7 +981,11 @@ mod tests {
     fn set_times(path: &Path, used: std::time::SystemTime, fetched: std::time::SystemTime) {
         std::fs::File::open(path)
             .unwrap()
-            .set_times(std::fs::FileTimes::new().set_accessed(used).set_modified(fetched))
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_accessed(used)
+                    .set_modified(fetched),
+            )
             .unwrap();
     }
 
@@ -998,7 +1020,10 @@ mod tests {
 
         assert_eq!(store.cover("c", 300), Some(cached.clone()));
         let meta = std::fs::metadata(&cached).unwrap();
-        assert!(age(meta.accessed().unwrap()) < COVER_TOUCH_EVERY, "marked as used");
+        assert!(
+            age(meta.accessed().unwrap()) < COVER_TOUCH_EVERY,
+            "marked as used"
+        );
         // Using it doesn't make it fresh: only fetching it again does.
         assert!(store.cover_is_stale(&cached));
 

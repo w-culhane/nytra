@@ -187,7 +187,11 @@ async fn grid() -> Result<(), String> {
     let sizes: Vec<usize> = std::env::var("NYTRA_SMOKE_ALBUMS")
         .unwrap_or_else(|_| "5000,20000".into())
         .split(',')
-        .map(|n| n.trim().parse().map_err(|_| format!("NYTRA_SMOKE_ALBUMS: bad size {n:?}")))
+        .map(|n| {
+            n.trim()
+                .parse()
+                .map_err(|_| format!("NYTRA_SMOKE_ALBUMS: bad size {n:?}"))
+        })
         .collect::<Result<_, _>>()?;
     eval::<bool>(SETTLE_JS).await?;
     for n in std::iter::once(real.len()).chain(sizes) {
@@ -229,7 +233,10 @@ async fn grid() -> Result<(), String> {
             sort.push(
                 settle(
                     "document.querySelector('.sort-direction').click()",
-                    &format!("{FIRST} !== {}", serde_json::to_string(&first).unwrap_or_default()),
+                    &format!(
+                        "{FIRST} !== {}",
+                        serde_json::to_string(&first).unwrap_or_default()
+                    ),
                 )
                 .await?,
             );
@@ -244,17 +251,25 @@ async fn grid() -> Result<(), String> {
         )
         .await?;
         println!("perf: --- {n} albums");
-        println!("perf: show grid              {show_at:>7.1} ms shown (page settled {show:.0} ms)");
+        println!(
+            "perf: show grid              {show_at:>7.1} ms shown (page settled {show:.0} ms)"
+        );
         println!("perf: search \"e\" ({shown:.0} shown) {search:>7.1} ms");
         println!("perf: clear search           {clear:>7.1} ms");
-        println!("perf: reverse order          {:>7.1} ms, back {:.1} ms", sort[0], sort[1]);
+        println!(
+            "perf: reverse order          {:>7.1} ms, back {:.1} ms",
+            sort[0], sort[1]
+        );
         println!("perf: a saved badge appears  {badge:>7.1} ms");
         println!("perf: back from an album     {back}");
         println!("perf: ui round trip          {}", ui_thread().await?);
         println!("perf: scroll                 {scroll}");
         println!("perf: scroll the same again  {again}");
         println!("perf: (a card is {card:.0} px tall)");
-        println!("perf: memory (MB)            before showing {rss_before}, now {}", rss_mb());
+        println!(
+            "perf: memory (MB)            before showing {rss_before}, now {}",
+            rss_mb()
+        );
     }
     Ok(())
 }
@@ -341,7 +356,11 @@ async fn saved_badge(shell: super::ShellSignals) -> Result<f64, String> {
 async fn settled_result(what: &str) -> Result<f64, String> {
     for _ in 0..1200 {
         if let Some(at) = eval::<Option<f64>>("return window.__settled;").await? {
-            return if at < 0.0 { Err(format!("timed out: {what}")) } else { Ok(at) };
+            return if at < 0.0 {
+                Err(format!("timed out: {what}"))
+            } else {
+                Ok(at)
+            };
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -613,7 +632,11 @@ async fn spinner_steps() -> Result<String, String> {
          return [steps.slice(1), frames];",
     )
     .await?;
-    Ok(format!("steps {}\nperf:   frames {}", stats(steps), stats(frames)))
+    Ok(format!(
+        "steps {}\nperf:   frames {}",
+        stats(steps),
+        stats(frames)
+    ))
 }
 
 /// Logs in (fresh library: a metadata sync runs first), then measures idle,
