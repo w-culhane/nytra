@@ -339,6 +339,7 @@ pub fn Shell() -> Element {
         Signal::new(Catalog::Loading {
             done: 0,
             total: None,
+            covers: None,
         })
     });
     let sync = use_context_provider(LibrarySync::new);
@@ -967,7 +968,11 @@ fn AlbumGrid(shown: bool) -> Element {
     });
 
     let albums = match catalog() {
-        Catalog::Loading { done, total } => return rsx! { LibraryLoading { done, total } },
+        Catalog::Loading {
+            done,
+            total,
+            covers,
+        } => return rsx! { LibraryLoading { done, total, covers } },
         Catalog::Failed => {
             return rsx! {
                 LoadFailed {
@@ -1128,7 +1133,12 @@ fn AlbumCard(
 /// soltra's first-load screen: centered title, a bar filling as albums arrive,
 /// and the count.
 #[component]
-fn LibraryLoading(done: usize, total: Option<usize>) -> Element {
+fn LibraryLoading(done: usize, total: Option<usize>, covers: Option<(usize, usize)>) -> Element {
+    // The covers' step, once the albums are in, gets a bar of its own.
+    let (done, total) = match covers {
+        Some((fetched, of)) => (fetched, Some(of)),
+        None => (done, total),
+    };
     let pct = match total {
         Some(t) if t > 0 => (done as f64 / t as f64 * 100.0).min(100.0),
         _ => 0.0,
@@ -1141,7 +1151,14 @@ fn LibraryLoading(done: usize, total: Option<usize>) -> Element {
                 div { class: "bar", style: "width: {pct}%" }
             }
             p { class: "muted count",
-                if let Some(t) = total { "{count(done)} of {count(t)} albums" }
+                if let Some((fetched, of)) = covers {
+                    match of - fetched {
+                        1 => "Loading covers · 1 left".to_owned(),
+                        left => format!("Loading covers · {} left", count(left)),
+                    }
+                } else if let Some(t) = total {
+                    "{count(done)} of {count(t)} albums"
+                }
             }
         }
     }

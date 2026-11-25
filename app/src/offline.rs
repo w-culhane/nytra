@@ -409,9 +409,13 @@ pub async fn sync_metadata(
                 catalog.set(Catalog::Loading {
                     done,
                     total: Some(total),
+                    covers: None,
                 });
             }
             library::SyncProgress::AlbumsListed(albums) => {
+                if !showing {
+                    first_covers(&covers.0, &covers.1, &albums, catalog).await;
+                }
                 if crate::smoke::dir().is_some() && !showing {
                     // Smoke runs only: libraries that load instantly would
                     // otherwise leave nothing of the loading screen to capture.
@@ -432,7 +436,7 @@ pub async fn sync_metadata(
     unreachable.set(matches!(&result, Err(library::Error::Server(e)) if e.is_unreachable()));
     if let Ok(report) = &result {
         catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
-        cache_album_covers(covers.0, covers.1);
+        cache_album_covers(covers.0, covers.1, &report.albums);
     }
     // The sync sent any favourites waiting, and may have brought others.
     if let (Some(favourites), Some(offline)) = (
@@ -447,28 +451,87 @@ pub async fn sync_metadata(
 /// The album grid's cover size.
 const GRID_COVER_SIZE: u32 = 300;
 
-/// Covers the background pass ([`cache_album_covers`]) fetches at once,
-/// leaving most of the store's turns for covers on screen.
+/// About how big a grid cover is (they average 30 KB): the background pass
+/// ([`cache_album_covers`]) caches every album's only if they'd take at most
+/// half of [`COVER_CACHE_MAX`], as trimming would only delete them again.
+const GRID_COVER_BYTES: u64 = 40 * 1024;
+
+/// Covers the background pass fetches at once, leaving most of the store's
+/// turns (8) for covers on screen.
 const ALBUM_COVERS_PARALLEL: usize = 2;
 
+/// The covers the first time the library loads waits for: the grid's first
+/// screen or so (a large window shows about 40).
+const FIRST_COVERS: usize = 48;
+
+/// The longest the loading screen waits for [`FIRST_COVERS`] (a slow or busy
+/// server): the grid shows the rest as they arrive.
+const FIRST_COVERS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The albums' cover ids in the grid's order, as it's sorted now.
+fn grid_covers(albums: &[subsonic::Album]) -> Vec<String> {
+    let order = try_consume_context::<Signal<crate::Library>>()
+        .map(|l| l.peek().order)
+        .unwrap_or_default();
+    crate::catalog::arrange(albums, order, "", None)
+        .into_iter()
+        .filter_map(|i| albums[i].cover_art.clone())
+        .collect()
+}
+
+/// The first time the library loads: fetches the covers of its first screen,
+/// all turns at once, with the loading screen counting them down (for at
+/// most [`FIRST_COVERS_WAIT`]), so the grid opens with its covers showing.
+async fn first_covers(
+    client: &Client,
+    store: &library::Store,
+    albums: &[subsonic::Album],
+    mut catalog: Signal<crate::catalog::Catalog>,
+) {
+    let ids = grid_covers(albums).into_iter().take(FIRST_COVERS);
+    let n = albums.len();
+    let mut of = 0;
+    let fetch = store.cache_covers(client, ids, GRID_COVER_SIZE, FIRST_COVERS, |left| {
+        of = of.max(left);
+        if of > 0 {
+            catalog.set(crate::catalog::Catalog::Loading {
+                done: n,
+                total: Some(n),
+                covers: Some((of - left, of)),
+            });
+        }
+    });
+    match tokio::time::timeout(FIRST_COVERS_WAIT, fetch).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::info!("couldn't fetch the first covers: {e}"),
+        Err(_) => tracing::info!("the first covers are slow; showing the library without them"),
+    }
+}
+
 /// Caches the grid cover of every album that has none saved, in the
-/// background, so the whole grid shows at once and offline (see
-/// [`library::Store::cache_album_covers`]). One pass at a time; not in smoke
-/// runs, whose timings it would disturb.
-fn cache_album_covers(client: Client, store: Arc<library::Store>) {
+/// background and in the grid's order, so the whole grid shows at once and
+/// offline. One pass at a time; not in smoke runs, whose timings it would
+/// disturb.
+fn cache_album_covers(client: Client, store: Arc<library::Store>, albums: &[subsonic::Album]) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static RUNNING: AtomicBool = AtomicBool::new(false);
-    if crate::smoke::dir().is_some() || RUNNING.swap(true, Ordering::SeqCst) {
+    if crate::smoke::dir().is_some() {
         return;
     }
+    if albums.len() as u64 * GRID_COVER_BYTES > COVER_CACHE_MAX / 2 {
+        tracing::info!(
+            albums = albums.len(),
+            "too many albums to cache every cover"
+        );
+        return;
+    }
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let ids = grid_covers(albums);
     tokio::spawn(async move {
         let cached = store
-            .cache_album_covers(
-                &client,
-                GRID_COVER_SIZE,
-                ALBUM_COVERS_PARALLEL,
-                COVER_CACHE_MAX,
-            )
+            .cache_covers(&client, ids, GRID_COVER_SIZE, ALBUM_COVERS_PARALLEL, |_| {})
             .await;
         if let Err(e) = cached {
             tracing::info!("stopped caching the albums' covers: {e}");

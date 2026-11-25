@@ -14,10 +14,12 @@ use crate::{Form, Popup, Popups, Session, show_popup};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Catalog {
-    /// `total` is known after the first request.
+    /// `total` is known after the first request. `covers`: then the first
+    /// screen's covers, (fetched, of), the first time.
     Loading {
         done: usize,
         total: Option<usize>,
+        covers: Option<(usize, usize)>,
     },
     Ready(Arc<Vec<Album>>),
     Failed,
@@ -71,6 +73,7 @@ pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popup
         catalog.set(Catalog::Loading {
             done: 0,
             total: None,
+            covers: None,
         });
     }
     let result = match (store, try_consume_context::<LibrarySync>()) {
@@ -143,7 +146,11 @@ async fn fetch_albums(
 ) -> library::Result<()> {
     let mut progress = move |done, total| {
         if !showing {
-            catalog.set(Catalog::Loading { done, total });
+            catalog.set(Catalog::Loading {
+                done,
+                total,
+                covers: None,
+            });
         }
     };
     let total = client.album_count().await?;
