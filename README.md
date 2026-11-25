@@ -72,6 +72,11 @@ id) and, from `app/assets/nytra.svg`, the icon. Both packages use the same
 installer for these files. `packaging/licenses.sh` prints the license
 expression for the binary.
 
+On **x86_64 Linux with Nix**, run `nix run .` from the checkout to launch
+Nytra or `nix build .` to build the package. `nix develop` provides the Rust
+toolchain and native build dependencies. The flake exports
+`packages.x86_64-linux.nytra` for use in NixOS configurations.
+
 **Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
 dependencies `dnf builddep packaging/fedora/nytra.spec` installs) makes the
 binary and source RPMs under `target/rpmbuild/`. The RPM builds offline from
