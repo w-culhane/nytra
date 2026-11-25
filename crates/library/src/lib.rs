@@ -14,7 +14,9 @@
 //! reached (see [`stars`]).
 //! Covers shown before their files are synced are cached in a second directory
 //! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`] and
-//! [`Store::fetch_cover`].
+//! [`Store::fetch_cover`]. A cached cover's access time is when it was last
+//! used (the least used go first when trimmed) and its modified time when it
+//! was fetched (fetched again once [`COVER_MAX_AGE`] old).
 //!
 //! All calls are synchronous and quick (one SQLite connection behind a mutex),
 //! except the syncs, which talk to the server.
@@ -201,6 +203,16 @@ const COVER_FETCHES: usize = 8;
 const COVER_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const COVER_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// How long a cached cover is trusted. Some servers (unlike Navidrome, which
+/// puts a timestamp in the id) keep a cover's id when its art changes, so
+/// covers this old are fetched again (see [`Store::cover_is_stale`]).
+pub const COVER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How often a cached cover's access time is moved up as it's used: often
+/// enough to tell the covers in use from the rest, rarely enough that showing
+/// one seldom writes to the disk.
+const COVER_TOUCH_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
@@ -327,6 +339,11 @@ fn remove_partial(dir: &Path) {
             }
         }
     }
+}
+
+/// How long ago `t` was (zero if it's in the future).
+fn age(t: std::time::SystemTime) -> std::time::Duration {
+    t.elapsed().unwrap_or_default()
 }
 
 fn now() -> i64 {
@@ -514,13 +531,35 @@ impl Store {
         format!("{}-{size}", file_stem(cover_id))
     }
 
-    /// The saved cover at exactly `size`, kept with downloads or cached.
+    /// The saved cover at exactly `size`, kept with downloads or cached. A
+    /// cached one is marked as used, so trimming keeps it.
     pub fn cover(&self, cover_id: &str, size: u32) -> Option<PathBuf> {
         let name = Self::cover_name(cover_id, size);
-        [&self.covers, &self.cover_cache]
-            .into_iter()
-            .map(|dir| dir.join(&name))
-            .find(|p| p.is_file())
+        let pinned = self.covers.join(&name);
+        if pinned.is_file() {
+            return Some(pinned);
+        }
+        let cached = self.cover_cache.join(&name);
+        let meta = std::fs::metadata(&cached).ok().filter(|m| m.is_file())?;
+        if meta.accessed().map_or(true, |t| age(t) >= COVER_TOUCH_EVERY) {
+            let touched = std::fs::File::open(&cached).and_then(|f| {
+                f.set_times(std::fs::FileTimes::new().set_accessed(std::time::SystemTime::now()))
+            });
+            if let Err(e) = touched {
+                tracing::debug!("couldn't mark {} as used: {e}", cached.display());
+            }
+        }
+        Some(cached)
+    }
+
+    /// Whether `path`, a cover from [`Store::cover`], was cached longer ago
+    /// than [`COVER_MAX_AGE`] and should be fetched again ([`Store::fetch_cover`]
+    /// does). Covers kept with downloads never are.
+    pub fn cover_is_stale(&self, path: &Path) -> bool {
+        path.starts_with(&self.cover_cache)
+            && std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| age(t) >= COVER_MAX_AGE)
     }
 
     /// The best saved stand-in for the cover at `size`, for when the server
@@ -532,8 +571,9 @@ impl Store {
         sizes.into_iter().find_map(|s| self.cover(cover_id, s))
     }
 
-    /// Fetches the cover at `size` from the server into the cache. Requests
-    /// for the same one share a fetch.
+    /// Fetches the cover at `size` from the server into the cache, unless it's
+    /// cached and not stale ([`Store::cover_is_stale`]). Requests for the same
+    /// one share a fetch.
     pub async fn fetch_cover(&self, client: &Client, cover_id: &str, size: u32) -> Result<PathBuf> {
         let name = Self::cover_name(cover_id, size);
         let path = self.cover_cache.join(&name);
@@ -547,7 +587,7 @@ impl Store {
         let result = async {
             let _fetching = lock.lock().await;
             // Fetched while this one waited.
-            if path.is_file() {
+            if path.is_file() && !self.cover_is_stale(&path) {
                 return Ok(0);
             }
             self.fetch_cover_to(client, cover_id, size, &path, |_| {}).await
@@ -629,8 +669,9 @@ impl Store {
         serde_json::from_str::<Album>(&json).ok()?.cover_art
     }
 
-    /// Deletes the oldest cached covers until the cache is at most `max_bytes`.
-    /// Slow on a big cache (it lists the directory): call off the UI thread.
+    /// Deletes the least recently used cached covers until the cache is at most
+    /// `max_bytes`. Slow on a big cache (it lists the directory): call off the
+    /// UI thread.
     pub fn trim_cover_cache(&self, max_bytes: u64) -> Result<()> {
         let mut files = Vec::new();
         let mut total = 0;
@@ -638,8 +679,11 @@ impl Store {
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_file() {
                 total += meta.len();
-                let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                files.push((modified, meta.len(), entry.path()));
+                let used = meta
+                    .accessed()
+                    .or_else(|_| meta.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                files.push((used, meta.len(), entry.path()));
             }
         }
         if total <= max_bytes {
@@ -781,12 +825,27 @@ mod tests {
             let path = path.unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_eq!(std::fs::read_to_string(path).unwrap(), format!("cover {id}"));
         }
-        let (counts, most) = &*seen.lock().unwrap();
-        assert!(*most <= COVER_FETCHES, "{most} at once");
-        // One request per cover, and one more for the cover refused.
-        assert_eq!(counts.len(), ids.len());
-        assert_eq!(counts.values().sum::<usize>(), ids.len() + 1);
+        {
+            let (counts, most) = &*seen.lock().unwrap();
+            assert!(*most <= COVER_FETCHES, "{most} at once");
+            // One request per cover, and one more for the cover refused.
+            assert_eq!(counts.len(), ids.len());
+            assert_eq!(counts.values().sum::<usize>(), ids.len() + 1);
+        }
         assert!(store.fetching_covers.lock().unwrap().is_empty());
+
+        // A fresh cover isn't asked for again; a stale one is.
+        let path = store.cover_cache.join(Store::cover_name("c0", 300));
+        let asked = || seen.lock().unwrap().0["c0"];
+        let before = asked();
+        store.fetch_cover(&client, "c0", 300).await.unwrap();
+        assert_eq!(asked(), before);
+        std::fs::write(&path, b"old").unwrap();
+        let long_ago = std::time::SystemTime::now() - COVER_MAX_AGE;
+        set_times(&path, long_ago, long_ago);
+        store.fetch_cover(&client, "c0", 300).await.unwrap();
+        assert_eq!(asked(), before + 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "cover c0");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -900,19 +959,24 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Sets a file's access (last used) and modified (fetched) times.
+    fn set_times(path: &Path, used: std::time::SystemTime, fetched: std::time::SystemTime) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_accessed(used).set_modified(fetched))
+            .unwrap();
+    }
+
     #[test]
-    fn trims_the_oldest_cached_covers() {
+    fn trims_the_least_recently_used_cached_covers() {
         let (store, dir) = temp_store("trim");
+        let at = |s: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        // Fetched newest first, but used in the opposite order.
         for (i, name) in ["old", "mid", "new"].iter().enumerate() {
             let path = store.cover_cache.join(name);
             std::fs::write(&path, [0u8; 100]).unwrap();
-            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 * (i as u64 + 1));
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(t)
-                .unwrap();
+            let i = i as u64 + 1;
+            set_times(&path, at(1000 * i), at(10_000 - 1000 * i));
         }
         std::fs::write(store.covers.join("kept"), [0u8; 100]).unwrap();
         store.trim_cover_cache(250).unwrap();
@@ -920,6 +984,28 @@ mod tests {
         assert!(store.cover_cache.join("mid").exists());
         assert!(store.cover_cache.join("new").exists());
         assert!(store.covers.join("kept").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn using_a_cached_cover_keeps_it_and_old_ones_go_stale() {
+        let (store, dir) = temp_store("cover-use");
+        let long_ago = std::time::SystemTime::now() - COVER_MAX_AGE - COVER_TOUCH_EVERY;
+        let cached = store.cover_cache.join(Store::cover_name("c", 300));
+        std::fs::write(&cached, b"x").unwrap();
+        set_times(&cached, long_ago, long_ago);
+        assert!(store.cover_is_stale(&cached));
+
+        assert_eq!(store.cover("c", 300), Some(cached.clone()));
+        let meta = std::fs::metadata(&cached).unwrap();
+        assert!(age(meta.accessed().unwrap()) < COVER_TOUCH_EVERY, "marked as used");
+        // Using it doesn't make it fresh: only fetching it again does.
+        assert!(store.cover_is_stale(&cached));
+
+        let pinned = store.covers.join(Store::cover_name("c", PINNED_COVER_SIZE));
+        std::fs::write(&pinned, b"x").unwrap();
+        set_times(&pinned, long_ago, long_ago);
+        assert!(!store.cover_is_stale(&pinned));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -19,7 +19,7 @@ pub const SYNC_PARALLEL: usize = 4;
 pub const COVER_SIZES: [u32; 3] = [600, 300, 96];
 
 /// Covers of albums that aren't downloaded are cached up to this size
-/// (about 10,000 at grid size); the oldest go first.
+/// (about 10,000 at grid size); the least recently used go first.
 const COVER_CACHE_MAX: u64 = 300 * 1024 * 1024;
 
 /// The signed-in account's offline library (for smoke runs, a fresh one in
@@ -754,6 +754,14 @@ async fn serve_cover(
         };
     };
     if let Some(path) = store.cover(&id, size) {
+        // Shown as it is; fetched again behind it once old, in case the
+        // server changed the art but kept its id.
+        if store.cover_is_stale(&path)
+            && !*server.unreachable.peek()
+            && let Some(store) = offline.0.clone()
+        {
+            fetch_cover_later(client.clone(), store, id, size);
+        }
         return file(&path).await;
     }
     // A synced cover stands in for every smaller size, without asking the server.
@@ -827,7 +835,9 @@ pub fn prefetch_cover(client: &Client, offline: &Offline, server: Server, id: &s
     let Some(store) = offline.0.clone() else {
         return;
     };
-    if *server.unreachable.peek() || store.cover(id, size).is_some() {
+    if *server.unreachable.peek()
+        || store.cover(id, size).is_some_and(|p| !store.cover_is_stale(&p))
+    {
         return;
     }
     fetch_cover_later(client.clone(), store, id.to_owned(), size);
