@@ -17,12 +17,13 @@
 //! file yet, newest albums first, and each album's cover. It can be stopped at
 //! any point (each file is saved atomically); the next one carries on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use rusqlite::{OptionalExtension, params};
 use subsonic::{Album, Client, Song, StarKind};
 
@@ -89,6 +90,9 @@ pub struct DownloadProgress {
     pub received_bytes: u64,
     /// Each active song keeps its slot until its job finishes.
     pub tracks: Vec<Option<TrackDownload>>,
+    /// The connection failed: no new downloads start until the server
+    /// answers again (see [`Store::sync_files`]).
+    pub waiting_for_server: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +210,58 @@ pub struct Usage {
     pub metadata_synced: bool,
 }
 
+/// After a download's connection fails: the first wait before asking whether
+/// the server answers, doubling up to [`RECONNECT_MAX`].
+#[cfg(not(test))]
+const RECONNECT_FIRST: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const RECONNECT_FIRST: Duration = Duration::from_millis(20);
+#[cfg(not(test))]
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const RECONNECT_MAX: Duration = Duration::from_millis(50);
+
+/// How long a file sync waits for the server to answer again before it
+/// stops (e.g. a laptop that woke up somewhere else).
+#[cfg(not(test))]
+const RECONNECT_GIVE_UP: Duration = Duration::from_secs(10 * 60);
+#[cfg(test)]
+const RECONNECT_GIVE_UP: Duration = Duration::from_millis(500);
+
+/// The longest a ping may take: one on a connection a suspend cut may never
+/// end on its own.
+#[cfg(not(test))]
+const PING_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const PING_LIMIT: Duration = Duration::from_millis(200);
+
+/// How many times one download may lose its connection, each after the server
+/// answered again, before it's skipped: a song whose stream always breaks off
+/// (e.g. a transcode that crashes) shouldn't hold up the sync for ever.
+const NETWORK_RETRIES: u32 = 3;
+
+/// Waits until the server answers a ping, asking now and then (see
+/// [`RECONNECT_FIRST`]). Fails if it hasn't by [`RECONNECT_GIVE_UP`], or
+/// answers with an error (e.g. the login stopped working).
+async fn wait_for_server(client: &Client) -> Result<()> {
+    let since = tokio::time::Instant::now();
+    let mut wait = RECONNECT_FIRST;
+    loop {
+        tokio::time::sleep(wait).await;
+        let error = match tokio::time::timeout(PING_LIMIT, client.ping()).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) if !e.is_network() => return Err(e.into()),
+            Ok(Err(e)) => e.into(),
+            Err(_) => Error::Stalled,
+        };
+        if since.elapsed() >= RECONNECT_GIVE_UP {
+            return Err(error);
+        }
+        tracing::debug!("the server still doesn't answer: {error}");
+        wait = (wait * 2).min(RECONNECT_MAX);
+    }
+}
+
 enum Job {
     Cover(String),
     Song { album_id: String, song: Box<Song> },
@@ -301,7 +357,11 @@ impl Store {
     /// cover. Run [`Self::sync_metadata`] first so the songs are current.
     ///
     /// A song the server won't serve is skipped (and reported); failures that
-    /// would hit every song (disk, server unreachable, login refused) stop it.
+    /// would hit every song (disk, login refused) stop it. When a connection
+    /// fails (the server can't be reached, or a download breaks off or
+    /// stalls, as across a suspend), the download goes back in the queue and
+    /// no new ones start until the server answers again; the sync stops only
+    /// if it doesn't for [`RECONNECT_GIVE_UP`].
     pub async fn sync_files(
         &self,
         client: &Client,
@@ -330,9 +390,11 @@ impl Store {
         let calibration = self.size_calibration(options.kbps)?;
         let calibration = &calibration;
         progress(SyncProgress::Downloading(status.clone()));
-        let mut results = stream::iter(jobs)
-            .map(|job| self.run_job(client, job, options.kbps, active, calibration, on_bytes))
-            .buffer_unordered(parallel);
+        // Each job with how many times its connection failed.
+        let mut queue: VecDeque<(Job, u32)> = jobs.into_iter().map(|j| (j, 0)).collect();
+        let mut running = FuturesUnordered::new();
+        // While a connection has failed: waiting for the server to answer.
+        let mut reconnect = None;
 
         // Publish snapshots even while requests are stalled or files are still
         // streaming, without sending an event to the UI for each body chunk.
@@ -340,21 +402,60 @@ impl Store {
         let first = tokio::time::Instant::now() + period;
         let mut tick = tokio::time::interval_at(first, period);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let snapshot = |status: &DownloadProgress| {
+            SyncProgress::Downloading(DownloadProgress {
+                received_bytes: received.load(Ordering::Relaxed),
+                tracks: tracks.lock().unwrap().clone(),
+                ..status.clone()
+            })
+        };
         loop {
-            let (song, result) = tokio::select! {
+            if reconnect.is_none() {
+                while running.len() < parallel
+                    && let Some((job, failures)) = queue.pop_front()
+                {
+                    running.push(async move {
+                        let result = self
+                            .run_job(client, &job, options.kbps, active, calibration, on_bytes)
+                            .await;
+                        (job, failures, result)
+                    });
+                }
+            }
+            if running.is_empty() && reconnect.is_none() {
+                break;
+            }
+            let (job, failures, result) = tokio::select! {
                 _ = tick.tick() => {
-                    let tracks = tracks.lock().unwrap().clone();
-                    progress(SyncProgress::Downloading(DownloadProgress {
-                        received_bytes: received.load(Ordering::Relaxed),
-                        tracks,
-                        ..status
-                    }));
+                    progress(snapshot(&status));
                     continue;
                 }
-                result = results.next() => match result {
-                    Some(result) => result,
-                    None => break,
-                },
+                answered = async { reconnect.as_mut().unwrap().await }, if reconnect.is_some() => {
+                    reconnect = None;
+                    answered?;
+                    tracing::info!("the server answers again; downloads resume");
+                    status.waiting_for_server = false;
+                    progress(snapshot(&status));
+                    continue;
+                }
+                Some(done) = running.next(), if !running.is_empty() => done,
+            };
+            if let Err(e) = &result
+                && e.is_network()
+                && failures < NETWORK_RETRIES
+            {
+                tracing::info!("a download's connection failed; waiting for the server: {e}");
+                queue.push_front((job, failures + 1));
+                if reconnect.is_none() {
+                    reconnect = Some(Box::pin(wait_for_server(client)));
+                    status.waiting_for_server = true;
+                    progress(snapshot(&status));
+                }
+                continue;
+            }
+            let song = match job {
+                Job::Song { song, .. } => Some(song),
+                Job::Cover(_) => None,
             };
             if song.is_none() {
                 status.covers_remaining -= 1;
@@ -369,7 +470,7 @@ impl Store {
                 }
                 (Some(song), Err(e)) => {
                     tracing::warn!(song = %song.title, "download skipped: {e}");
-                    skipped.push((song, e));
+                    skipped.push((*song, e));
                     status.skipped = skipped.len();
                 }
             }
@@ -387,14 +488,14 @@ impl Store {
     async fn run_job(
         &self,
         client: &Client,
-        job: Job,
+        job: &Job,
         kbps: u32,
         tracks: &Mutex<Vec<Option<TrackDownload>>>,
         calibration: &SizeCalibration,
         on_bytes: impl Fn(u64),
-    ) -> (Option<Song>, Result<u64>) {
+    ) -> Result<u64> {
         match job {
-            Job::Cover(id) => (None, self.pin_cover(client, &id, on_bytes).await),
+            Job::Cover(id) => self.pin_cover(client, id, on_bytes).await,
             Job::Song { album_id, song } => {
                 let slot = {
                     let mut tracks = tracks.lock().unwrap();
@@ -406,11 +507,11 @@ impl Store {
                     });
                     slot
                 };
-                let opus = encoding(&song, kbps).format == "opus";
+                let opus = encoding(song, kbps).format == "opus";
                 // The uncalibrated Opus estimate, to learn from once it's done.
                 let opus_estimate = AtomicU64::new(0);
                 let result = self
-                    .download_song(client, &album_id, &song, kbps, |size, n| {
+                    .download_song(client, album_id, song, kbps, |size, n| {
                         on_bytes(n);
                         let size = match size {
                             Some(DownloadSize::Estimated(e)) if opus => {
@@ -430,7 +531,7 @@ impl Store {
                 if let (Ok(n), true) = (&result, estimate > 0) {
                     calibration.record(*n, estimate);
                 }
-                (Some(*song), result)
+                result
             }
         }
     }
@@ -871,6 +972,187 @@ mod tests {
         assert_eq!(store.album("b").unwrap(), None);
         assert!(!store.covers.join("al-b-600").exists());
         assert_eq!(offline_count(&store, "a"), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// How a [`flaky_server`] answers a song's stream requests.
+    #[derive(Clone, Copy)]
+    enum Flake {
+        /// The first breaks off partway (the connection closes).
+        Cut,
+        /// The first sends a little, then nothing (a connection a suspend cut).
+        Stall,
+        /// Every one breaks off.
+        Always,
+        /// The first breaks off, and the server is gone from then on.
+        Vanish,
+    }
+
+    /// A server for file syncs whose song downloads go wrong as `flake`
+    /// says for each song id (whole otherwise, 1000 bytes); it answers pings
+    /// and covers. Counts requests by song id, and pings.
+    async fn flaky_server(
+        flake: fn(&str) -> Option<Flake>,
+    ) -> (String, std::sync::Arc<Mutex<HashMap<String, usize>>>) {
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(HashMap::new()));
+        let counts = Arc::clone(&seen);
+        let gone = Arc::new(tokio::sync::Notify::new());
+        tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = tokio::select! {
+                    accepted = listener.accept() => accepted.unwrap(),
+                    // Dropping the listener refuses everything after.
+                    _ = gone.notified() => return,
+                };
+                let (counts, gone) = (Arc::clone(&counts), Arc::clone(&gone));
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 4096];
+                    let n = conn.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                    let endpoint = path
+                        .strip_prefix("/rest/")
+                        .and_then(|p| p.split('?').next())
+                        .unwrap_or_default();
+                    let id = path
+                        .split(['?', '&'])
+                        .find_map(|p| p.strip_prefix("id="))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let (kind, body) = match endpoint {
+                        "ping" => {
+                            *counts.lock().unwrap().entry("ping".into()).or_default() += 1;
+                            let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+                            ("application/json", ok.as_bytes().to_vec())
+                        }
+                        "stream" => ("audio/ogg", vec![b'x'; 1000]),
+                        _ => ("image/jpeg", b"cover".to_vec()),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    if endpoint == "stream" {
+                        let asked = {
+                            let mut c = counts.lock().unwrap();
+                            let n = c.entry(id.clone()).or_default();
+                            *n += 1;
+                            *n
+                        };
+                        let broken = match flake(&id) {
+                            Some(Flake::Always) => Some(false),
+                            Some(Flake::Cut | Flake::Vanish) if asked == 1 => Some(false),
+                            Some(Flake::Stall) if asked == 1 => Some(true),
+                            _ => None,
+                        };
+                        if let Some(stall) = broken {
+                            let _ = conn.write_all(head.as_bytes()).await;
+                            let _ = conn.write_all(&body[..100]).await;
+                            if matches!(flake(&id), Some(Flake::Vanish)) {
+                                gone.notify_one();
+                            }
+                            if stall {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                            }
+                            return;
+                        }
+                    }
+                    let _ = conn.write_all(head.as_bytes()).await;
+                    let _ = conn.write_all(&body).await;
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    fn flaky_client(url: String) -> Client {
+        Client::new(subsonic::Credentials {
+            server: url,
+            username: "u".into(),
+            password: "p".into(),
+        })
+        .unwrap()
+    }
+
+    fn sync_options() -> SyncOptions {
+        SyncOptions {
+            kbps: 128,
+            limit: None,
+            parallel: 2,
+        }
+    }
+
+    #[tokio::test]
+    async fn downloads_cut_off_are_tried_again_once_the_server_answers() {
+        let (url, seen) = flaky_server(|id| match id {
+            "cut" => Some(Flake::Cut),
+            "stall" => Some(Flake::Stall),
+            "always" => Some(Flake::Always),
+            _ => None,
+        })
+        .await;
+        let (store, dir) = temp_store("sync-flaky");
+        let songs = vec![
+            song("cut", "a", 1, "Cut", 60),
+            song("stall", "a", 2, "Stall", 60),
+            song("always", "a", 3, "Always", 60),
+            song("fine", "a", 4, "Fine", 60),
+        ];
+        store
+            .apply_listing(&[album("a", "2024", 4)], songs)
+            .unwrap();
+        let mut waited = false;
+        let report = store
+            .sync_files(&flaky_client(url), &sync_options(), |p| {
+                if let SyncProgress::Downloading(p) = p {
+                    waited |= p.waiting_for_server;
+                }
+            })
+            .await
+            .unwrap();
+
+        // Cut off and stalled songs download on their next try; one that's
+        // always cut off is skipped once it has had its tries.
+        assert_eq!(report.downloaded, 3);
+        assert_eq!(report.skipped.len(), 1);
+        let (song, e) = &report.skipped[0];
+        assert_eq!(song.id, "always");
+        assert!(e.is_network(), "{e}");
+        for id in ["cut", "stall", "fine"] {
+            let bytes = std::fs::metadata(store.tracks.join(format!("{id}.opus"))).unwrap();
+            assert_eq!(bytes.len(), 1000, "{id}");
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen["cut"], seen["stall"], seen["fine"]), (2, 2, 1));
+        assert_eq!(seen["always"], NETWORK_RETRIES as usize + 1);
+        // Each retry waited for the server to answer first.
+        assert!(seen["ping"] >= 1);
+        // At least the stall (300 ms) was long enough to be reported.
+        assert!(waited);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_sync_stops_if_the_server_never_answers_again() {
+        let (url, seen) = flaky_server(|id| (id == "s1").then_some(Flake::Vanish)).await;
+        let (store, dir) = temp_store("sync-vanish");
+        store
+            .apply_listing(&[album("a", "2024", 1)], vec![song("s1", "a", 1, "S1", 60)])
+            .unwrap();
+        let started = tokio::time::Instant::now();
+        let e = store
+            .sync_files(&flaky_client(url), &sync_options(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(e.is_network(), "{e}");
+        assert!(started.elapsed() >= RECONNECT_GIVE_UP);
+        assert_eq!(seen.lock().unwrap()["s1"], 1);
+        assert_eq!(offline_count(&store, "a"), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

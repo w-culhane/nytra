@@ -617,7 +617,9 @@ fn OfflineSettings() -> Element {
                 count(remaining)
             )
         };
-        transfer = if remaining == 0 && activity.covers_remaining == 0 {
+        transfer = if activity.reconnecting {
+            "Connection lost · waiting for the server…".into()
+        } else if remaining == 0 && activity.covers_remaining == 0 {
             "Finishing sync…".into()
         } else if activity.waiting {
             "Waiting for data…".into()

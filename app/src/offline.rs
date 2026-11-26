@@ -121,6 +121,8 @@ pub struct DownloadActivity {
     pub covers_remaining: usize,
     pub bytes_per_second: u64,
     pub waiting: bool,
+    /// A connection failed; downloads resume once the server answers.
+    pub reconnecting: bool,
     pub eta: Option<Duration>,
     pub tracks: Vec<Option<library::TrackDownload>>,
 }
@@ -171,12 +173,16 @@ impl DownloadMeter {
             self.received_bytes = p.received_bytes;
         }
         let remaining = p.total - p.downloaded - p.skipped;
-        let eta = self.eta(now, p.downloaded, remaining).filter(|_| !waiting);
+        let reconnecting = p.waiting_for_server;
+        let eta = self
+            .eta(now, p.downloaded, remaining)
+            .filter(|_| !waiting && !reconnecting);
         DownloadActivity {
             skipped: p.skipped,
             covers_remaining: p.covers_remaining,
             bytes_per_second: self.bytes_per_second.round() as u64,
             waiting,
+            reconnecting,
             eta,
             tracks: p.tracks,
         }
@@ -674,9 +680,7 @@ pub async fn run_sync(
         }
         Some(Err(e)) => {
             tracing::warn!("file sync stopped: {e}");
-            if let library::Error::Server(e) = &e
-                && e.is_unreachable()
-            {
+            if e.is_network() {
                 server.unreachable.set(true);
             }
             state.set(SyncState::Failed(e.describe()));

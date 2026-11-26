@@ -67,6 +67,14 @@ impl Error {
         matches!(self, Self::Http(e) if e.status().is_none() && (e.is_connect() || e.is_timeout() || e.is_request()))
     }
 
+    /// The connection failed rather than the server answering with an error:
+    /// it couldn't be reached, or a response broke off partway (e.g. across a
+    /// suspend). The same request should work once the network is back.
+    pub fn is_network(&self) -> bool {
+        matches!(self, Self::Http(e) if e.status().is_none()
+            && (e.is_connect() || e.is_timeout() || e.is_request() || e.is_body() || e.is_decode()))
+    }
+
     /// A sentence for the person using the app (`Display` is for logs).
     pub fn describe(&self) -> String {
         match self {

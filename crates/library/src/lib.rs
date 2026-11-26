@@ -61,6 +61,10 @@ pub enum Error {
     /// The server listed fewer songs than its albums hold.
     #[error("the server listed {got} of {expected} songs")]
     Incomplete { got: usize, expected: usize },
+    /// A download got no data for [`STALL_LIMIT`]: the connection is likely
+    /// dead (one that a suspend cut may never say so).
+    #[error("no data from the server for {} s", STALL_LIMIT.as_secs_f32())]
+    Stalled,
 }
 
 impl Error {
@@ -76,15 +80,29 @@ impl Error {
             Self::Incomplete { got, expected } => format!(
                 "The server listed only {got} of its {expected} songs, so nothing was changed."
             ),
+            Self::Stalled => "The server stopped sending data.".into(),
+        }
+    }
+
+    /// The connection failed, not the request (see
+    /// [`subsonic::Error::is_network`]): worth asking again once the server
+    /// answers.
+    pub fn is_network(&self) -> bool {
+        match self {
+            Self::Server(e) => e.is_network(),
+            Self::Stalled => true,
+            _ => false,
         }
     }
 }
 
 impl Error {
-    /// Whether every other download would fail the same way.
+    /// Whether every other download would fail the same way. (Network
+    /// failures are waited out instead; see [`Store::sync_files`].)
     fn stops_downloads(&self) -> bool {
         match self {
-            Self::Server(e) => e.is_unreachable() || e.is_auth(),
+            Self::Server(e) => e.is_auth(),
+            Self::Stalled => false,
             Self::Io(_)
             | Self::Db(_)
             | Self::Json(_)
@@ -203,6 +221,24 @@ const COVER_FETCHES: usize = 8;
 const COVER_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const COVER_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// How long a download may go without data before it's given up as
+/// [`Error::Stalled`]. The HTTP client has no read timeout, and a connection
+/// a suspend cut can wait forever.
+#[cfg(not(test))]
+pub const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(test)]
+pub const STALL_LIMIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// `fut`, or [`Error::Stalled`] if it takes longer than [`STALL_LIMIT`].
+async fn unless_stalled<T>(
+    fut: impl Future<Output = std::result::Result<T, subsonic::Error>>,
+) -> Result<T> {
+    match tokio::time::timeout(STALL_LIMIT, fut).await {
+        Ok(result) => Ok(result?),
+        Err(_) => Err(Error::Stalled),
+    }
+}
+
 /// How long a cached cover is trusted. Some servers (unlike Navidrome, which
 /// puts a timestamp in the id) keep a cover's id when its art changes, so
 /// covers this old are fetched again (see [`Store::cover_is_stale`]).
@@ -306,7 +342,9 @@ async fn save_media(
     let mut file = tokio::fs::File::create(&part).await?;
     let mut bytes = 0u64;
     let written = async {
-        while let Some(chunk) = resp.chunk().await.map_err(subsonic::Error::from)? {
+        while let Some(chunk) =
+            unless_stalled(async { resp.chunk().await.map_err(subsonic::Error::from) }).await?
+        {
             let len = chunk.len() as u64;
             on_bytes(len);
             file.write_all(&chunk).await?;
@@ -627,9 +665,9 @@ impl Store {
                     .acquire()
                     .await
                     .expect("the semaphore is never closed");
-                match client.media(url.as_str()).await {
+                match unless_stalled(client.media(url.as_str())).await {
                     Ok(resp) => save_media(resp, path, &on_bytes).await,
-                    Err(e) => Err(e.into()),
+                    Err(e) => Err(e),
                 }
             };
             match fetched {
@@ -775,7 +813,7 @@ impl Store {
         let enc = encoding(song, kbps);
         let name = format!("{}.{}", file_stem(&song.id), enc.ext);
         let url = client.transcoded_url(&song.id, enc.format, kbps);
-        let resp = client.media(url.as_str()).await?;
+        let resp = unless_stalled(client.media(url.as_str())).await?;
         let size = resp
             .content_length()
             .filter(|&n| n > 0)
