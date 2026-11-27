@@ -29,32 +29,38 @@ pub fn Settings() -> Element {
     rsx! {
         div { class: "settings-page",
             OfflineSettings {}
-            section { class: "panel account-settings",
-                h2 { "Account" }
-                dl {
-                    dt { "Server" }
-                    dd { "{login.server}" }
-                    dt { "User" }
-                    dd { "{login.username}" }
-                }
-                p { class: "muted",
-                    "Your password isn't stored: Nytra keeps a login token in the system keyring."
-                }
-                if waiting > 0 {
-                    p { class: "favourites-waiting",
-                        if waiting == 1 {
-                            "1 change to your favourites is waiting to be sent to the server."
-                        } else {
-                            "{count(waiting)} changes to your favourites are waiting to be sent to the server."
+            section { class: "settings-section account-settings",
+                header { h2 { "Account" } }
+                div { class: "card",
+                    dl {
+                        div {
+                            dt { "Server" }
+                            dd { "{login.server}" }
+                        }
+                        div {
+                            dt { "User" }
+                            dd { "{login.username}" }
                         }
                     }
-                }
-                div { class: "actions",
-                    button { class: "danger",
-                        onclick: move |_| {
-                            spawn(sign_out(session, form, player.clone(), None));
-                        },
-                        "Sign out"
+                    if waiting > 0 {
+                        p { class: "favourites-waiting",
+                            if waiting == 1 {
+                                "1 change to your favourites is waiting to be sent to the server."
+                            } else {
+                                "{count(waiting)} changes to your favourites are waiting to be sent to the server."
+                            }
+                        }
+                    }
+                    div { class: "actions",
+                        button { class: "danger",
+                            onclick: move |_| {
+                                spawn(sign_out(session, form, player.clone(), None));
+                            },
+                            "Sign out"
+                        }
+                        p { class: "muted",
+                            "Your password isn't stored: Nytra keeps a login token in the system keyring."
+                        }
                     }
                 }
             }
@@ -78,11 +84,14 @@ fn OfflineSettings() -> Element {
     if offline.store().is_none() {
         let why = offline.problem().unwrap_or("it isn't available.");
         return rsx! {
-            section { class: "panel offline-settings",
-                h2 { "Offline library" }
-                p { class: "offline-problem", "The offline library couldn't be opened: {why}" }
-                p { class: "muted",
-                    "Songs still play from the server, but nothing can be downloaded. Nytra tries again the next time it starts."
+            section { class: "settings-section offline-settings",
+                header { h2 { "Offline library" } }
+                div { class: "card problem",
+                    p { class: "offline-problem", "The offline library couldn't be opened." }
+                    p { class: "offline-why", "{why}" }
+                    p { class: "muted",
+                        "Songs still play from the server, but nothing can be downloaded. Nytra tries again the next time it starts."
+                    }
                 }
             }
         };
@@ -120,8 +129,13 @@ fn OfflineSettings() -> Element {
         .map(|track| (track.is_none(), track))
         .enumerate();
     rsx! {
-        section { class: "panel offline-settings",
-            h2 { "Offline library" }
+        section { class: "settings-section offline-settings",
+            // When it last synced, or how the transfer goes, at the heading's end.
+            header {
+                h2 { "Offline library" }
+                span { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
+            }
+            div { class: "card",
             p { class: "offline-local",
                 strong { {local.map_or("…".into(), fmt_bytes)} }
                 if let Some(synced) = synced {
@@ -134,7 +148,6 @@ fn OfflineSettings() -> Element {
             }
             div { class: "sync-details",
                 p { class: "sync-status muted", title: "{status}", "{status}" }
-                p { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
                 if downloading {
                     div { class: "sync-tracks",
                         for (slot, (free, track)) in slots {
@@ -157,6 +170,7 @@ fn OfflineSettings() -> Element {
                 if state.running() || refreshing {
                     button { class: "stop-sync", onclick: move |_| sync.stop(), "Stop" }
                 }
+            }
             }
         }
     }

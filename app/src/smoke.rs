@@ -2481,7 +2481,7 @@ async fn refresh_in_background() -> Result<(), String> {
 }
 
 const OFFLINE_SETTINGS_LAYOUT: &str =
-    "return ['.offline-settings .sync-now', '.settings-page > .panel:last-child']
+    "return ['.offline-settings .sync-now', '.settings-page > section:last-child']
     .map(selector => {
         const {x, y, width, height} = document.querySelector(selector).getBoundingClientRect();
         return [x, y, width, height];

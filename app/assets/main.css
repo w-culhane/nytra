@@ -299,13 +299,26 @@ input:focus-visible { outline: none; }
 .login button { margin-top: 6px; }
 .login .note { margin: 0; font-size: 13px; color: var(--muted); }
 
-.settings-page { width: 100%; max-width: 760px; margin-inline: auto; display: flex; flex-direction: column; gap: 14px; }
-.settings-page > .panel { display: flex; flex-direction: column; gap: 10px; }
+/* Settings follows soltra's: one centred column of sections, each a plain
+   heading (with any status at its far end) over a bordered card. */
+.settings-page { width: 100%; max-width: 720px; margin-inline: auto; padding: 24px 0;
+  display: flex; flex-direction: column; gap: 36px; }
+.settings-section { display: flex; flex-direction: column; gap: 12px; }
+.settings-section > header { display: flex; align-items: baseline; gap: 16px; min-width: 0; }
+.settings-section > header h2 { flex: none; font-size: 18px; font-weight: 600; margin: 0; }
+.settings-section > header .muted { margin-left: auto; min-width: 0; font-size: 13px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.settings-section .card { display: flex; flex-direction: column; gap: 12px; padding: 16px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.settings-section .card.problem { border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 15%, var(--panel)); }
+.settings-page .offline-problem { font-weight: 600; font-size: 14px; }
+.settings-page .offline-why { overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page .progress { max-width: none; height: 6px; }
 .settings-page .sync-details { display: grid; gap: 6px; min-width: 0; }
 .settings-page .offline-local { font-size: 15px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.settings-page .offline-local strong { font-size: 26px; font-weight: 600; }
+.settings-page .offline-local strong { font-size: 22px; font-weight: 600; }
 /* The status lines keep their height in every phase, including when idle. */
 .settings-page .sync-details p { min-width: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -325,13 +338,13 @@ input:focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   .sync-track-progress.indeterminate .bar { animation: none; }
 }
+.settings-page .actions { align-items: center; gap: 12px; }
 .settings-page .sync-now { flex: none; inline-size: 8em; white-space: nowrap; }
-.settings-page .panel > h2 { margin-bottom: 0; }
-.settings-page dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
-.settings-page dt { color: var(--muted); }
+.settings-page dl { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 0; }
+.settings-page dl > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-page dt { font-weight: 600; }
 .settings-page dd { margin: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page p { margin: 0; font-size: 13px; }
-.settings-page .offline-problem { font-size: 14px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 
 /* ---- Album grid -------------------------------------------------------- */
 /* Art stretches to fill the row, so it resizes with the window. The queue
