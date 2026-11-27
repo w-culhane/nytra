@@ -299,7 +299,7 @@ input:focus-visible { outline: none; }
 .login button { margin-top: 6px; }
 .login .note { margin: 0; font-size: 13px; color: var(--muted); }
 
-.settings-page { max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
+.settings-page { width: 100%; max-width: 760px; margin-inline: auto; display: flex; flex-direction: column; gap: 14px; }
 .settings-page > .panel { display: flex; flex-direction: column; gap: 10px; }
 .settings-page .progress { max-width: none; height: 6px; }
 .settings-page .sync-details { display: grid; gap: 6px; min-width: 0; }
