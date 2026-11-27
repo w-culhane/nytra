@@ -12,6 +12,7 @@ mod offline;
 mod queue;
 mod queue_store;
 mod queues;
+mod settings;
 mod smoke;
 mod views;
 mod volume;

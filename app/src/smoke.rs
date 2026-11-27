@@ -2245,9 +2245,13 @@ async fn settings_and_sign_out() -> Result<(), String> {
     )
     .await?;
     click("button[title=Settings]").await?;
-    wait_for("settings page", "document.querySelector('.settings dd')").await?;
+    wait_for(
+        "settings page",
+        "document.querySelector('.account-settings dd')",
+    )
+    .await?;
     shot("06-settings").await?;
-    click(".settings button.danger").await?;
+    click(".account-settings button.danger").await?;
     wait_for(
         "login form, server and user kept",
         "document.querySelector('.login form') \

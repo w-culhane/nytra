@@ -14,15 +14,15 @@ use crate::catalog::{self, Catalog};
 use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Background, LibrarySync, MetadataStep, Offline, Server, SyncState, load_album, to_tracks,
-    tracks_from, use_offline,
+    self, Background, LibrarySync, Offline, Server, load_album, to_tracks, tracks_from, use_offline,
 };
 use crate::queue::{Target, use_menus};
+use crate::settings::SyncPhase;
 use crate::volume::Volume;
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
     Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
-    show_popup, sign_out, use_client, use_player,
+    show_popup, use_client, use_player,
 };
 
 // ---- Window chrome ---------------------------------------------------------
@@ -381,7 +381,7 @@ pub fn Shell() -> Element {
                 match view() {
                     View::Albums => rsx! {},
                     View::Album(id) => rsx! { AlbumDetail { id } },
-                    View::Settings => rsx! { Settings {} },
+                    View::Settings => rsx! { crate::settings::Settings {} },
                 }
             }
             crate::queue::QueuePanel {}
@@ -495,283 +495,6 @@ fn ToolbarActions() -> Element {
     }
 }
 
-// ---- Settings --------------------------------------------------------------
-
-/// soltra-style panels; for now just the account.
-#[component]
-fn Settings() -> Element {
-    let client = use_client();
-    let session = use_context::<Session>();
-    let form = use_context::<Form>();
-    let player = use_player();
-    let login = client.login();
-    rsx! {
-        div { class: "settings-page",
-        OfflineSettings {}
-        section { class: "panel settings",
-            h2 { "Account" }
-            dl {
-                dt { "Server" }
-                dd { "{login.server}" }
-                dt { "User" }
-                dd { "{login.username}" }
-            }
-            p { class: "muted",
-                "Your password isn't stored: Nytra keeps a login token in the system keyring."
-            }
-            div { class: "actions",
-                button { class: "danger",
-                    onclick: move |_| {
-                        spawn(sign_out(session, form, player.clone(), None));
-                    },
-                    "Sign out"
-                }
-            }
-        }
-        }
-    }
-}
-
-/// The offline library's size, sync progress, and controls.
-#[component]
-fn OfflineSettings() -> Element {
-    let client = use_client();
-    let offline = use_offline();
-    let sync = use_context::<LibrarySync>();
-    let server = use_context::<Server>();
-    let catalog = use_context::<Signal<Catalog>>();
-    let waiting = (use_context::<Favourites>().waiting)();
-    use_hook({
-        let offline = offline.clone();
-        // While a sync runs, it keeps the figures current itself.
-        move || (!sync.state.peek().running()).then(|| spawn(sync.refresh_usage(offline)))
-    });
-    if offline.store().is_none() {
-        return rsx! {
-            section { class: "panel settings",
-                h2 { "Offline library" }
-                p { class: "muted", "The offline library couldn't be opened; see the log." }
-            }
-        };
-    }
-    let state = (sync.state)();
-    let usage = (sync.usage)();
-    // The whole library's size once synced: what's here plus what's left once
-    // every song is known (after a metadata sync), else estimated from the
-    // album list.
-    let synced = match (&usage, &*catalog.read()) {
-        (Some(u), _) if u.metadata_synced => Some(u.bytes + u.remaining),
-        (_, Catalog::Ready(albums)) => Some(
-            albums
-                .iter()
-                .map(|a| u64::from(a.duration) * u64::from(offline::OPUS_KBPS) * 125)
-                .sum(),
-        ),
-        _ => None,
-    };
-    let mut status = sync_status(&state, (server.refreshing)(), (sync.metadata)())
-        .or_else(|| {
-            (sync.skipped)().map(|(n, why)| match n {
-                1 => format!("1 song skipped: {why}"),
-                _ => format!("{} songs skipped, e.g. {why}", count(n)),
-            })
-        })
-        .or_else(|| {
-            usage
-                .as_ref()
-                .filter(|u| u.metadata_synced && u.songs > 0 && u.offline == u.songs)
-                .map(|_| "Up to date".to_owned())
-        })
-        .or_else(|| {
-            usage.as_ref().filter(|u| u.metadata_synced).map(|u| {
-                format!(
-                    "{} of {} songs downloaded",
-                    count(u.offline),
-                    count(u.songs)
-                )
-            })
-        })
-        .unwrap_or_default();
-    // Idle, when the files were last synced (replaced while one runs).
-    let mut transfer = match usage.as_ref() {
-        Some(u) => match u.last_file_sync {
-            Some(at) => format!("Last synced {}", ago(at)),
-            None => "Not synced yet".to_owned(),
-        },
-        None => String::new(),
-    };
-    let mut tracks = Vec::new();
-    if let SyncState::Downloading { done, total, .. } = state {
-        let activity = (sync.download_activity)();
-        let remaining = total - done;
-        status = if remaining == 0 && activity.covers_remaining > 0 {
-            match activity.covers_remaining {
-                1 => "Downloading cover art · 1 cover left".into(),
-                n => format!("Downloading cover art · {} covers left", count(n)),
-            }
-        } else {
-            format!(
-                "{} songs downloaded · {} skipped · {} remaining",
-                count(done - activity.skipped),
-                count(activity.skipped),
-                count(remaining)
-            )
-        };
-        transfer = if activity.reconnecting {
-            "Connection lost · waiting for the server…".into()
-        } else if remaining == 0 && activity.covers_remaining == 0 {
-            "Finishing sync…".into()
-        } else if activity.waiting {
-            "Waiting for data…".into()
-        } else if activity.bytes_per_second > 0 {
-            format!("{}/s", fmt_bytes(activity.bytes_per_second))
-        } else {
-            "Measuring transfer speed…".into()
-        };
-        if let Some(eta) = activity.eta {
-            let minutes = eta.as_secs().div_ceil(60);
-            let left = match minutes {
-                _ if eta.as_secs() < 60 => "Less than a minute left".into(),
-                1..60 => format!("About {minutes} min left"),
-                n if n % 60 == 0 => format!("About {} h left", n / 60),
-                _ => format!("About {} h {} min left", minutes / 60, minutes % 60),
-            };
-            transfer.push_str(" · ");
-            transfer.push_str(&left);
-        }
-        tracks = activity.tracks;
-    }
-    // During downloads, from the bytes the sync reports (no disk walk).
-    let local = match state {
-        SyncState::Downloading { bytes, .. } => Some(bytes),
-        _ => usage.as_ref().map(|u| u.bytes),
-    };
-    // Shown empty until both sizes are known, so it doesn't pop in.
-    let pct = match (local, synced) {
-        (Some(local), Some(synced)) if synced > 0 => {
-            (local as f64 / synced as f64 * 100.0).min(100.0)
-        }
-        _ => 0.0,
-    };
-    let slots = tracks
-        .into_iter()
-        .chain(std::iter::repeat(None))
-        .take(offline::SYNC_PARALLEL)
-        .enumerate();
-    rsx! {
-        section { class: "panel settings offline-settings",
-            h2 { "Offline library" }
-            dl {
-                dt { "Local" }
-                dd { class: "offline-local",
-                    {local.map_or("…".into(), fmt_bytes)}
-                    if let Some(synced) = synced {
-                        " of about {fmt_bytes(synced)}"
-                    }
-                }
-            }
-            div { class: "progress", role: "progressbar", aria_label: "Offline storage",
-                aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
-                div { class: "bar", style: "width: {pct}%" }
-            }
-            div { class: "sync-details",
-                p { class: "sync-status muted", title: "{status}", "{status}" }
-                p { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
-                if waiting > 0 {
-                    p { class: "favourites-waiting muted",
-                        if waiting == 1 {
-                            "1 change to your favourites waiting to be sent"
-                        } else {
-                            "{count(waiting)} changes to your favourites waiting to be sent"
-                        }
-                    }
-                }
-                div { class: "sync-tracks",
-                    for (slot, track) in slots {
-                        div { key: "{slot}", class: "sync-track",
-                            SyncTrackProgress { track }
-                        }
-                    }
-                }
-            }
-            div { class: "actions",
-                button { class: "primary sync-now",
-                    disabled: state.running() || (server.refreshing)(),
-                    onclick: move |_| {
-                        consume_context::<Background>().spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
-                    },
-                    "Sync"
-                }
-                if state.running() || (server.refreshing)() {
-                    button { class: "stop-sync", onclick: move |_| sync.stop(), "Stop" }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn SyncTrackProgress(track: Option<library::TrackDownload>) -> Element {
-    let Some(track) = track else {
-        // A free slot: an empty bar with placeholders, the same size as a busy one.
-        return rsx! {
-            span { class: "sync-track-title muted", "Idle" }
-            div { class: "progress sync-track-progress", aria_hidden: "true",
-                div { class: "bar", style: "width: 0%" }
-            }
-            span { class: "sync-track-bytes muted", aria_hidden: "true", "—" }
-        };
-    };
-    let title = track.title.as_str();
-    let pct = track.percent();
-    let received = fmt_bytes(track.received_bytes);
-    let detail = match (pct, track.size) {
-        (Some(pct), Some(library::DownloadSize::Estimated(_))) => {
-            format!("~{:.0}% · {received}", pct.floor())
-        }
-        (Some(pct), _) => format!("{:.0}% · {received}", pct.floor()),
-        _ if track.received_bytes == 0 => "Waiting…".into(),
-        _ => received,
-    };
-    let fill = pct.map(|pct| format!("width: {pct}%"));
-    rsx! {
-        span { class: "sync-track-title", title, "{title}" }
-        div {
-            class: "progress sync-track-progress",
-            class: if pct.is_none() { "indeterminate" },
-            role: "progressbar", aria_label: title, aria_valuetext: "{detail}",
-            aria_valuemin: "0", aria_valuemax: "100",
-            aria_valuenow: pct.map(|n| format!("{:.0}", n.floor())),
-            div { class: "bar", style: fill }
-        }
-        span { class: "sync-track-bytes muted", title: "{detail}", "{detail}" }
-    }
-}
-
-/// What's syncing, in a few words: a metadata sync (`refreshing`, with songs
-/// listed so far) or the file sync's state. `None` when nothing is.
-fn sync_status(state: &SyncState, refreshing: bool, metadata: MetadataStep) -> Option<String> {
-    match state {
-        SyncState::Downloading { done, total, .. } => Some(format!(
-            "Downloading {} of {}…",
-            count(*done),
-            count(*total)
-        )),
-        SyncState::Failed(why) => Some(format!("Sync stopped: {why}")),
-        SyncState::Preparing => Some("Preparing downloads…".into()),
-        _ if refreshing || *state == SyncState::Listing => Some(match metadata {
-            MetadataStep::Starting => "Refreshing metadata…".to_owned(),
-            MetadataStep::Songs { done, total } => format!(
-                "Refreshing metadata… {} of {} songs",
-                count(done),
-                count(total)
-            ),
-            MetadataStep::Saving => "Saving metadata…".to_owned(),
-        }),
-        _ => None,
-    }
-}
-
 /// In every toolbar's status slot while something syncs: "Refreshing…" during a
 /// metadata sync, "Syncing 120 / 5,784" (with a progress fill) during a file
 /// sync, which it can stop, and "Sync stopped" after one failed. Opens
@@ -781,40 +504,10 @@ fn SyncIndicator() -> Element {
     let sync = use_context::<LibrarySync>();
     let server = use_context::<Server>();
     let mut view = use_context::<Signal<View>>();
-    let state = (sync.state)();
-    let refreshing = (server.refreshing)();
-    let metadata = (sync.metadata)();
-    let detail = sync_status(&state, refreshing, metadata).unwrap_or_default();
-    // The label, and how far along (`None`: under way, amount unknown).
-    let (label, progress) = match &state {
-        SyncState::Downloading { done, total, .. } => (
-            format!("Syncing {} / {}", count(*done), count(*total)),
-            (*total > 0).then(|| (*done as f64 / *total as f64).min(1.0)),
-        ),
-        SyncState::Failed(_) => {
-            return rsx! {
-                div { class: "sync-pill failed", role: "status",
-                    onmousedown: |e| e.stop_propagation(),
-                    ondoubleclick: |e| e.stop_propagation(),
-                    button { class: "sync-pill-main", title: "{detail}",
-                        onclick: move |_| view.set(View::Settings),
-                        Svg { icon: Icon::Warning }
-                        span { class: "sync-pill-label", "Sync stopped" }
-                    }
-                }
-            };
-        }
-        SyncState::Preparing => ("Preparing downloads…".into(), None),
-        _ if refreshing || state == SyncState::Listing => match metadata {
-            MetadataStep::Songs { done, total } => (
-                format!("Refreshing {} / {}", count(done), count(total)),
-                metadata.fraction(),
-            ),
-            MetadataStep::Saving => ("Saving metadata…".to_owned(), None),
-            MetadataStep::Starting => ("Refreshing…".to_owned(), None),
-        },
+    let Some(phase) = SyncPhase::of(&(sync.state)(), (server.refreshing)(), (sync.metadata)())
+    else {
         // Nothing syncing: the same space says whether the server is reachable.
-        _ if (server.unreachable)() => {
+        if (server.unreachable)() {
             return rsx! {
                 span { class: "offline-badge",
                     title: "Can't reach the server: showing the saved library",
@@ -823,8 +516,24 @@ fn SyncIndicator() -> Element {
                 }
             };
         }
-        _ => return rsx! {},
+        return rsx! {};
     };
+    let detail = phase.detail();
+    let label = phase.label();
+    if let SyncPhase::Failed(_) = phase {
+        return rsx! {
+            div { class: "sync-pill failed", role: "status",
+                onmousedown: |e| e.stop_propagation(),
+                ondoubleclick: |e| e.stop_propagation(),
+                button { class: "sync-pill-main", title: "{detail}",
+                    onclick: move |_| view.set(View::Settings),
+                    Svg { icon: Icon::Warning }
+                    span { class: "sync-pill-label", "{label}" }
+                }
+            }
+        };
+    }
+    let progress = phase.progress();
     rsx! {
         div { class: "sync-pill running", role: "status",
             // A control, not part of the titlebar's drag area.
@@ -861,22 +570,6 @@ fn ProgressRing(progress: Option<f64>) -> Element {
                 stroke_dasharray: "{arc:.2} {CIRCUMFERENCE:.2}",
             }
         }
-    }
-}
-
-/// 1234567 → "1.2 MB" (decimal units, as file managers show them).
-fn fmt_bytes(n: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
-    let mut v = n as f64;
-    let mut unit = 0;
-    while v >= 1000.0 && unit < UNITS.len() - 1 {
-        v /= 1000.0;
-        unit += 1;
-    }
-    match unit {
-        0 => format!("{n} bytes"),
-        _ if v < 10.0 => format!("{v:.1} {}", UNITS[unit]),
-        _ => format!("{v:.0} {}", UNITS[unit]),
     }
 }
 
@@ -1166,27 +859,8 @@ fn LibraryLoading(done: usize, total: Option<usize>, covers: Option<(usize, usiz
     }
 }
 
-/// How long ago Unix time `at` was, e.g. "5 min ago".
-fn ago(at: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    ago_from(now, at)
-}
-
-fn ago_from(now: i64, at: i64) -> String {
-    let secs = (now - at).max(0);
-    match secs {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", secs / 60),
-        3600..86400 => format!("{} h ago", secs / 3600),
-        86400..172800 => "yesterday".to_owned(),
-        _ => format!("{} days ago", secs / 86400),
-    }
-}
-
 /// 4321 → "4,321".
-fn count(n: usize) -> String {
+pub(crate) fn count(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -1754,68 +1428,5 @@ mod tests {
         assert_eq!(super::count(999), "999");
         assert_eq!(super::count(4321), "4,321");
         assert_eq!(super::count(1_234_567), "1,234,567");
-    }
-
-    #[test]
-    fn says_how_long_ago() {
-        let ago = super::ago_from;
-        assert_eq!(ago(1000, 1000), "just now");
-        assert_eq!(ago(1000, 2000), "just now");
-        assert_eq!(ago(10_000, 10_000 - 59), "just now");
-        assert_eq!(ago(10_000, 10_000 - 125), "2 min ago");
-        assert_eq!(ago(100_000, 100_000 - 7300), "2 h ago");
-        assert_eq!(ago(200_000, 200_000 - 90_000), "yesterday");
-        assert_eq!(ago(1_000_000, 1_000_000 - 3 * 86_400), "3 days ago");
-    }
-
-    #[test]
-    fn describes_what_is_syncing() {
-        use crate::offline::{MetadataStep, SyncState};
-        let status = super::sync_status;
-        let songs = MetadataStep::Songs {
-            done: 3500,
-            total: 5784,
-        };
-        assert_eq!(status(&SyncState::Idle, false, songs), None);
-        assert_eq!(
-            status(&SyncState::Idle, true, songs).as_deref(),
-            Some("Refreshing metadata… 3,500 of 5,784 songs")
-        );
-        assert_eq!(
-            status(&SyncState::Listing, false, MetadataStep::Starting).as_deref(),
-            Some("Refreshing metadata…")
-        );
-        assert_eq!(
-            status(&SyncState::Idle, true, MetadataStep::Saving).as_deref(),
-            Some("Saving metadata…")
-        );
-        let downloading = SyncState::Downloading {
-            done: 1234,
-            total: 5784,
-            bytes: 1,
-        };
-        // Downloading wins over a Refresh running alongside.
-        assert_eq!(
-            status(&downloading, true, songs).as_deref(),
-            Some("Downloading 1,234 of 5,784…")
-        );
-        assert_eq!(
-            status(&SyncState::Failed("Disk full.".into()), false, songs).as_deref(),
-            Some("Sync stopped: Disk full.")
-        );
-        // Progress is capped when more songs turn up than expected.
-        assert_eq!(
-            MetadataStep::Songs { done: 10, total: 8 }.fraction(),
-            Some(1.0)
-        );
-        assert_eq!(MetadataStep::Saving.fraction(), None);
-    }
-
-    #[test]
-    fn formats_sizes() {
-        assert_eq!(super::fmt_bytes(999), "999 bytes");
-        assert_eq!(super::fmt_bytes(1_234_567), "1.2 MB");
-        assert_eq!(super::fmt_bytes(24_467_888_000), "24 GB");
-        assert_eq!(super::fmt_bytes(512_000_000), "512 MB");
     }
 }
