@@ -31,6 +31,7 @@ pub fn Settings() -> Element {
         div { class: "settings-page",
             OfflineSettings {}
             QualitySettings {}
+            StorageSettings {}
             section { class: "settings-section account-settings",
                 header { h2 { "Account" } }
                 div { class: "card",
@@ -43,6 +44,9 @@ pub fn Settings() -> Element {
                             dt { "User" }
                             dd { "{login.username}" }
                         }
+                    }
+                    p { class: "muted",
+                        "Signing out keeps this account's downloads on this computer, for when you sign back in."
                     }
                     if waiting > 0 {
                         p { class: "favourites-waiting",
@@ -249,6 +253,144 @@ fn QualitySettings() -> Element {
                 "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
             }
         }
+    }
+}
+
+/// What's on disk, and freeing it: the downloads (asking first) and the
+/// cover cache.
+#[component]
+fn StorageSettings() -> Element {
+    let offline = use_offline();
+    let sync = use_context::<LibrarySync>();
+    let server = use_context::<Server>();
+    let mut confirming = use_signal(|| false);
+    let mut cache_bytes = use_signal(|| None::<u64>);
+    let mut problem = use_signal(String::new);
+    let measure_cache = {
+        let offline = offline.clone();
+        move || {
+            let store = offline.0.clone();
+            spawn(async move {
+                let Some(store) = store else { return };
+                if let Ok(bytes) =
+                    tokio::task::spawn_blocking(move || store.cover_cache_bytes()).await
+                {
+                    cache_bytes.set(Some(bytes));
+                }
+            });
+        }
+    };
+    use_hook({
+        let measure = measure_cache.clone();
+        move || measure()
+    });
+    if offline.store().is_none() {
+        return rsx! {};
+    }
+    let state = (sync.state)();
+    // Removing files while a sync or Refresh writes them would only race it.
+    let busy = state.running() || (server.refreshing)();
+    let usage = (sync.usage)();
+    let downloaded = usage
+        .as_ref()
+        .map(|u| (u.offline, local_bytes(&state, Some(u)).unwrap_or(0)));
+    let has_downloads = downloaded.is_some_and(|(songs, bytes)| songs > 0 || bytes > 0);
+    let downloads = match downloaded {
+        Some((songs, bytes)) => format!("{} · {}", fmt_bytes(bytes), songs_count(songs)),
+        None => "…".into(),
+    };
+    let cache = cache_bytes().map_or("…".into(), fmt_bytes);
+    let remove = {
+        let offline = offline.clone();
+        move |_| {
+            confirming.set(false);
+            let offline = offline.clone();
+            let Some(store) = offline.0.clone() else {
+                return;
+            };
+            spawn(async move {
+                match tokio::task::spawn_blocking(move || store.remove_downloads()).await {
+                    Ok(Ok(())) => problem.set(String::new()),
+                    Ok(Err(e)) => problem.set(format!("Couldn't remove every download: {e}")),
+                    Err(e) => problem.set(format!("Couldn't remove the downloads: {e}")),
+                }
+                sync.refresh_usage(offline).await;
+            });
+        }
+    };
+    let clear_cache = {
+        let offline = offline.clone();
+        let measure = measure_cache.clone();
+        move |_| {
+            let Some(store) = offline.0.clone() else {
+                return;
+            };
+            let measure = measure.clone();
+            spawn(async move {
+                if let Ok(Err(e)) =
+                    tokio::task::spawn_blocking(move || store.trim_cover_cache(0)).await
+                {
+                    problem.set(format!("Couldn't clear the cover cache: {e}"));
+                }
+                measure();
+            });
+        }
+    };
+    rsx! {
+        section { class: "settings-section storage-settings",
+            header {
+                h2 { "Storage" }
+                span { class: "muted error", title: "{problem}", "{problem}" }
+            }
+            div { class: "card",
+                div { class: "storage-row downloads",
+                    if confirming() {
+                        div {
+                            strong { "Remove {downloads}?" }
+                            span { class: "muted",
+                                "Albums stay in the library and play from the server. Sync downloads them again."
+                            }
+                        }
+                        div { class: "actions",
+                            button { class: "cancel-remove", onclick: move |_| confirming.set(false), "Cancel" }
+                            button { class: "danger confirm-remove", disabled: busy, onclick: remove, "Remove" }
+                        }
+                    } else {
+                        div {
+                            strong { "Downloads" }
+                            span { class: "muted", "{downloads}" }
+                        }
+                        button { class: "remove-downloads",
+                            disabled: busy || !has_downloads,
+                            title: if busy { "Not while syncing" },
+                            onclick: move |_| confirming.set(true),
+                            "Remove downloads"
+                        }
+                    }
+                }
+                div { class: "storage-row cover-cache",
+                    div {
+                        strong { "Cover cache" }
+                        span { class: "muted",
+                            "{cache} · covers of albums not downloaded, fetched again when shown"
+                        }
+                    }
+                    button { class: "clear-cover-cache",
+                        disabled: busy || cache_bytes() == Some(0),
+                        onclick: clear_cache,
+                        "Clear"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "1 song", "4,919 songs".
+fn songs_count(n: usize) -> String {
+    match n {
+        1 => "1 song".into(),
+        n => format!("{} songs", count(n)),
     }
 }
 

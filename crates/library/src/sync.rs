@@ -290,6 +290,46 @@ impl Store {
         self.meta("last_file_sync")?.parse().ok()
     }
 
+    /// Deletes every downloaded song and the covers kept with them, and
+    /// forgets the last file sync. The saved library stays (albums, songs,
+    /// favourite changes waiting to be sent), so it still browses offline and
+    /// plays from the server. Not while a sync runs: it would download again.
+    pub fn remove_downloads(&self) -> Result<()> {
+        {
+            // Forget the files first, so nothing points at one that's gone.
+            let mut db = self.db();
+            let tx = db.transaction()?;
+            tx.execute("DELETE FROM file", [])?;
+            tx.execute("DELETE FROM meta WHERE key = 'last_file_sync'", [])?;
+            tx.commit()?;
+        }
+        for dir in [&self.tracks, &self.covers] {
+            for entry in std::fs::read_dir(dir)?.flatten() {
+                if entry.file_name() == crate::CACHE_TAG_NAME {
+                    continue;
+                }
+                if let Err(e) = std::fs::remove_file(entry.path()) {
+                    tracing::warn!("couldn't delete {}: {e}", entry.path().display());
+                }
+            }
+        }
+        tracing::info!("removed the downloads");
+        Ok(())
+    }
+
+    /// The size of the cover cache (covers of albums not downloaded). Lists
+    /// the directory: call off the UI thread.
+    pub fn cover_cache_bytes(&self) -> u64 {
+        std::fs::read_dir(&self.cover_cache).map_or(0, |entries| {
+            entries
+                .flatten()
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
+    }
+
     /// Whether a metadata sync has ever completed, so every album's songs are
     /// saved (not just those of albums opened).
     pub fn metadata_synced(&self) -> bool {
@@ -1201,6 +1241,40 @@ mod tests {
         // Three minutes of Opus at 128 kbps.
         assert_eq!(usage.remaining, 180 * 128 * 125);
         assert_eq!(usage.last_file_sync, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removing_downloads_keeps_the_library() {
+        let (store, dir) = temp_store("sync-remove");
+        let songs = vec![song("a1", "a", 1, "a1", 60), song("a2", "a", 2, "a2", 60)];
+        store
+            .apply_listing(&[album("a", "2024", 2)], songs.clone())
+            .unwrap();
+        fake_file(&store, &songs[0]);
+        fake_file(&store, &songs[1]);
+        std::fs::write(store.covers.join("a-600"), b"cover").unwrap();
+        std::fs::write(store.cover_cache.join("b-300"), b"cached").unwrap();
+        store.set_meta("last_file_sync", "1000").unwrap();
+        assert_eq!(store.usage(128).unwrap().offline, 2);
+
+        store.remove_downloads().unwrap();
+        let usage = store.usage(128).unwrap();
+        assert_eq!((usage.songs, usage.offline, usage.bytes), (2, 0, 0));
+        assert_eq!(usage.last_file_sync, None);
+        assert_eq!(store.local_uri("a1"), None);
+        assert_eq!(titles(&store, "a").len(), 2, "the album's songs stay");
+        for media in ["tracks", "covers"] {
+            let left: Vec<_> = std::fs::read_dir(dir.join(media))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left, [crate::CACHE_TAG_NAME], "{media}");
+        }
+        // The cover cache is separate.
+        assert_eq!(store.cover_cache_bytes(), 6);
+        store.trim_cover_cache(0).unwrap();
+        assert_eq!(store.cover_cache_bytes(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

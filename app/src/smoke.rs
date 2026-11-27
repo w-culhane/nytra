@@ -2238,6 +2238,55 @@ async fn volume_controls() -> Result<(), String> {
     .await
 }
 
+/// Storage: Remove downloads asks first, then empties the library's files
+/// (the songs stay listed), and the cover cache clears.
+async fn remove_downloads() -> Result<(), String> {
+    wait_for(
+        "downloads to remove",
+        "/^[\\d.]+ [KMG]B · [\\d,]+ songs?$/.test(document.querySelector('.storage-settings .downloads .muted')?.textContent ?? '') \
+            && !document.querySelector('.storage-settings .remove-downloads').disabled",
+    )
+    .await?;
+    click(".storage-settings .remove-downloads").await?;
+    wait_for(
+        "asked before removing",
+        "document.querySelector('.storage-settings .confirm-remove') \
+            && document.querySelector('.storage-settings .cancel-remove')",
+    )
+    .await?;
+    shot("06a-remove-downloads").await?;
+    click(".storage-settings .cancel-remove").await?;
+    wait_for(
+        "nothing removed on Cancel",
+        "document.querySelector('.storage-settings .remove-downloads') \
+            && !/^0 bytes/.test(document.querySelector('.offline-local')?.textContent)",
+    )
+    .await?;
+    click(".storage-settings .remove-downloads").await?;
+    click(".storage-settings .confirm-remove").await?;
+    wait_for(
+        "downloads removed, the songs still listed",
+        "/^0 bytes of about/.test(document.querySelector('.offline-local')?.textContent) \
+            && /^0 of [\\d,]+ songs downloaded$/.test(document.querySelector('.offline-settings .sync-status')?.textContent) \
+            && document.querySelector('.offline-settings .sync-transfer')?.textContent === 'Not synced yet' \
+            && document.querySelector('.storage-settings .remove-downloads').disabled",
+    )
+    .await?;
+    wait_for(
+        "a cover cache to clear",
+        "!document.querySelector('.storage-settings .clear-cover-cache').disabled",
+    )
+    .await?;
+    click(".storage-settings .clear-cover-cache").await?;
+    wait_for(
+        "the cover cache cleared",
+        "/^0 bytes · /.test(document.querySelector('.storage-settings .cover-cache .muted')?.textContent) \
+            && document.querySelector('.storage-settings .clear-cover-cache').disabled",
+    )
+    .await?;
+    shot("06b-downloads-removed").await
+}
+
 /// Settings shows the account; Sign out returns to the login form with the
 /// server and user kept. (Smoke runs never touch the real keyring or config.)
 async fn settings_and_sign_out() -> Result<(), String> {
@@ -2256,6 +2305,7 @@ async fn settings_and_sign_out() -> Result<(), String> {
     )
     .await?;
     shot("06-settings").await?;
+    remove_downloads().await?;
     click(".account-settings button.danger").await?;
     wait_for(
         "login form, server and user kept",

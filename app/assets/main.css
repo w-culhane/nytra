@@ -323,6 +323,12 @@ input:focus-visible { outline: none; }
 .choice-card .check { margin-left: auto; color: var(--accent); }
 .choice-card .choice-size { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .choice-card .muted { font-size: 13px; }
+.storage-row { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.storage-row > div:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.storage-row .muted { font-size: 13px; }
+.storage-row + .storage-row { border-top: 1px solid var(--border); padding-top: 12px; }
+.storage-row button { flex: none; }
+.settings-section > header .error { color: var(--danger); }
 .settings-page .offline-problem { font-weight: 600; font-size: 14px; }
 .settings-page .offline-why { overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page .progress { max-width: none; height: 6px; }

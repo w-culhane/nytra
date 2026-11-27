@@ -307,4 +307,6 @@ fn sizes_the_library_at_each_bitrate() {
     assert_eq!(size_at(whole, 128, 192), Some(36_000_000_000));
     assert_eq!(size_at(None, 128, 96), None);
     assert_eq!(quality_note(128), "Default");
+    assert_eq!(songs_count(1), "1 song");
+    assert_eq!(songs_count(4919), "4,919 songs");
 }
