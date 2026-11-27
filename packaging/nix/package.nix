@@ -35,9 +35,14 @@ let
     inherit src;
     strictDeps = true;
 
+    # wrapGAppsHook3 is only needed to install, but it adds librsvg and
+    # dconf to the build environment (PKG_CONFIG_PATH, the C and linker
+    # flags). Left out of cargoArtifacts, it makes every -sys crate's build
+    # script, and all that depends on them, run again in the package.
     nativeBuildInputs = [
       pkg-config
       cmake
+      wrapGAppsHook3
     ];
     dontUseCmakeConfigure = true;
     buildInputs = [
@@ -71,7 +76,6 @@ craneLib.buildPackage (
     inherit cargoArtifacts;
     nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
       desktop-file-utils
-      wrapGAppsHook3
     ];
 
     # Tests construct a reqwest client, which loads trust roots even offline.
