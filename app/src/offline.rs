@@ -23,10 +23,10 @@ pub const COVER_SIZES: [u32; 3] = [600, 300, 96];
 const COVER_CACHE_MAX: u64 = 300 * 1024 * 1024;
 
 /// The signed-in account's offline library (for smoke runs, a fresh one in
-/// their output directory). `None` if it couldn't be opened; everything still
-/// works online then.
-#[derive(Clone)]
-pub struct Offline(pub Option<Arc<Store>>);
+/// their output directory). `None` if it couldn't be opened, with why in the
+/// second field for Settings to show; everything still works online then.
+#[derive(Clone, Default)]
+pub struct Offline(pub Option<Arc<Store>>, pub Option<Arc<str>>);
 
 impl Offline {
     pub fn open(client: &Client) -> Self {
@@ -39,7 +39,10 @@ impl Offline {
             let login = client.login();
             let Some(dirs) = library::default_dirs(&login.server, &login.username) else {
                 tracing::warn!("no home directory: offline library disabled");
-                return Self(None);
+                return Self(
+                    None,
+                    Some("there's no home directory to keep it in.".into()),
+                );
             };
             dirs
         };
@@ -53,17 +56,22 @@ impl Offline {
                         tracing::warn!("couldn't trim the cover cache: {e}");
                     }
                 });
-                Self(Some(store))
+                Self(Some(store), None)
             }
             Err(e) => {
                 tracing::warn!("offline library unavailable: {e}");
-                Self(None)
+                Self(None, Some(format!("{e} ({})", dir.0.display()).into()))
             }
         }
     }
 
     pub fn store(&self) -> Option<&Store> {
         self.0.as_deref()
+    }
+
+    /// Why the library couldn't be opened, if it wasn't.
+    pub fn problem(&self) -> Option<&str> {
+        self.1.as_deref()
     }
 }
 

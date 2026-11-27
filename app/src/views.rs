@@ -1163,7 +1163,7 @@ fn TrackRow(
 
 /// Plays album `id`: in album order, or shuffled from anywhere in it.
 pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuffle: bool) {
-    let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+    let offline = try_consume_context::<Offline>().unwrap_or_default();
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &id).await {
         Ok(a) => {

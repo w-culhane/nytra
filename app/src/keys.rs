@@ -749,7 +749,7 @@ impl Ctx {
 
     /// Track `i` of album `id`, saying why not if it can't be loaded.
     async fn track(&self, id: &str, i: usize) -> Option<(subsonic::Song, Offline)> {
-        let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+        let offline = try_consume_context::<Offline>().unwrap_or_default();
         match crate::offline::load_album(&self.client, &offline, Some(self.server), id).await {
             Ok(mut a) => (i < a.song.len()).then(|| (a.song.swap_remove(i), offline)),
             Err(e) => {

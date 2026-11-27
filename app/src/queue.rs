@@ -121,7 +121,7 @@ pub async fn add(
     let (tracks, name) = match target {
         Target::Tracks { tracks, name, .. } => (tracks, name),
         Target::Album { id, name } => {
-            let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+            let offline = try_consume_context::<Offline>().unwrap_or_default();
             let server = try_consume_context::<Server>();
             match load_album(&client, &offline, server, &id).await {
                 Ok(a) => (to_tracks(&client, &offline, &a.song), name),
@@ -190,7 +190,7 @@ pub fn enqueue(client: Client, target: Target) {
 
 /// Plays a track's album from that track, as double-clicking it does.
 async fn play_from(client: Client, popups: Popups, at: InAlbum) {
-    let offline = try_consume_context::<Offline>().unwrap_or(Offline(None));
+    let offline = try_consume_context::<Offline>().unwrap_or_default();
     let server = try_consume_context::<Server>();
     match load_album(&client, &offline, server, &at.album).await {
         Ok(a) => crate::queues::play(

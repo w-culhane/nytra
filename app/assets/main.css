@@ -303,8 +303,11 @@ input:focus-visible { outline: none; }
 .settings-page > .panel { display: flex; flex-direction: column; gap: 10px; }
 .settings-page .progress { max-width: none; height: 6px; }
 .settings-page .sync-details { display: grid; gap: 6px; min-width: 0; }
-/* Reserve the same space for every phase, including when idle. */
-.settings-page .sync-details p, .settings-page .offline-local { min-width: 0; white-space: nowrap;
+.settings-page .offline-local { font-size: 15px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.settings-page .offline-local strong { font-size: 26px; font-weight: 600; }
+/* The status lines keep their height in every phase, including when idle. */
+.settings-page .sync-details p { min-width: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .settings-page .sync-details p { height: 1.4em; line-height: 1.4em; }
 .sync-tracks { display: grid; gap: 3px; font-size: 13px; }
@@ -312,6 +315,8 @@ input:focus-visible { outline: none; }
   align-items: center; gap: 10px; height: 1.4em; }
 .sync-track span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sync-track-bytes { text-align: right; font-variant-numeric: tabular-nums; }
+/* Free slots stay in place, so rows don't jump, but recede. */
+.sync-track.free { opacity: 0.35; }
 .sync-track-progress.indeterminate .bar { width: 25%; animation: sync-track-activity 1.6s ease-in-out infinite; }
 @keyframes sync-track-activity {
   from { transform: translateX(-100%); }
@@ -326,6 +331,7 @@ input:focus-visible { outline: none; }
 .settings-page dt { color: var(--muted); }
 .settings-page dd { margin: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page p { margin: 0; font-size: 13px; }
+.settings-page .offline-problem { font-size: 14px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 
 /* ---- Album grid -------------------------------------------------------- */
 /* Art stretches to fill the row, so it resizes with the window. The queue

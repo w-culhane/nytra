@@ -24,6 +24,7 @@ pub fn Settings() -> Element {
     let session = use_context::<Session>();
     let form = use_context::<Form>();
     let player = use_player();
+    let waiting = (use_context::<Favourites>().waiting)();
     let login = client.login();
     rsx! {
         div { class: "settings-page",
@@ -38,6 +39,15 @@ pub fn Settings() -> Element {
                 }
                 p { class: "muted",
                     "Your password isn't stored: Nytra keeps a login token in the system keyring."
+                }
+                if waiting > 0 {
+                    p { class: "favourites-waiting",
+                        if waiting == 1 {
+                            "1 change to your favourites is waiting to be sent to the server."
+                        } else {
+                            "{count(waiting)} changes to your favourites are waiting to be sent to the server."
+                        }
+                    }
                 }
                 div { class: "actions",
                     button { class: "danger",
@@ -60,17 +70,20 @@ fn OfflineSettings() -> Element {
     let sync = use_context::<LibrarySync>();
     let server = use_context::<Server>();
     let catalog = use_context::<Signal<Catalog>>();
-    let waiting = (use_context::<Favourites>().waiting)();
     use_hook({
         let offline = offline.clone();
         // While a sync runs, it keeps the figures current itself.
         move || (!sync.state.peek().running()).then(|| spawn(sync.refresh_usage(offline)))
     });
     if offline.store().is_none() {
+        let why = offline.problem().unwrap_or("it isn't available.");
         return rsx! {
-            section { class: "panel",
+            section { class: "panel offline-settings",
                 h2 { "Offline library" }
-                p { class: "muted", "The offline library couldn't be opened; see the log." }
+                p { class: "offline-problem", "The offline library couldn't be opened: {why}" }
+                p { class: "muted",
+                    "Songs still play from the server, but nothing can be downloaded. Nytra tries again the next time it starts."
+                }
             }
         };
     }
@@ -93,22 +106,26 @@ fn OfflineSettings() -> Element {
     let pct = fill_percent(local, synced);
     let status = status_line(phase.as_ref(), skipped.as_ref(), usage.as_ref(), &activity);
     let transfer = transfer_line(&state, usage.as_ref(), &activity, now());
+    // The per-track rows only while files download, with free slots faded.
+    let downloading = matches!(state, SyncState::Downloading { .. });
     let slots = activity
         .tracks
         .into_iter()
         .chain(std::iter::repeat(None))
-        .take(offline::SYNC_PARALLEL)
+        .take(if downloading {
+            offline::SYNC_PARALLEL
+        } else {
+            0
+        })
+        .map(|track| (track.is_none(), track))
         .enumerate();
     rsx! {
         section { class: "panel offline-settings",
             h2 { "Offline library" }
-            dl {
-                dt { "Local" }
-                dd { class: "offline-local",
-                    {local.map_or("…".into(), fmt_bytes)}
-                    if let Some(synced) = synced {
-                        " of about {fmt_bytes(synced)}"
-                    }
+            p { class: "offline-local",
+                strong { {local.map_or("…".into(), fmt_bytes)} }
+                if let Some(synced) = synced {
+                    span { class: "muted", " of about {fmt_bytes(synced)}" }
                 }
             }
             div { class: "progress", role: "progressbar", aria_label: "Offline storage",
@@ -118,19 +135,13 @@ fn OfflineSettings() -> Element {
             div { class: "sync-details",
                 p { class: "sync-status muted", title: "{status}", "{status}" }
                 p { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
-                if waiting > 0 {
-                    p { class: "favourites-waiting muted",
-                        if waiting == 1 {
-                            "1 change to your favourites waiting to be sent"
-                        } else {
-                            "{count(waiting)} changes to your favourites waiting to be sent"
-                        }
-                    }
-                }
-                div { class: "sync-tracks",
-                    for (slot, track) in slots {
-                        div { key: "{slot}", class: "sync-track",
-                            SyncTrackProgress { track }
+                if downloading {
+                    div { class: "sync-tracks",
+                        for (slot, (free, track)) in slots {
+                            div { key: "{slot}", class: "sync-track",
+                                class: if free { "free" },
+                                SyncTrackProgress { track }
+                            }
                         }
                     }
                 }

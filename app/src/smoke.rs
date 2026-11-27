@@ -1340,7 +1340,12 @@ async fn queue_remembered() -> Result<(), String> {
     // "Restart": the saved queue is what the next start would find.
     std::fs::write(&file, saved).map_err(|e| e.to_string())?;
     let queues = try_consume_context::<Signal<crate::queues::Queues>>().ok_or("no queues")?;
-    if !crate::queue_store::restore(&client, &crate::offline::Offline(None), &player, queues) {
+    if !crate::queue_store::restore(
+        &client,
+        &crate::offline::Offline::default(),
+        &player,
+        queues,
+    ) {
         return Err("nothing restored".into());
     }
     let q = wait_for_queue("the queue restored", |q| q.len() == before.len()).await?;
