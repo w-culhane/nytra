@@ -291,9 +291,12 @@ fn StorageSettings() -> Element {
     // Removing files while a sync or Refresh writes them would only race it.
     let busy = state.running() || (server.refreshing)();
     let usage = (sync.usage)();
-    let downloaded = usage
-        .as_ref()
-        .map(|u| (u.offline, local_bytes(&state, Some(u)).unwrap_or(0)));
+    let downloaded = usage.as_ref().map(|u| {
+        (
+            local_songs(&state, u),
+            local_bytes(&state, Some(u)).unwrap_or(0),
+        )
+    });
     let has_downloads = downloaded.is_some_and(|(songs, bytes)| songs > 0 || bytes > 0);
     let downloads = match downloaded {
         Some((songs, bytes)) => format!("{} · {}", fmt_bytes(bytes), songs_count(songs)),
@@ -626,6 +629,14 @@ fn local_bytes(state: &SyncState, usage: Option<&Usage>) -> Option<u64> {
     match state {
         SyncState::Downloading { bytes, .. } => Some(*bytes),
         _ => usage.map(|u| u.bytes),
+    }
+}
+
+/// The songs on disk, following a download as it goes.
+fn local_songs(state: &SyncState, usage: &Usage) -> usize {
+    match state {
+        SyncState::Downloading { songs, .. } => *songs,
+        _ => usage.offline,
     }
 }
 

@@ -20,6 +20,7 @@ fn downloading(done: usize, total: usize) -> SyncState {
         done,
         total,
         bytes: 1,
+        songs: done,
     }
 }
 
@@ -274,6 +275,10 @@ fn sizes_the_library() {
         Some(2_000_000_000)
     );
     assert_eq!(local_bytes(&SyncState::Idle, None), None);
+
+    // The song count follows a download, as the size does.
+    assert_eq!(local_songs(&downloading(7, 9), &usage(9, 0)), 7);
+    assert_eq!(local_songs(&SyncState::Idle, &usage(9, 4)), 4);
 
     assert_eq!(fill_percent(Some(25), Some(100)), 25.0);
     assert_eq!(fill_percent(Some(150), Some(100)), 100.0);

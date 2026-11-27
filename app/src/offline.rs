@@ -109,6 +109,8 @@ pub enum SyncState {
         total: usize,
         /// On disk so far: songs and covers, including this sync's downloads.
         bytes: u64,
+        /// Songs on disk so far, including this sync's downloads.
+        songs: usize,
     },
     /// The last sync stopped with an error, and why.
     Failed(String),
@@ -621,7 +623,11 @@ pub async fn run_sync(
     // Progress counts this sync's bytes; what was on disk before comes first.
     state.set(SyncState::Preparing);
     sync.refresh_usage(offline.clone()).await;
-    let before = sync.usage.peek().as_ref().map_or(0, |u| u.bytes);
+    let (before, songs_before) = sync
+        .usage
+        .peek()
+        .as_ref()
+        .map_or((0, 0), |u| (u.bytes, u.offline));
     // Badges follow the download, a few times a minute (each look-up
     // redraws the grid's albums).
     let mut badges_at = Instant::now();
@@ -646,6 +652,7 @@ pub async fn run_sync(
                     done: p.downloaded + p.skipped,
                     total: p.total,
                     bytes: before + p.saved_bytes,
+                    songs: songs_before + p.downloaded,
                 };
                 let activity = meter
                     .get_or_insert_with(|| DownloadMeter::new(now))
