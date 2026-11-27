@@ -1,7 +1,6 @@
 {
   lib,
-  stdenv,
-  rustPlatform,
+  craneLib,
   pkg-config,
   cmake,
   cacert,
@@ -28,54 +27,65 @@ let
       (root + "/LICENSE")
     ];
   };
-in
-rustPlatform.buildRustPackage {
-  pname = "nytra";
-  version = (builtins.fromTOML (builtins.readFile (src + "/Cargo.toml"))).workspace.package.version;
-  inherit src;
-  cargoLock.lockFile = src + "/Cargo.lock";
 
-  nativeBuildInputs = [
-    pkg-config
-    cmake
-    wrapGAppsHook3
-  ];
-  dontUseCmakeConfigure = true;
-  buildInputs = [
-    gtk3
-    webkitgtk_4_1
-    libsoup_3
-    glib-networking
-    dbus
-    openssl
-  ]
-  ++ (with gst_all_1; [
-    gstreamer
-    gst-plugins-base
-    gst-plugins-good
-    gst-libav
-  ]);
+  commonArgs = {
+    pname = "nytra";
+    version = (builtins.fromTOML (builtins.readFile (src + "/Cargo.toml"))).workspace.package.version;
+    inherit src;
+    strictDeps = true;
 
-  cargoBuildFlags = [ "--locked" "-p" "nytra" ];
-  cargoTestFlags = [ "--locked" "--workspace" ];
+    nativeBuildInputs = [
+      pkg-config
+      cmake
+    ];
+    dontUseCmakeConfigure = true;
+    buildInputs = [
+      gtk3
+      webkitgtk_4_1
+      libsoup_3
+      glib-networking
+      dbus
+      openssl
+    ]
+    ++ (with gst_all_1; [
+      gstreamer
+      gst-plugins-base
+      gst-plugins-good
+      gst-libav
+    ]);
 
-  # Tests construct a reqwest client, which loads trust roots even offline.
-  preCheck = ''
-    export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
-  '';
-
-  installPhase = ''
-    runHook preInstall
-    sh packaging/linux/install.sh \
-      "target/${stdenv.hostPlatform.rust.cargoShortTarget}/release/nytra" \
-      "$out/bin" "$out/share"
-    runHook postInstall
-  '';
-
-  meta = {
-    description = "Desktop Navidrome client with an offline library";
-    mainProgram = "nytra";
-    license = lib.licenses.mit;
-    platforms = lib.platforms.linux;
+    # The tests cover every crate, so build them all: building only the app
+    # would resolve the dependencies' features differently from the tests,
+    # and recompile some of them.
+    cargoExtraArgs = "--locked --workspace";
   };
-}
+
+  # Only the dependencies, built from Cargo.toml and Cargo.lock alone. It's
+  # reused until those change, so changing Nytra's own code doesn't rebuild them.
+  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+in
+craneLib.buildPackage (
+  commonArgs
+  // {
+    inherit cargoArtifacts;
+    nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ wrapGAppsHook3 ];
+
+    # Tests construct a reqwest client, which loads trust roots even offline.
+    preCheck = ''
+      export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
+    '';
+
+    installPhase = ''
+      runHook preInstall
+      sh packaging/linux/install.sh target/release/nytra "$out/bin" "$out/share"
+      runHook postInstall
+    '';
+
+    meta = {
+      description = "Desktop Navidrome client with an offline library";
+      mainProgram = "nytra";
+      license = lib.licenses.mit;
+      platforms = lib.platforms.linux;
+    };
+  }
+)

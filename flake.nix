@@ -4,19 +4,34 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Builds the dependencies in their own derivation, so a change to Nytra
+    # rebuilds only its own crates.
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
-    { nixpkgs, nixpkgs-unstable, ... }:
+    {
+      nixpkgs,
+      nixpkgs-unstable,
+      crane,
+      ...
+    }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       unstable = nixpkgs-unstable.legacyPackages.${system};
       nytra = pkgs.callPackage ./packaging/nix/package.nix {
         # kstring 2.0.5 needs Rust 1.96. Use stable for the system libraries.
-        rustPlatform = pkgs.makeRustPlatform {
-          inherit (unstable) rustc cargo;
-        };
+        craneLib = (crane.mkLib pkgs).overrideScope (
+          _: _: {
+            inherit (unstable)
+              cargo
+              clippy
+              rustc
+              rustfmt
+              ;
+          }
+        );
       };
     in
     {
