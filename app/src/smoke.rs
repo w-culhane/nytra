@@ -2787,16 +2787,17 @@ async fn favourites(real: subsonic::Client) -> Result<(), String> {
     let store = library::Store::open(&lib, &lib.join("cache")).map_err(|e| e.to_string())?;
     let album: String =
         eval("return document.querySelector('.grid .card.album')?.dataset.album ?? '';").await?;
-    let song = store
+    let mut songs = store
         .album(&album)
         .map_err(|e| e.to_string())?
         .ok_or("the album isn't saved")?
         .song
-        .into_iter()
-        .next()
-        .ok_or("an album without songs")?;
+        .into_iter();
+    let song = songs.next().ok_or("an album without songs")?;
     let was = song.starred.is_some();
-    let result = favourites_offline_then_sent(&real, &store, &album, &song.id, was).await;
+    // Another favourite keeps the album among favourites whatever this one does.
+    let others = songs.any(|s| s.starred.is_some());
+    let result = favourites_offline_then_sent(&real, &store, &album, &song.id, was, others).await;
     let restored = real.set_starred(StarKind::Song, &song.id, was).await;
     result?;
     restored.map_err(|e| format!("couldn't put the song back as it was: {e}"))
@@ -2808,6 +2809,7 @@ async fn favourites_offline_then_sent(
     album: &str,
     song: &str,
     was: bool,
+    others: bool,
 ) -> Result<(), String> {
     use dioxus::prelude::*;
     use library::StarKind;
@@ -2863,7 +2865,7 @@ async fn favourites_offline_then_sent(
         return Err("the Refresh undid the change".into());
     }
 
-    // Only favourites: the album shows if its song is now starred.
+    // Only favourites: the album shows if its song is now starred, or another is.
     eval::<bool>("document.activeElement?.blur(); return true;").await?;
     press_shift("F").await?;
     wait_for(
@@ -2872,7 +2874,7 @@ async fn favourites_offline_then_sent(
     )
     .await?;
     let card = format!("document.querySelector('.grid .card.album[data-album={album:?}]')");
-    if was {
+    if was && !others {
         wait_for("favourites without the album", &format!("!{card}")).await?;
     } else {
         wait_for("the album among favourites", &card).await?;
