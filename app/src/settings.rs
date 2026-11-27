@@ -145,7 +145,7 @@ fn OfflineSettings() -> Element {
             p { class: "offline-local",
                 strong { {local.map_or("…".into(), fmt_bytes)} }
                 if let Some(synced) = synced {
-                    span { class: "muted", " of about {fmt_bytes(synced)}" }
+                    span { class: "muted", " of ~{fmt_bytes(synced)}" }
                 }
             }
             div { class: "progress", role: "progressbar", aria_label: "Offline storage",
@@ -243,7 +243,7 @@ fn QualitySettings() -> Element {
                             }
                         }
                         span { class: "choice-size",
-                            {size_at(whole, current, choice).map_or("—".into(), |b| format!("about {}", fmt_bytes(b)))}
+                            {size_at(whole, current, choice).map_or("—".into(), |b| format!("~{}", fmt_bytes(b)))}
                         }
                         span { class: "muted", {quality_note(choice)} }
                     }
