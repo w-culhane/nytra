@@ -110,7 +110,7 @@ fn OfflineSettings() -> Element {
         Catalog::Ready(albums) => Some(albums.iter().map(|a| u64::from(a.duration)).sum()),
         _ => None,
     };
-    let synced = library_size(usage.as_ref(), album_seconds);
+    let synced = library_size(usage.as_ref(), album_seconds, crate::config::offline().kbps);
     let local = local_bytes(&state, usage.as_ref());
     let pct = fill_percent(local, synced);
     let status = status_line(phase.as_ref(), skipped.as_ref(), usage.as_ref(), &activity);
@@ -379,11 +379,11 @@ fn fmt_eta(eta: Duration) -> String {
 
 /// The whole library's size once synced: what's here plus what's left once
 /// every song is known (after a metadata sync), else estimated from the
-/// albums' total length at the offline bitrate.
-fn library_size(usage: Option<&Usage>, album_seconds: Option<u64>) -> Option<u64> {
+/// albums' total length at `kbps`.
+fn library_size(usage: Option<&Usage>, album_seconds: Option<u64>, kbps: u32) -> Option<u64> {
     match usage {
         Some(u) if u.metadata_synced => Some(u.bytes + u.remaining),
-        _ => album_seconds.map(|s| s * u64::from(offline::OPUS_KBPS) * 125),
+        _ => album_seconds.map(|s| s * u64::from(kbps) * 125),
     }
 }
 

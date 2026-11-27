@@ -1,6 +1,7 @@
 mod account;
 mod album;
 mod catalog;
+mod config;
 mod favourites;
 mod icons;
 mod keys;

@@ -254,7 +254,7 @@ fn transfer_line_while_downloading() {
 fn sizes_the_library() {
     // Known once every song is.
     assert_eq!(
-        library_size(Some(&usage(1, 1)), Some(1)),
+        library_size(Some(&usage(1, 1)), Some(1), 128),
         Some(8_000_000_000)
     );
     // Else estimated from the albums' length: an hour at 128 kbps.
@@ -262,8 +262,11 @@ fn sizes_the_library() {
         metadata_synced: false,
         ..usage(1, 1)
     };
-    assert_eq!(library_size(Some(&unsynced), Some(3600)), Some(57_600_000));
-    assert_eq!(library_size(None, None), None);
+    assert_eq!(
+        library_size(Some(&unsynced), Some(3600), 128),
+        Some(57_600_000)
+    );
+    assert_eq!(library_size(None, None, 128), None);
 
     assert_eq!(local_bytes(&downloading(1, 2), Some(&usage(1, 1))), Some(1));
     assert_eq!(

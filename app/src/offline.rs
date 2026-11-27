@@ -11,8 +11,8 @@ use library::Store;
 use player::Track;
 use subsonic::{AlbumWithSongs, Client, Song};
 
-/// Bitrate of downloaded Opus files.
-pub const OPUS_KBPS: u32 = 128;
+/// Downloads at once: bounds the load on the server, as a song can start a
+/// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
 pub const SYNC_PARALLEL: usize = 4;
 
 /// The sizes the app shows covers at (album page, grid, now playing).
@@ -318,7 +318,8 @@ impl LibrarySync {
         let Some(store) = offline.0.clone() else {
             return;
         };
-        match tokio::task::spawn_blocking(move || store.usage(OPUS_KBPS)).await {
+        let kbps = crate::config::offline().kbps;
+        match tokio::task::spawn_blocking(move || store.usage(kbps)).await {
             Ok(Ok(usage)) => self.usage.set(Some(usage)),
             Ok(Err(e)) => tracing::warn!("offline library size: {e}"),
             Err(e) => tracing::warn!("offline library size: {e}"),
@@ -328,7 +329,7 @@ impl LibrarySync {
 
 fn sync_options() -> library::SyncOptions {
     library::SyncOptions {
-        kbps: OPUS_KBPS,
+        kbps: crate::config::offline().kbps,
         // Smoke runs check the mechanism; a whole library is far too big.
         // NYTRA_SMOKE_SYNC_LIMIT raises it (e.g. to measure the UI during a sync).
         limit: crate::smoke::dir().map(|_| {
@@ -337,7 +338,6 @@ fn sync_options() -> library::SyncOptions {
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(3)
         }),
-        // Bound the load on the server since a song can start a transcode.
         parallel: SYNC_PARALLEL,
     }
 }

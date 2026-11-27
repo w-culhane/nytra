@@ -113,8 +113,9 @@ offline. Pass `--nocheck` to skip tests and desktop metadata validation.
 - [x] Offline library in `~/.local/share/nytra/`, synced in two parts. Metadata (albums
       and songs: new music, fixed tags, removals) syncs on first launch and on Refresh;
       the library then opens instantly from disk, with or without the server. Files
-      sync from Settings → Sync: the whole library as Opus (128 kbps, transcoded by
-      the server; already-Opus and small lossy files kept as they are), with covers.
+      sync from Settings → Sync: the whole library as Opus (128 kbps by default, or
+      `kbps` = 96 or 192 under `[offline]` in `config.toml`; transcoded by the server;
+      already-Opus and small lossy files kept as they are), with covers.
       Settings shows the size on disk of the estimated total; offline, songs not
       synced yet are dimmed
 - [x] Favourite songs and albums (the server's stars): hearts on the album page,

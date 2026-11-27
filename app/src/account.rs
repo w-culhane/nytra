@@ -1,12 +1,11 @@
-//! The remembered login: server and username in `~/.config/nytra/config.toml`,
-//! the salted token (never the password) in the system keyring.
+//! The remembered login: server and username in the config file (see
+//! `config`), the salted token (never the password) in the system keyring.
 //!
 //! Smoke runs never read or write either, so they can't touch the real login.
 
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
 use subsonic::{Client, SavedLogin};
+
+use crate::config::{self, Account};
 
 const APP: &str = "nytra";
 
@@ -16,42 +15,6 @@ pub static SMOKE_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Persistence is off for smoke runs.
 fn enabled() -> bool {
     crate::smoke::dir().is_none()
-}
-
-/// `$XDG_CONFIG_HOME/nytra`, else `~/.config/nytra`.
-fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join(APP))
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-struct Config {
-    account: Option<Account>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Account {
-    server: String,
-    username: String,
-}
-
-fn read_config(dir: &Path) -> Config {
-    std::fs::read_to_string(dir.join("config.toml"))
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn write_config(dir: &Path, config: &Config) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let text = toml::to_string_pretty(config).map_err(std::io::Error::other)?;
-    // Write then rename, so a crash never leaves a half-written file.
-    let tmp = dir.join("config.toml.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, dir.join("config.toml"))
 }
 
 /// Keyring item for one server + user.
@@ -78,8 +41,7 @@ pub async fn restore() -> Restored {
     if !enabled() {
         return Restored::Nothing;
     }
-    let Some(Account { server, username }) = config_dir().and_then(|d| read_config(&d).account)
-    else {
+    let Some(Account { server, username }) = config::read().account else {
         return Restored::Nothing;
     };
     match load_token(&server, &username).await {
@@ -141,18 +103,11 @@ pub async fn save(client: &Client) -> Result<(), String> {
         return Ok(());
     }
     let login = client.login();
-    let dir = config_dir().ok_or("no home directory")?;
     let account = Account {
         server: login.server.clone(),
         username: login.username.clone(),
     };
-    write_config(
-        &dir,
-        &Config {
-            account: Some(account),
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    config::update(|c| c.account = Some(account)).map_err(|e| e.to_string())?;
 
     async {
         let keyring = oo7::Keyring::new().await?;
@@ -170,7 +125,8 @@ pub async fn save(client: &Client) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Signs out: removes the token from the keyring and the account from the config.
+/// Signs out: removes the token from the keyring and the account from the
+/// config, keeping the rest of the config.
 pub async fn forget(login: &SavedLogin) {
     if !enabled() {
         return;
@@ -185,35 +141,7 @@ pub async fn forget(login: &SavedLogin) {
     if let Err(e) = deleted {
         tracing::warn!("couldn't remove the saved token: {e}");
     }
-    if let Some(dir) = config_dir()
-        && let Err(e) = write_config(&dir, &Config::default())
-    {
-        tracing::warn!("couldn't clear the config: {e}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn config_round_trips() {
-        let dir = std::env::temp_dir().join(format!("nytra-config-test-{}", std::process::id()));
-        assert_eq!(
-            read_config(&dir),
-            Config::default(),
-            "missing file reads as empty"
-        );
-        let config = Config {
-            account: Some(Account {
-                server: "https://music.example.com".into(),
-                username: "alice".into(),
-            }),
-        };
-        write_config(&dir, &config).unwrap();
-        assert_eq!(read_config(&dir), config);
-        let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
-        assert!(!text.contains("token") && !text.contains("salt"), "{text}");
-        std::fs::remove_dir_all(&dir).unwrap();
+    if let Err(e) = config::update(|c| c.account = None) {
+        tracing::warn!("couldn't remove the account from the config: {e}");
     }
 }
