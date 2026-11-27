@@ -2480,6 +2480,36 @@ async fn refresh_in_background() -> Result<(), String> {
     .await
 }
 
+/// Picks 96 kbps in Settings, then 128 again (smoke runs keep it in memory,
+/// never in the config file), so the sync after runs at the default.
+async fn choose_quality() -> Result<(), String> {
+    let card = |kbps: u32| format!(".quality-settings .choice-card[data-kbps='{kbps}']");
+    let chosen = |kbps: u32| {
+        format!(
+            "document.querySelector(\"{}\")?.getAttribute('aria-checked') === 'true' \
+                && document.querySelectorAll('.quality-settings .choice-card.selected').length === 1 \
+                && document.querySelector('.quality-settings header .muted')?.textContent === 'Saved'",
+            card(kbps)
+        )
+    };
+    wait_for(
+        "128 kbps chosen",
+        &format!(
+            "document.querySelector(\"{}\")?.getAttribute('aria-checked') === 'true'",
+            card(128)
+        ),
+    )
+    .await?;
+    click(&card(96)).await?;
+    wait_for("96 kbps chosen and saved", &chosen(96)).await?;
+    if crate::config::offline().kbps != 96 {
+        return Err("choosing 96 kbps didn't change the bitrate syncs use".into());
+    }
+    shot("05a1-quality").await?;
+    click(&card(128)).await?;
+    wait_for("128 kbps chosen again", &chosen(128)).await
+}
+
 const OFFLINE_SETTINGS_LAYOUT: &str =
     "return ['.offline-settings .sync-now', '.settings-page > section:last-child']
     .map(selector => {
@@ -2506,6 +2536,7 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     .await?;
     shot("05a-offline-settings").await?;
     same_toolbar_places(places, "Settings page").await?;
+    choose_quality().await?;
     // First launch: the startup metadata sync may still be listing songs.
     wait_for(
         "sync button enabled",

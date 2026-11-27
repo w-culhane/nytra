@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 use library::{DownloadSize, TrackDownload, Usage};
 
 use crate::catalog::Catalog;
+use crate::config;
 use crate::favourites::Favourites;
 use crate::offline::{
     self, Background, DownloadActivity, LibrarySync, MetadataStep, Server, SyncState, use_offline,
@@ -29,6 +30,7 @@ pub fn Settings() -> Element {
     rsx! {
         div { class: "settings-page",
             OfflineSettings {}
+            QualitySettings {}
             section { class: "settings-section account-settings",
                 header { h2 { "Account" } }
                 div { class: "card",
@@ -110,7 +112,7 @@ fn OfflineSettings() -> Element {
         Catalog::Ready(albums) => Some(albums.iter().map(|a| u64::from(a.duration)).sum()),
         _ => None,
     };
-    let synced = library_size(usage.as_ref(), album_seconds, crate::config::offline().kbps);
+    let synced = library_size(usage.as_ref(), album_seconds, config::offline().kbps);
     let local = local_bytes(&state, usage.as_ref());
     let pct = fill_percent(local, synced);
     let status = status_line(phase.as_ref(), skipped.as_ref(), usage.as_ref(), &activity);
@@ -174,6 +176,96 @@ fn OfflineSettings() -> Element {
             }
         }
     }
+}
+
+/// The bitrate of downloaded songs, as cards side by side (soltra's Proton
+/// choice), each with the size the whole library would be at it.
+#[component]
+fn QualitySettings() -> Element {
+    let offline = use_offline();
+    let sync = use_context::<LibrarySync>();
+    let catalog = use_context::<Signal<Catalog>>();
+    let mut kbps = use_signal(|| config::offline().kbps);
+    let mut saved = use_signal(|| None::<Result<(), String>>);
+    if offline.store().is_none() {
+        return rsx! {};
+    }
+    let usage = (sync.usage)();
+    let album_seconds = match &*catalog.read() {
+        Catalog::Ready(albums) => Some(albums.iter().map(|a| u64::from(a.duration)).sum()),
+        _ => None,
+    };
+    let current = kbps();
+    let whole = library_size(usage.as_ref(), album_seconds, current);
+    let status = match saved() {
+        Some(Ok(())) => "Saved".to_owned(),
+        Some(Err(e)) => format!("Not saved: {e}"),
+        None => String::new(),
+    };
+    rsx! {
+        section { class: "settings-section quality-settings",
+            header {
+                h2 { "Download quality" }
+                span { class: "muted", title: "{status}", "{status}" }
+            }
+            div { class: "choice-cards", role: "radiogroup", aria_label: "Download quality",
+                for choice in config::KBPS_CHOICES {
+                    button {
+                        key: "{choice}",
+                        class: "choice-card",
+                        class: if choice == current { "selected" },
+                        role: "radio",
+                        "data-kbps": "{choice}",
+                        aria_checked: "{choice == current}",
+                        onclick: {
+                            let offline = offline.clone();
+                            move |_| {
+                                if choice == kbps() {
+                                    return;
+                                }
+                                kbps.set(choice);
+                                let result = config::set_offline(config::OfflineConfig { kbps: choice });
+                                saved.set(Some(result.map_err(|e| e.to_string())));
+                                // The size left to download depends on the bitrate.
+                                if !sync.state.peek().running() {
+                                    spawn(sync.refresh_usage(offline.clone()));
+                                }
+                            }
+                        },
+                        span { class: "choice-title",
+                            "{choice} kbps"
+                            if choice == current {
+                                span { class: "check", aria_hidden: "true", "✓" }
+                            }
+                        }
+                        span { class: "choice-size",
+                            {size_at(whole, current, choice).map_or("—".into(), |b| format!("about {}", fmt_bytes(b)))}
+                        }
+                        span { class: "muted", {quality_note(choice)} }
+                    }
+                }
+            }
+            p { class: "muted",
+                "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
+            }
+        }
+    }
+}
+
+/// What sets a bitrate apart, under its size.
+fn quality_note(kbps: u32) -> &'static str {
+    match kbps {
+        0..=96 => "Smallest",
+        97..=128 => "Default",
+        _ => "Closest to the original",
+    }
+}
+
+/// The whole library's size at `kbps`, from its size at `current`. Songs
+/// kept as they are don't scale, so it's rough, but the current choice
+/// matches the size shown above it.
+fn size_at(whole: Option<u64>, current: u32, kbps: u32) -> Option<u64> {
+    whole.map(|w| w * u64::from(kbps) / u64::from(current.max(1)))
 }
 
 #[component]

@@ -101,6 +101,13 @@ pub fn offline() -> OfflineConfig {
     *OFFLINE.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Uses `settings` from now on and saves them. If saving fails they still
+/// apply until Nytra quits.
+pub fn set_offline(settings: OfflineConfig) -> std::io::Result<()> {
+    *OFFLINE.write().unwrap_or_else(|e| e.into_inner()) = settings;
+    update(|config| config.offline = settings)
+}
+
 fn read_from(dir: &Path) -> Config {
     let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) else {
         return Config::default();

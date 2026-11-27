@@ -298,3 +298,13 @@ fn describes_a_track_download() {
     assert_eq!(track_detail(&track(0, None)), "Waiting…");
     assert_eq!(track_detail(&track(2_000_000, None)), "2.0 MB");
 }
+
+#[test]
+fn sizes_the_library_at_each_bitrate() {
+    let whole = Some(24_000_000_000);
+    assert_eq!(size_at(whole, 128, 128), whole);
+    assert_eq!(size_at(whole, 128, 96), Some(18_000_000_000));
+    assert_eq!(size_at(whole, 128, 192), Some(36_000_000_000));
+    assert_eq!(size_at(None, 128, 96), None);
+    assert_eq!(quality_note(128), "Default");
+}
