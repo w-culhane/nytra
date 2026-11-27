@@ -74,7 +74,8 @@ expression for the binary.
 
 On **x86_64 Linux with Nix**, run `nix run .` from the checkout to launch
 Nytra or `nix build .` to build the package. `nix develop` provides the Rust
-toolchain and native build dependencies. The flake exports
+toolchain (with clippy and rustfmt), the native build dependencies, and the
+GIO and GStreamer paths `cargo run` needs. The flake exports
 `packages.x86_64-linux.nytra` for use in NixOS configurations.
 
 **Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
