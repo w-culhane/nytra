@@ -20,9 +20,9 @@ music client built as a 4-crate Rust workspace (Rust edition 2024):
   theme/accent tracking (`mundy`), and offscreen WebKitGTK smoke runs
   (`app/src/smoke.rs`).
 - **`packaging/`** — Shared Linux desktop/AppStream/icon installer
-  (`packaging/linux/`), Nix package (`packaging/nix/`), Fedora RPM spec
-  (`packaging/fedora/`), Arch PKGBUILD (`packaging/arch/`), and SPDX license
-  helper (`packaging/licenses.sh`).
+  (`packaging/linux/`), Nix package & Home Manager module (`packaging/nix/`),
+  Fedora RPM spec (`packaging/fedora/`), Arch PKGBUILD (`packaging/arch/`), and
+  SPDX license helper (`packaging/licenses.sh`).
 
 ## Build, Test & Lint Commands
 
@@ -56,9 +56,10 @@ nix flake check
   Dioxus signals and `app/src/mpris.rs`). `app/` owns Dioxus UI, desktop
   integration, config, keyring, and smoke tests.
 - **Configuration, state & XDG paths:**
-  - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Saved account
-    (`server`, `username`) and `[offline]` settings (`kbps`: 96, 128, or 192).
-    Never store passwords or auth tokens here.
+  - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional
+    declarative account (`[account]`: `server`, `username`) and `[offline]`
+    settings (`kbps`: 96, 128, or 192). Never store passwords or auth tokens
+    here.
   - System keyring via `oo7` (`app/src/account.rs`) — Stores the Subsonic
     `salt:token` secret (never the plaintext password). Keep tokens out of
     `Debug` output, logs, and errors (`subsonic::SavedLogin`, `subsonic::Client`,
@@ -68,9 +69,15 @@ nix flake check
     `covers/`).
   - `$XDG_CACHE_HOME/nytra/accounts/<key>/covers/` — LRU-trimmed cover art
     cache.
-  - `$XDG_STATE_HOME/nytra/` — Persisted queues (`queues.json` in
-    `app/src/queue_store.rs`, storing `Song` metadata only—never authenticated
-    stream URLs) and last mixer volume (`volume` in `app/src/volume.rs`).
+  - `$XDG_STATE_HOME/nytra/` — Mutable remembered account (`account.toml` in
+    `app/src/account.rs`, overridden by `[account]` in `config.toml` when set),
+    persisted queues (`queues.json` in `app/src/queue_store.rs`, storing `Song`
+    metadata only—never authenticated stream URLs), and last mixer volume
+    (`volume` in `app/src/volume.rs`).
+- **Declarative config safety:** `config.toml` may be a read-only symlink (e.g.
+  from Home Manager). `app/src/config.rs` must refuse to overwrite read-only
+  `config.toml` files, and `app/src/settings.rs` keeps `QualitySettings` locked
+  when `config.toml` is read-only.
 - **Smoke run isolation:** When `NYTRA_SMOKE` is set (`app/src/smoke.rs`), never
   read or write the user's real config, keyring, offline library, or saved
   volume; keep smoke state/library inside the smoke directory and use
@@ -85,6 +92,9 @@ nix flake check
 
 ## Keeping Packaging in Sync
 
+- **`app/src/config.rs` changes:** Update typed options and TOML serialization
+  in `packaging/nix/hm-module.nix`. Keep `programs.nytra.settings` free of
+  plaintext password or token options.
 - **New native or runtime dependencies:** Update `packaging/nix/package.nix`
   (`nativeBuildInputs`, `buildInputs`), `flake.nix` (devShell env vars such as
   `GST_PLUGIN_SYSTEM_PATH_1_0` if runtime plugins change),

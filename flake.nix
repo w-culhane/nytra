@@ -11,6 +11,7 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       nixpkgs-unstable,
       crane,
@@ -20,11 +21,15 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       unstable = nixpkgs-unstable.legacyPackages.${system};
-      nytra = pkgs.callPackage ./packaging/nix/package.nix {
-        # kstring 2.0.5 needs Rust 1.96. Use stable for the system libraries.
-        craneLib = (crane.mkLib pkgs).overrideScope (
+      # kstring 2.0.5 needs Rust 1.96. Use stable for the system libraries.
+      mkCraneLib =
+        targetPkgs:
+        let
+          targetUnstable = nixpkgs-unstable.legacyPackages.${targetPkgs.stdenv.hostPlatform.system};
+        in
+        (crane.mkLib targetPkgs).overrideScope (
           _: _: {
-            inherit (unstable)
+            inherit (targetUnstable)
               cargo
               clippy
               rustc
@@ -32,12 +37,40 @@
               ;
           }
         );
-      };
+      craneLib = mkCraneLib pkgs;
+      nytra = pkgs.callPackage ./packaging/nix/package.nix { inherit craneLib; };
     in
     {
       packages.${system} = {
         inherit nytra;
         default = nytra;
+      };
+
+      overlays.default = final: _prev: {
+        nytra = final.callPackage ./packaging/nix/package.nix {
+          craneLib = mkCraneLib final;
+        };
+      };
+
+      homeManagerModules = {
+        nytra = import ./packaging/nix/hm-module.nix self;
+        default = self.homeManagerModules.nytra;
+      };
+
+      checks.${system} = {
+        inherit nytra;
+
+        nytra-clippy = craneLib.cargoClippy (
+          nytra.commonArgs
+          // {
+            inherit (nytra) cargoArtifacts;
+            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+          }
+        );
+
+        nytra-fmt = craneLib.cargoFmt {
+          inherit (nytra.commonArgs) pname version src;
+        };
       };
 
       # The package's native dependencies, the same Rust as its build (with

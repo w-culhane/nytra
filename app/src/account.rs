@@ -1,7 +1,11 @@
-//! The remembered login: server and username in the config file (see
-//! `config`), the salted token (never the password) in the system keyring.
+//! The remembered login: server and username in `$XDG_STATE_HOME/nytra/account.toml`
+//! (with `[account]` in `config.toml` acting as a declarative override when set,
+//! e.g. from Home Manager), and the salted token (never the password) in the
+//! system keyring.
 //!
 //! Smoke runs never read or write either, so they can't touch the real login.
+
+use std::path::{Path, PathBuf};
 
 use subsonic::{Client, SavedLogin};
 
@@ -15,6 +19,43 @@ pub static SMOKE_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Persistence is off for smoke runs.
 fn enabled() -> bool {
     crate::smoke::dir().is_none()
+}
+
+fn state_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(base.join(APP))
+}
+
+fn read_state(dir: &Path) -> Option<Account> {
+    let text = std::fs::read_to_string(dir.join("account.toml")).ok()?;
+    toml::from_str(&text)
+        .inspect_err(|e| tracing::warn!("ignoring saved account state: {e}"))
+        .ok()
+}
+
+fn write_state(dir: &Path, account: &Account) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let text = toml::to_string_pretty(account).map_err(std::io::Error::other)?;
+    let tmp = dir.join("account.toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, dir.join("account.toml"))
+}
+
+fn remove_state(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join("account.toml")) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn remembered_account() -> Option<Account> {
+    config::read()
+        .account
+        .or_else(|| state_dir().and_then(|dir| read_state(&dir)))
 }
 
 /// Keyring item for one server + user.
@@ -41,7 +82,7 @@ pub async fn restore() -> Restored {
     if !enabled() {
         return Restored::Nothing;
     }
-    let Some(Account { server, username }) = config::read().account else {
+    let Some(Account { server, username }) = remembered_account() else {
         return Restored::Nothing;
     };
     match load_token(&server, &username).await {
@@ -107,7 +148,16 @@ pub async fn save(client: &Client) -> Result<(), String> {
         server: login.server.clone(),
         username: login.username.clone(),
     };
-    config::update(|c| c.account = Some(account)).map_err(|e| e.to_string())?;
+    let dir = state_dir().ok_or_else(|| "no home directory".to_owned())?;
+    write_state(&dir, &account).map_err(|e| e.to_string())?;
+    // Clear any legacy `[account]` from a writable config.toml so it doesn't
+    // shadow the newly signed-in account on the next launch.
+    if !config::is_read_only()
+        && config::read().account.is_some()
+        && let Err(e) = config::update(|c| c.account = None)
+    {
+        tracing::warn!("couldn't clear legacy account from config.toml: {e}");
+    }
 
     async {
         let keyring = oo7::Keyring::new().await?;
@@ -125,8 +175,9 @@ pub async fn save(client: &Client) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Signs out: removes the token from the keyring and the account from the
-/// config, keeping the rest of the config.
+/// Signs out: removes the token from the keyring and the remembered account
+/// state (plus any legacy `[account]` in a writable `config.toml`), keeping
+/// the rest of the config.
 pub async fn forget(login: &SavedLogin) {
     if !enabled() {
         return;
@@ -141,7 +192,81 @@ pub async fn forget(login: &SavedLogin) {
     if let Err(e) = deleted {
         tracing::warn!("couldn't remove the saved token: {e}");
     }
-    if let Err(e) = config::update(|c| c.account = None) {
+    if let Some(dir) = state_dir()
+        && let Err(e) = remove_state(&dir)
+    {
+        tracing::warn!("couldn't remove the saved account state: {e}");
+    }
+    if !config::is_read_only()
+        && config::read().account.is_some()
+        && let Err(e) = config::update(|c| c.account = None)
+    {
         tracing::warn!("couldn't remove the account from the config: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("nytra-account-{name}-{}", std::process::id()))
+    }
+
+    fn remembered_in(config_dir: &Path, state_dir: &Path) -> Option<Account> {
+        config::read_from(config_dir)
+            .account
+            .or_else(|| read_state(state_dir))
+    }
+
+    #[test]
+    fn state_account_round_trips_and_removes() {
+        let dir = temp_dir("state");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_state(&dir), None);
+
+        let account = Account {
+            server: "https://music.example.com".into(),
+            username: "alice".into(),
+        };
+        write_state(&dir, &account).unwrap();
+        assert_eq!(read_state(&dir), Some(account));
+
+        remove_state(&dir).unwrap();
+        assert_eq!(read_state(&dir), None);
+        // Removing when already absent is a no-op.
+        remove_state(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn declarative_config_account_overrides_state() {
+        let root = temp_dir("precedence");
+        let _ = std::fs::remove_dir_all(&root);
+        let config_dir = root.join("config");
+        let state_dir = root.join("state");
+
+        let state_account = Account {
+            server: "https://old.example.com".into(),
+            username: "bob".into(),
+        };
+        write_state(&state_dir, &state_account).unwrap();
+        assert_eq!(remembered_in(&config_dir, &state_dir), Some(state_account));
+
+        let declared = Account {
+            server: "https://music.example.com".into(),
+            username: "alice".into(),
+        };
+        config::write_to(
+            &config_dir,
+            &config::Config {
+                account: Some(declared.clone()),
+                offline: config::OfflineConfig::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(remembered_in(&config_dir, &state_dir), Some(declared));
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -4,6 +4,7 @@
   pkg-config,
   cmake,
   cacert,
+  desktop-file-utils,
   wrapGAppsHook3,
   gtk3,
   webkitgtk_4_1,
@@ -68,7 +69,10 @@ craneLib.buildPackage (
   commonArgs
   // {
     inherit cargoArtifacts;
-    nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ wrapGAppsHook3 ];
+    nativeBuildInputs = commonArgs.nativeBuildInputs ++ [
+      desktop-file-utils
+      wrapGAppsHook3
+    ];
 
     # Tests construct a reqwest client, which loads trust roots even offline.
     preCheck = ''
@@ -78,8 +82,13 @@ craneLib.buildPackage (
     installPhase = ''
       runHook preInstall
       sh packaging/linux/install.sh target/release/nytra "$out/bin" "$out/share"
+      desktop-file-validate "$out/share/applications/com.nytra.desktop.desktop"
       runHook postInstall
     '';
+
+    passthru = {
+      inherit commonArgs cargoArtifacts;
+    };
 
     meta = {
       description = "Desktop Navidrome client with an offline library";

@@ -200,11 +200,16 @@ fn QualitySettings() -> Element {
         _ => None,
     };
     let current = kbps();
+    let read_only = config::is_read_only();
     let whole = library_size(usage.as_ref(), album_seconds, current);
-    let status = match saved() {
-        Some(Ok(())) => "Saved".to_owned(),
-        Some(Err(e)) => format!("Not saved: {e}"),
-        None => String::new(),
+    let status = if read_only {
+        "Managed externally".to_owned()
+    } else {
+        match saved() {
+            Some(Ok(())) => "Saved".to_owned(),
+            Some(Err(e)) => format!("Not saved: {e}"),
+            None => String::new(),
+        }
     };
     rsx! {
         section { class: "settings-section quality-settings",
@@ -221,10 +226,11 @@ fn QualitySettings() -> Element {
                         role: "radio",
                         "data-kbps": "{choice}",
                         aria_checked: "{choice == current}",
+                        disabled: read_only,
                         onclick: {
                             let offline = offline.clone();
                             move |_| {
-                                if choice == kbps() {
+                                if read_only || choice == kbps() {
                                     return;
                                 }
                                 kbps.set(choice);
@@ -250,7 +256,11 @@ fn QualitySettings() -> Element {
                 }
             }
             p { class: "muted",
-                "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
+                if read_only {
+                    "Configured in config.toml (read-only). Applies to songs downloaded from now on."
+                } else {
+                    "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
+                }
             }
         }
     }

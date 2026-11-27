@@ -76,7 +76,9 @@ On **x86_64 Linux with Nix**, run `nix run .` from the checkout to launch
 Nytra or `nix build .` to build the package. `nix develop` provides the Rust
 toolchain (with clippy and rustfmt), the native build dependencies, and the
 GIO and GStreamer paths `cargo run` needs. The flake exports
-`packages.x86_64-linux.nytra` for use in NixOS configurations.
+`packages.x86_64-linux.nytra`, `overlays.default`, and
+`homeManagerModules.default` (`programs.nytra`, with typed `settings.account`
+and `settings.offline.kbps` options).
 
 **Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
 dependencies `dnf builddep packaging/fedora/nytra.spec` installs) makes the

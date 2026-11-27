@@ -1,7 +1,9 @@
 //! `$XDG_CONFIG_HOME/nytra/config.toml` (else `~/.config/nytra/config.toml`):
-//! the remembered account (see `account`) and the offline library's settings.
-//! A change reads the file, changes its part and writes the whole file back,
-//! so saving one part never loses another.
+//! optional declarative account (`[account]`, e.g. from Home Manager) and the
+//! offline library's settings (`[offline]`). A change reads the file, changes
+//! its part and writes the whole file back, so saving one part never loses
+//! another. Read-only files (such as a Home Manager symlink into `/nix/store`)
+//! are never overwritten.
 //!
 //! Smoke runs never read or write it: they get the defaults, kept in memory.
 
@@ -70,6 +72,19 @@ fn dir() -> Option<PathBuf> {
     Some(base.join(APP))
 }
 
+/// Whether `config.toml` is read-only (for instance, a Home Manager symlink
+/// into `/nix/store`) and must not be overwritten.
+pub fn is_read_only() -> bool {
+    dir()
+        .filter(|_| enabled())
+        .is_some_and(|dir| is_read_only_in(&dir))
+}
+
+pub(crate) fn is_read_only_in(dir: &Path) -> bool {
+    let path = dir.join("config.toml");
+    std::fs::metadata(&path).is_ok_and(|meta| meta.permissions().readonly())
+}
+
 /// The config as saved; the defaults for smoke runs, or if there is none.
 pub fn read() -> Config {
     match dir().filter(|_| enabled()) {
@@ -87,7 +102,7 @@ pub fn update(change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
     update_in(&dir, change)
 }
 
-fn update_in(dir: &Path, change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
+pub(crate) fn update_in(dir: &Path, change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
     let mut config = read_from(dir);
     change(&mut config);
     write_to(dir, &config)
@@ -101,14 +116,18 @@ pub fn offline() -> OfflineConfig {
     *OFFLINE.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Uses `settings` from now on and saves them. If saving fails they still
+/// Uses `settings` from now on and saves them. Refuses to change them when
+/// `config.toml` is read-only; if saving fails for another reason they still
 /// apply until Nytra quits.
 pub fn set_offline(settings: OfflineConfig) -> std::io::Result<()> {
+    if is_read_only() {
+        return Err(read_only_error());
+    }
     *OFFLINE.write().unwrap_or_else(|e| e.into_inner()) = settings;
     update(|config| config.offline = settings)
 }
 
-fn read_from(dir: &Path) -> Config {
+pub(crate) fn read_from(dir: &Path) -> Config {
     let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) else {
         return Config::default();
     };
@@ -118,7 +137,17 @@ fn read_from(dir: &Path) -> Config {
     })
 }
 
-fn write_to(dir: &Path, config: &Config) -> std::io::Result<()> {
+fn read_only_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "config.toml is read-only and managed externally",
+    )
+}
+
+pub(crate) fn write_to(dir: &Path, config: &Config) -> std::io::Result<()> {
+    if is_read_only_in(dir) {
+        return Err(read_only_error());
+    }
     std::fs::create_dir_all(dir)?;
     let text = toml::to_string_pretty(config).map_err(std::io::Error::other)?;
     // Write then rename, so a crash never leaves a half-written file.
@@ -194,5 +223,62 @@ mod tests {
     fn falls_back_from_unoffered_bitrates() {
         assert_eq!(OfflineConfig { kbps: 192 }.checked().kbps, 192);
         assert_eq!(OfflineConfig { kbps: 100 }.checked().kbps, 128);
+    }
+
+    #[test]
+    fn refuses_to_overwrite_read_only_config() {
+        let dir = temp_dir("read-only");
+        let _ = std::fs::remove_dir_all(&dir);
+        let original = Config {
+            account: None,
+            offline: OfflineConfig { kbps: 192 },
+        };
+        write_to(&dir, &original).unwrap();
+        let path = dir.join("config.toml");
+        let orig_perms = std::fs::metadata(&path).unwrap().permissions();
+        let mut perms = orig_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+
+        assert!(is_read_only_in(&dir));
+        let err = update_in(&dir, |c| c.offline.kbps = 96).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(read_from(&dir), original);
+
+        std::fs::set_permissions(&path, orig_perms).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_overwrite_read_only_symlink() {
+        let dir = temp_dir("read-only-symlink");
+        let _ = std::fs::remove_dir_all(&dir);
+        let target_dir = dir.join("store");
+        let config_dir = dir.join("config");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        let target = target_dir.join("nytra-config.toml");
+        std::fs::write(&target, "[offline]\nkbps = 96\n").unwrap();
+        let orig_perms = std::fs::metadata(&target).unwrap().permissions();
+        let mut perms = orig_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&target, perms).unwrap();
+        std::os::unix::fs::symlink(&target, config_dir.join("config.toml")).unwrap();
+
+        assert!(is_read_only_in(&config_dir));
+        let err = update_in(&config_dir, |c| c.offline.kbps = 192).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            std::fs::symlink_metadata(config_dir.join("config.toml"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(read_from(&config_dir).offline.kbps, 96);
+
+        std::fs::set_permissions(&target, orig_perms).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

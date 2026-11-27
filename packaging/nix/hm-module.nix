@@ -1,0 +1,94 @@
+self:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  cfg = config.programs.nytra;
+  tomlFormat = pkgs.formats.toml { };
+
+  nonNull = lib.filterAttrs (_: v: v != null);
+
+  accountConfig = nonNull {
+    server = cfg.settings.account.server;
+    username = cfg.settings.account.username;
+  };
+
+  offlineConfig = nonNull {
+    kbps = cfg.settings.offline.kbps;
+  };
+
+  configData =
+    (lib.optionalAttrs (accountConfig != { }) { account = accountConfig; })
+    // (lib.optionalAttrs (offlineConfig != { }) { offline = offlineConfig; });
+in
+{
+  options.programs.nytra = {
+    enable = lib.mkEnableOption "Nytra desktop Navidrome client";
+
+    package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.nytra;
+      defaultText = lib.literalExpression "nytra.packages.\${pkgs.stdenv.hostPlatform.system}.nytra";
+      description = "The Nytra package to install. Set to null to manage only configuration.";
+    };
+
+    settings = {
+      account = {
+        server = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "https://music.example.com";
+          description = ''
+            Navidrome/Subsonic server URL. Must be set together with
+            `settings.account.username`. The login token itself is kept in the
+            system keyring (Secret Service), never in `config.toml`.
+          '';
+        };
+
+        username = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "alice";
+          description = ''
+            Account username on `settings.account.server`. Must be set together
+            with `settings.account.server`.
+          '';
+        };
+      };
+
+      offline = {
+        kbps = lib.mkOption {
+          type = lib.types.nullOr (
+            lib.types.enum [
+              96
+              128
+              192
+            ]
+          );
+          default = null;
+          example = 128;
+          description = "Bitrate (kbps) for Opus files downloaded to the offline library.";
+        };
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = (cfg.settings.account.server == null) == (cfg.settings.account.username == null);
+        message = "programs.nytra.settings.account.server and programs.nytra.settings.account.username must either both be set or both be null.";
+      }
+    ];
+
+    home.packages = lib.optional (cfg.package != null) cfg.package;
+
+    xdg.configFile."nytra/config.toml" = lib.mkIf (configData != { }) {
+      source = tomlFormat.generate "nytra-config.toml" configData;
+    };
+  };
+}
