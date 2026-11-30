@@ -930,6 +930,7 @@ async fn album_page_repaints_cheaply() -> Result<(), String> {
             .includes('radial-gradient')",
     )
     .await?;
+    let idle = idle_frame().await?;
     let [p50, p95] = eval::<[f64; 2]>(
         "const s = document.createElement('style'); \
          s.textContent = '.tracks tr.hov { background: var(--tile); } \
@@ -948,11 +949,39 @@ async fn album_page_repaints_cheaply() -> Result<(), String> {
          return [at(.5), at(.95)];",
     )
     .await?;
-    println!("smoke:            album page: hover repaints at p50 {p50:.0} ms, p95 {p95:.0} ms");
-    if p50 > 35.0 {
-        return Err(format!("hovering a track takes {p50:.0} ms a frame"));
+    println!(
+        "smoke:            album page: hover repaints at p50 {p50:.0} ms, p95 {p95:.0} ms \
+         (idle frames {idle:.0} ms)"
+    );
+    if p50 > idle + FRAME_COST_MAX {
+        return Err(format!(
+            "hovering a track takes {p50:.0} ms a frame, against {idle:.0} ms idle"
+        ));
     }
     Ok(())
+}
+
+/// How much longer than an idle frame ([`idle_frame`]) a frame may take with
+/// a check's change in it: frames are about 16-20 ms idle, so about 35 at
+/// most; the slow paints these checks catch took 45-260 ms.
+const FRAME_COST_MAX: f64 = 18.0;
+
+/// The median gap between frames with nothing changing: what the offscreen
+/// window manages at all right now. The frame checks measure their change
+/// against it, so a machine busy with something else doesn't fail them: hover
+/// once measured about 90 ms a frame for a quarter of an hour, on code that
+/// measured 16 before and after.
+async fn idle_frame() -> Result<f64, String> {
+    eval::<f64>(
+        "const frame = () => new Promise(r => requestAnimationFrame(r)); \
+         await frame(); await frame(); \
+         const gaps = []; let last = performance.now(); \
+         for (let i = 0; i < 20; i++) { await frame(); \
+             const now = performance.now(); gaps.push(now - last); last = now; } \
+         gaps.sort((a, b) => a - b); \
+         return gaps[Math.round((gaps.length - 1) * .5)];",
+    )
+    .await
 }
 
 /// Right-clicks the first element matching `selector`, as the mouse would.
@@ -2113,6 +2142,7 @@ async fn now_playing_view() -> Result<(), String> {
         }
         // Scrolling it is smooth: a blurred backdrop (or the page beneath)
         // once made each step take 45-110 ms.
+        let idle = idle_frame().await?;
         let [p50, p95] = eval::<[f64; 2]>(
             "const ol = document.querySelector('.np-view-next ol'); ol.scrollTop = 0; \
              const frame = () => new Promise(r => requestAnimationFrame(r)); \
@@ -2125,10 +2155,14 @@ async fn now_playing_view() -> Result<(), String> {
              return [at(.5), at(.95)];",
         )
         .await?;
-        println!("smoke:            up next scrolls at p50 {p50:.0} ms, p95 {p95:.0} ms a frame");
-        // About 20 normally (the offscreen window can't always keep 60 fps).
-        if p50 > 35.0 {
-            return Err(format!("scrolling up next takes {p50:.0} ms a frame"));
+        println!(
+            "smoke:            up next scrolls at p50 {p50:.0} ms, p95 {p95:.0} ms a frame \
+             (idle frames {idle:.0} ms)"
+        );
+        if p50 > idle + FRAME_COST_MAX {
+            return Err(format!(
+                "scrolling up next takes {p50:.0} ms a frame, against {idle:.0} ms idle"
+            ));
         }
     }
     // A long queue scrolls inside up next, not the view.
