@@ -69,6 +69,13 @@ let
   # Only the dependencies, built from Cargo.toml and Cargo.lock alone. It's
   # reused until those change, so changing Nytra's own code doesn't rebuild them.
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+  # Tests construct a reqwest client, which loads trust roots even offline.
+  testArgs = {
+    preCheck = ''
+      export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
+    '';
+  };
 in
 craneLib.buildPackage (
   commonArgs
@@ -78,10 +85,9 @@ craneLib.buildPackage (
       desktop-file-utils
     ];
 
-    # Tests construct a reqwest client, which loads trust roots even offline.
-    preCheck = ''
-      export SSL_CERT_FILE="${cacert}/etc/ssl/certs/ca-bundle.crt"
-    '';
+    # The tests run in the flake's nytra-tests check instead: here they
+    # compiled the workspace a second time on every machine that built it.
+    doCheck = false;
 
     installPhase = ''
       runHook preInstall
@@ -91,7 +97,7 @@ craneLib.buildPackage (
     '';
 
     passthru = {
-      inherit commonArgs cargoArtifacts;
+      inherit commonArgs cargoArtifacts testArgs;
     };
 
     meta = {

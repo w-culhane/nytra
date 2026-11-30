@@ -60,6 +60,11 @@
       checks.${system} = {
         inherit nytra;
 
+        # The package skips the tests, so they run here.
+        nytra-tests = craneLib.cargoTest (
+          nytra.commonArgs // nytra.testArgs // { inherit (nytra) cargoArtifacts; }
+        );
+
         nytra-clippy = craneLib.cargoClippy (
           nytra.commonArgs
           // {
