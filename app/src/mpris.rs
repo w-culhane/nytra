@@ -554,8 +554,9 @@ impl PlayerInterface for Mpris {
     }
 }
 
-/// The UI already requests the current cover. Wait briefly for that request to
-/// populate the cache and export only a local file path.
+/// The UI already requests the current cover. Wait for that request to
+/// populate the cache (as long as it can take: [`library::STALL_LIMIT`], when
+/// the server is slow) and export only a local file path.
 pub fn use_cover_art(offline: Offline) {
     let mpris = use_context::<Option<Mpris>>();
     let now_playing = use_context::<Signal<NowPlaying>>();
@@ -584,7 +585,8 @@ pub fn use_cover_art(offline: Offline) {
             let Some((mpris, store, id, cover, album)) = job else {
                 return;
             };
-            for _ in 0..20 {
+            let give_up = Instant::now() + library::STALL_LIMIT + Duration::from_secs(5);
+            while Instant::now() < give_up {
                 if let Some(path) =
                     crate::offline::cached_cover(&store, cover.as_deref(), 96, album.as_deref())
                     && let Ok(url) = url::Url::from_file_path(path)
