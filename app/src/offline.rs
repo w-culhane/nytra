@@ -870,32 +870,9 @@ async fn serve_cover(
             Err(_) => not_found(),
         };
     };
-    if let Some(path) = store.cover(&id, size) {
-        // Shown as it is; fetched again behind it once old, in case the
-        // server changed the art but kept its id.
-        if store.cover_is_stale(&path)
+    if let Some((path, fetch_behind)) = from_disk(store, &id, size, album.as_deref()) {
+        if fetch_behind
             && !*server.unreachable.peek()
-            && let Some(store) = offline.0.clone()
-        {
-            fetch_cover_later(client.clone(), store, id, size);
-        }
-        return file(&path).await;
-    }
-    // A synced cover stands in for every smaller size, without asking the server.
-    if size <= library::PINNED_COVER_SIZE
-        && let Some(path) = store.cover(&id, library::PINNED_COVER_SIZE)
-    {
-        return file(&path).await;
-    }
-    // A saved size at least half as big shows at once (e.g. the grid's cover on
-    // the album page) instead of waiting on the server, which may be busy
-    // transcoding for a sync; the size asked for is fetched behind it for next
-    // time.
-    if let Some(path) = stand_in_sizes(size)
-        .into_iter()
-        .find_map(|s| store.cover(&id, s))
-    {
-        if !*server.unreachable.peek()
             && let Some(store) = offline.0.clone()
         {
             fetch_cover_later(client.clone(), store, id, size);
@@ -912,6 +889,53 @@ async fn serve_cover(
         Some(path) => file(&path).await,
         None => not_found(),
     }
+}
+
+/// What [`serve_cover`] can show at once, without asking the server: the
+/// cover saved at `size`, else a saved size that may stand in for it, else
+/// the same from the album's cover. A song's own cover (Navidrome's disc
+/// covers, `dc-…`) is seldom saved, but its album's is when the album is
+/// downloaded, and it's nearly always the same art. With whether to fetch
+/// `id` at `size` behind it: when it's a stand-in, or old.
+fn from_disk(
+    store: &Store,
+    id: &str,
+    size: u32,
+    album: Option<&str>,
+) -> Option<(std::path::PathBuf, bool)> {
+    if let Some(found) = saved_cover(store, id, size) {
+        return Some(found);
+    }
+    let other = store.album_cover(album?)?;
+    if other == id {
+        return None;
+    }
+    saved_cover(store, &other, size).map(|(path, _)| (path, true))
+}
+
+/// The cover `id` from disk at `size`, or a saved size that may stand in for
+/// it; with whether to fetch it at `size` behind it.
+fn saved_cover(store: &Store, id: &str, size: u32) -> Option<(std::path::PathBuf, bool)> {
+    // Shown as it is; fetched again behind it once old, in case the server
+    // changed the art but kept its id.
+    if let Some(path) = store.cover(id, size) {
+        let stale = store.cover_is_stale(&path);
+        return Some((path, stale));
+    }
+    // A synced cover stands in for every smaller size, without asking the server.
+    if size <= library::PINNED_COVER_SIZE
+        && let Some(path) = store.cover(id, library::PINNED_COVER_SIZE)
+    {
+        return Some((path, false));
+    }
+    // A saved size at least half as big shows at once (e.g. the grid's cover on
+    // the album page) instead of waiting on the server, which may be busy
+    // transcoding for a sync; the size asked for is fetched behind it for next
+    // time.
+    stand_in_sizes(size)
+        .into_iter()
+        .find_map(|s| store.cover(id, s))
+        .map(|path| (path, true))
 }
 
 /// A cached or synced cover, with the album's cover as a fallback.
@@ -1092,5 +1116,44 @@ mod tests {
         assert_eq!(stand_in_sizes(300), [600]);
         assert_eq!(stand_in_sizes(96), [300, 600]);
         assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
+    }
+
+    #[test]
+    fn a_songs_unsaved_cover_shows_its_albums_without_the_server() {
+        let dir = std::env::temp_dir().join(format!("nytra-offline-cover-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
+        let album: subsonic::Album = serde_json::from_value(
+            serde_json::json!({"id": "a1", "name": "A", "coverArt": "al-1"}),
+        )
+        .unwrap();
+        store
+            .save_album(&subsonic::AlbumWithSongs {
+                album,
+                song: Vec::new(),
+            })
+            .unwrap();
+        let pinned = dir
+            .join("covers")
+            .join(format!("al-1-{}", library::PINNED_COVER_SIZE));
+        std::fs::write(&pinned, b"x").unwrap();
+
+        // Now playing's 600 px, and HiDPI's 1000, of the song's disc cover.
+        for size in [600, 1000, 96] {
+            assert_eq!(
+                from_disk(&store, "dc-1:1", size, Some("a1")),
+                Some((pinned.clone(), true)),
+                "{size} px"
+            );
+        }
+        // The album's own cover needs nothing fetched behind it.
+        assert_eq!(
+            from_disk(&store, "al-1", 600, Some("a1")),
+            Some((pinned, false))
+        );
+        // Nothing saved for either: left to the server.
+        assert_eq!(from_disk(&store, "dc-2:1", 600, Some("a2")), None);
+        assert_eq!(from_disk(&store, "dc-2:1", 600, None), None);
+        _ = std::fs::remove_dir_all(&dir);
     }
 }
