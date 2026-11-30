@@ -1146,6 +1146,11 @@ mod tests {
                 "{size} px"
             );
         }
+        // The media controls' (mpris::use_cover_art), from disk only.
+        assert_eq!(
+            cached_cover(&store, Some("dc-1:1"), 96, Some("a1")),
+            Some(pinned.clone())
+        );
         // The album's own cover needs nothing fetched behind it.
         assert_eq!(
             from_disk(&store, "al-1", 600, Some("a1")),
