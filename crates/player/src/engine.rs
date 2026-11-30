@@ -543,7 +543,19 @@ impl Engine {
             .playbin
             .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, target)
         {
-            self.fail("Couldn't seek", e.to_string(), None);
+            // E.g. a song the server converts as it sends it (no byte ranges
+            // until it has the whole file): it plays on from where it is, and
+            // the seek bar goes back there.
+            tracing::warn!("couldn't seek: {e}");
+            self.set_seekable(false);
+            self.emit(Event::Position(self.position()));
+            self.emit(Event::Error {
+                title: "Couldn't seek".into(),
+                detail: "This stream can't be skipped through (the server may be \
+                         converting it as it plays). It plays on from where it was."
+                    .into(),
+                track: None,
+            });
             return;
         }
         self.seeking_until = Some(Instant::now() + SEEK_SETTLE);

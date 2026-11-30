@@ -152,7 +152,8 @@ pub enum Event {
     },
     /// Mute changed before the mixer reported its volume level.
     Muted(bool),
-    /// Something went wrong. Playback errors have already stopped playback.
+    /// Something went wrong. Playback errors have already stopped playback;
+    /// a seek that couldn't be done leaves it playing.
     Error {
         title: String,
         detail: String,

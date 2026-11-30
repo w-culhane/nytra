@@ -46,7 +46,9 @@ fn client() -> Client {
     .unwrap()
 }
 
-/// Ogg Opus, via Navidrome's on-the-fly transcoding (`format=opus`).
+/// Ogg Opus, from Navidrome's transcoding (`format=opus`), played and seeked
+/// as the app does: downloaded first, then from the file. (Streamed as it's
+/// converted, it can't be seeked until the server has cached it whole.)
 #[tokio::test]
 #[ignore]
 async fn plays_and_seeks_opus() {
@@ -57,13 +59,19 @@ async fn plays_and_seeks_opus() {
         .unwrap()
         .remove(0);
     let song = client.album(&album.id).await.unwrap().song.remove(0);
-    let mut url = client.stream_url(&song.id);
-    url.query_pairs_mut()
-        .append_pair("format", "opus")
-        .append_pair("maxBitRate", "96");
+    let url = client.transcoded_url(&song.id, "opus", 96);
+    let opus = client
+        .media(url.as_str())
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("nytra-live-{}.opus", std::process::id()));
+    std::fs::write(&path, &opus).unwrap();
     let track = Track {
         song,
-        stream_url: url.to_string(),
+        stream_url: format!("file://{}", path.display()),
     };
 
     let (player, mut rx) = player::spawn(Output::Null);
@@ -86,6 +94,8 @@ async fn plays_and_seeks_opus() {
         matches!(e, Event::Position(p) if *p >= Duration::from_secs(30) && *p < Duration::from_secs(35))
     })
     .await;
+    player.send(Command::Stop);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[tokio::test]
@@ -417,24 +427,8 @@ async fn start_latency() {
 async fn reports_system_volume() {
     gstreamer::glib::set_prgname(Some("com.nytra.desktop"));
     gstreamer::glib::set_application_name("com.nytra.desktop");
-    // 3 s of 16-bit stereo silence at 44.1 kHz.
-    let data_len: u32 = 44_100 * 4 * 3;
-    let mut wav = Vec::with_capacity(44 + data_len as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&2u16.to_le_bytes()); // channels
-    wav.extend_from_slice(&44_100u32.to_le_bytes());
-    wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
-    wav.extend_from_slice(&4u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.resize(44 + data_len as usize, 0);
     let path = std::env::temp_dir().join(format!("nytra-silence-{}.wav", std::process::id()));
-    std::fs::write(&path, wav).unwrap();
+    std::fs::write(&path, silent_wav(3)).unwrap();
 
     let (player, mut rx) = player::spawn(Output::Device);
     player.send(Command::PlayQueue {
@@ -459,6 +453,112 @@ async fn reports_system_volume() {
     };
     println!("system volume: {:.0}%, muted {muted}", level * 100.0);
     assert!((0.0..=1.0).contains(&level));
+}
+
+/// `seconds` of 16-bit stereo silence at 44.1 kHz, as a WAV file.
+fn silent_wav(seconds: u32) -> Vec<u8> {
+    let data_len: u32 = 44_100 * 4 * seconds;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // channels
+    wav.extend_from_slice(&44_100u32.to_le_bytes());
+    wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, 0);
+    wav
+}
+
+/// A song that can't be seeked plays on when asked to, from where it was.
+/// Served as Navidrome serves a song it's still converting: chunked, with no
+/// length and no byte ranges. Needs no server (its own, on localhost).
+#[tokio::test]
+#[ignore]
+async fn plays_on_when_a_seek_cant_be_done() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let wav = silent_wav(30);
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let wav = wav.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n\
+                      Accept-Ranges: none\r\nTransfer-Encoding: chunked\r\n\r\n",
+                );
+                for chunk in wav.chunks(64 * 1024) {
+                    let head = format!("{:x}\r\n", chunk.len());
+                    if stream.write_all(head.as_bytes()).is_err()
+                        || stream.write_all(chunk).is_err()
+                        || stream.write_all(b"\r\n").is_err()
+                    {
+                        return;
+                    }
+                }
+                _ = stream.write_all(b"0\r\n\r\n");
+            });
+        }
+    });
+
+    let (player, mut rx) = player::spawn(Output::Null);
+    player.send(Command::PlayQueue {
+        tracks: vec![Track {
+            song: subsonic::Song {
+                id: "converting".into(),
+                title: "Converting".into(),
+                duration: Some(30),
+                ..Default::default()
+            },
+            stream_url: format!("http://{addr}/stream"),
+        }],
+        start: 0,
+    });
+    wait_for(&mut rx, "playing", |e| {
+        *e == Event::StateChanged(PlaybackState::Playing)
+    })
+    .await;
+    wait_for(
+        &mut rx,
+        "position > 1s",
+        |e| matches!(e, Event::Position(p) if *p > Duration::from_secs(1)),
+    )
+    .await;
+    player.send(Command::Seek(Duration::from_secs(20)));
+    // Told the seek couldn't be done, then playing on, short of where it
+    // was sent.
+    let (mut refused, mut played_on) = (false, None);
+    timeout(Duration::from_secs(20), async {
+        while played_on.is_none() {
+            match rx.recv().await.expect("engine alive") {
+                Event::Error { title, .. } if title == "Couldn't seek" => refused = true,
+                Event::Error { title, detail, .. } => panic!("{title}: {detail}"),
+                Event::StateChanged(s) if s != PlaybackState::Playing => {
+                    panic!("playback {s:?} after the seek")
+                }
+                Event::Position(p) if refused && p > Duration::from_secs(2) => played_on = Some(p),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("playing on after the seek");
+    let p = played_on.unwrap();
+    assert!(p < Duration::from_secs(15), "at {p:?}, as if it had seeked");
+    player.send(Command::Stop);
 }
 
 /// The first album with at least `n` tracks, as stream tracks.
