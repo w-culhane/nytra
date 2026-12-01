@@ -329,6 +329,14 @@ input:focus-visible { outline: none; }
 .storage-row + .storage-row { border-top: 1px solid var(--border); padding-top: 12px; }
 .storage-row button { flex: none; }
 .settings-section > header .error { color: var(--danger); }
+/* Automatic sync: a checkbox under Sync, set off from it like a storage row. */
+.auto-sync { display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer;
+  border-top: 1px solid var(--border); padding-top: 12px; }
+.auto-sync input { flex: none; width: 16px; height: 16px; margin: 0; padding: 0;
+  accent-color: var(--accent); cursor: inherit; }
+.auto-sync:has(input:disabled) { cursor: default; }
+.auto-sync > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.auto-sync .muted { font-size: 13px; }
 .settings-page .offline-problem { font-weight: 600; font-size: 14px; }
 .settings-page .offline-why { overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page .progress { max-width: none; height: 6px; }

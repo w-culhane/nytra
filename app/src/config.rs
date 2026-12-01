@@ -37,11 +37,18 @@ pub struct Account {
 pub struct OfflineConfig {
     /// Bitrate of downloaded Opus files: one of [`KBPS_CHOICES`].
     pub kbps: u32,
+    /// Once something is downloaded, sync on its own (at start, every few
+    /// hours, and when the server is back) so the offline library mirrors
+    /// the server's (see `offline::auto_sync`).
+    pub auto_sync: bool,
 }
 
 impl Default for OfflineConfig {
     fn default() -> Self {
-        Self { kbps: 128 }
+        Self {
+            kbps: 128,
+            auto_sync: true,
+        }
     }
 }
 
@@ -55,7 +62,10 @@ impl OfflineConfig {
                 kbps = self.kbps,
                 "unsupported offline bitrate; using the default"
             );
-            Self::default()
+            Self {
+                kbps: Self::default().kbps,
+                ..self
+            }
         }
     }
 }
@@ -177,7 +187,10 @@ mod tests {
                 server: "https://music.example.com".into(),
                 username: "alice".into(),
             }),
-            offline: OfflineConfig { kbps: 192 },
+            offline: OfflineConfig {
+                kbps: 192,
+                auto_sync: false,
+            },
         };
         write_to(&dir, &config).unwrap();
         assert_eq!(read_from(&dir), config);
@@ -202,7 +215,10 @@ mod tests {
             read_from(&dir),
             Config {
                 account: None,
-                offline: OfflineConfig { kbps: 96 },
+                offline: OfflineConfig {
+                    kbps: 96,
+                    ..OfflineConfig::default()
+                },
             }
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -217,12 +233,25 @@ mod tests {
         assert_eq!(config.account.unwrap().username, "alice");
         let empty: Config = toml::from_str("[offline]\n").unwrap();
         assert_eq!(empty.offline.kbps, 128);
+        assert!(empty.offline.auto_sync, "on unless turned off");
+        let off: Config = toml::from_str("[offline]\nauto_sync = false\n").unwrap();
+        assert_eq!(
+            off.offline,
+            OfflineConfig {
+                kbps: 128,
+                auto_sync: false
+            }
+        );
     }
 
     #[test]
     fn falls_back_from_unoffered_bitrates() {
-        assert_eq!(OfflineConfig { kbps: 192 }.checked().kbps, 192);
-        assert_eq!(OfflineConfig { kbps: 100 }.checked().kbps, 128);
+        let at = |kbps| OfflineConfig {
+            kbps,
+            auto_sync: false,
+        };
+        assert_eq!(at(192).checked(), at(192));
+        assert_eq!(at(100).checked(), at(128), "keeps the rest");
     }
 
     #[test]
@@ -231,7 +260,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let original = Config {
             account: None,
-            offline: OfflineConfig { kbps: 192 },
+            offline: OfflineConfig {
+                kbps: 192,
+                ..OfflineConfig::default()
+            },
         };
         write_to(&dir, &original).unwrap();
         let path = dir.join("config.toml");

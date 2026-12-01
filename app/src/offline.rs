@@ -264,6 +264,8 @@ pub struct LibrarySync {
     pub usage: Signal<Option<library::Usage>>,
     /// Songs the last sync couldn't download: how many, and the first reason.
     pub skipped: Signal<Option<(usize, String)>>,
+    /// Why the last automatic sync didn't download (see [`auto_sync`]).
+    pub held: Signal<Option<Held>>,
     /// Albums with every song downloaded, for their badges. Also changes
     /// when songs are (see [`LibrarySync::refresh_saved`]).
     pub saved: Signal<Arc<HashSet<String>>>,
@@ -278,6 +280,7 @@ impl LibrarySync {
             stop: Signal::new(false),
             usage: Signal::new(None),
             skipped: Signal::new(None),
+            held: Signal::new(None),
             saved: Signal::new(Arc::default()),
         }
     }
@@ -556,8 +559,89 @@ fn cache_album_covers(client: Client, store: Arc<library::Store>, albums: &[subs
     });
 }
 
-/// Sync in Settings: metadata first, so the files match what the server has
-/// now, then the files (see `library::sync`). Does nothing while one runs;
+/// Who started a sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncTrigger {
+    /// Sync in Settings.
+    Manual,
+    /// [`auto_sync`]: quiet about failures that only need waiting out, and
+    /// downloads only when there's room and the connection isn't metered.
+    Automatic,
+}
+
+/// Why an automatic sync updated the library but downloaded nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// The connection is metered (a phone's hotspot, say).
+    Metered,
+    /// The songs left wouldn't fit with [`FREE_SPACE_RESERVE`] to spare.
+    Space { needed: u64, free: u64 },
+}
+
+/// Room always left free on the disk by automatic syncs.
+const FREE_SPACE_RESERVE: u64 = 1 << 30;
+
+/// Whether downloading `remaining` bytes leaves [`FREE_SPACE_RESERVE`] free.
+/// If the free space isn't known, it's assumed to be enough.
+fn held_for_space(free: Option<u64>, remaining: u64) -> Option<Held> {
+    let free = free?;
+    let needed = remaining.saturating_add(FREE_SPACE_RESERVE);
+    (free < needed).then_some(Held::Space { needed, free })
+}
+
+/// Free space on the disk holding `dir`.
+#[cfg(target_os = "linux")]
+fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use gio::prelude::*;
+    let free = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE.as_str();
+    let info = gio::File::for_path(dir)
+        .query_filesystem_info(free, gio::Cancellable::NONE)
+        .inspect_err(|e| tracing::debug!("couldn't ask for free space: {e}"))
+        .ok()?;
+    info.has_attribute(free)
+        .then(|| info.attribute_uint64(free))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn free_space(_: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// Whether the system says the connection is metered (NetworkManager's
+/// setting, through GIO). Call on the UI thread.
+#[cfg(target_os = "linux")]
+fn metered() -> bool {
+    use gio::prelude::*;
+    gio::NetworkMonitor::default().is_network_metered()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn metered() -> bool {
+    false
+}
+
+/// Why a sync stopped, and whether waiting will do (the server is away or
+/// scanning, or its listing changed midway): automatic syncs only try again.
+struct Stopped {
+    why: String,
+    passing: bool,
+}
+
+impl From<&library::Error> for Stopped {
+    fn from(e: &library::Error) -> Self {
+        Self {
+            why: e.describe(),
+            passing: e.is_network()
+                || matches!(
+                    e,
+                    library::Error::Scanning | library::Error::Incomplete { .. }
+                ),
+        }
+    }
+}
+
+/// A sync: metadata first, so the files match what the server has now, then
+/// the files (see `library::sync`). Does nothing while one runs;
 /// [`LibrarySync::stop`] stops it.
 pub async fn run_sync(
     client: Client,
@@ -565,11 +649,13 @@ pub async fn run_sync(
     sync: LibrarySync,
     mut server: Server,
     catalog: Signal<crate::catalog::Catalog>,
+    trigger: SyncTrigger,
 ) {
     let LibrarySync {
         mut state,
         mut download_activity,
         mut skipped,
+        mut held,
         ..
     } = sync;
     let Some(store) = offline.0.clone() else {
@@ -581,6 +667,19 @@ pub async fn run_sync(
     let stop = sync.begin();
     skipped.set(None);
     state.set(SyncState::Listing);
+    // A failure the person needn't hear about from an automatic sync leaves
+    // it idle; the next one tries again.
+    let mut fail = move |stopped: Stopped| {
+        if trigger == SyncTrigger::Automatic && stopped.passing {
+            tracing::info!(
+                "automatic sync stopped; trying again later: {}",
+                stopped.why
+            );
+            state.set(SyncState::Idle);
+        } else {
+            state.set(SyncState::Failed(stopped.why));
+        }
+    };
     let meta = if *server.refreshing.peek() {
         // A Refresh is already syncing the metadata: wait for it instead.
         while *server.refreshing.peek() && !*stop.peek() {
@@ -589,9 +688,10 @@ pub async fn run_sync(
         if *stop.peek() {
             None
         } else if *server.unreachable.peek() {
-            Some(Err(
-                "Couldn't reach the server. Check the address and your connection.".to_owned(),
-            ))
+            Some(Err(Stopped {
+                why: "Couldn't reach the server. Check the address and your connection.".to_owned(),
+                passing: true,
+            }))
         } else {
             Some(Ok(()))
         }
@@ -602,7 +702,7 @@ pub async fn run_sync(
         meta.map(|m| {
             m.map(drop).map_err(|e| {
                 tracing::warn!("metadata sync stopped: {e}");
-                e.describe()
+                Stopped::from(&e)
             })
         })
     };
@@ -612,8 +712,8 @@ pub async fn run_sync(
             state.set(SyncState::Idle);
             return;
         }
-        Some(Err(why)) => {
-            state.set(SyncState::Failed(why));
+        Some(Err(stopped)) => {
+            fail(stopped);
             sync.refresh_usage(offline).await;
             return;
         }
@@ -623,6 +723,35 @@ pub async fn run_sync(
     // Progress counts this sync's bytes; what was on disk before comes first.
     state.set(SyncState::Preparing);
     sync.refresh_usage(offline.clone()).await;
+    if trigger == SyncTrigger::Automatic {
+        let usage = sync.usage.peek().clone();
+        // Downloads removed meanwhile: nothing to keep current anymore.
+        if usage.as_ref().is_none_or(|u| u.offline == 0) {
+            state.set(SyncState::Idle);
+            return;
+        }
+        let remaining = usage.map_or(0, |u| u.remaining);
+        let dir = store.media_dir().to_owned();
+        let free = tokio::task::spawn_blocking(move || free_space(&dir))
+            .await
+            .ok()
+            .flatten();
+        let reason = if metered() {
+            Some(Held::Metered)
+        } else {
+            held_for_space(free, remaining)
+        };
+        if let Some(reason) = reason {
+            tracing::info!(
+                ?reason,
+                "automatic sync: library updated, nothing downloaded"
+            );
+            held.set(Some(reason));
+            state.set(SyncState::Idle);
+            return;
+        }
+    }
+    held.set(None);
     let (before, songs_before) = sync
         .usage
         .peek()
@@ -698,8 +827,76 @@ pub async fn run_sync(
             if e.is_network() {
                 server.unreachable.set(true);
             }
-            state.set(SyncState::Failed(e.describe()));
+            fail(Stopped::from(&e));
         }
+    }
+}
+
+/// How long after the app starts the first automatic sync waits, so the
+/// library shows and playback starts first.
+const AUTO_SYNC_AFTER_START: Duration = Duration::from_secs(20);
+
+/// How often an automatic sync runs while the app stays open.
+pub const AUTO_SYNC_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often [`auto_sync`] looks whether one is due.
+const AUTO_SYNC_CHECK: Duration = Duration::from_secs(15);
+
+/// Keeps a started offline library (one with something downloaded) a mirror
+/// of the server's: a sync shortly after start, every [`AUTO_SYNC_EVERY`],
+/// and whenever the server answers again after being unreachable. Off with
+/// `[offline] auto_sync = false`, and in smoke runs. A Sync started by hand
+/// counts as the one due; a Refresh only puts it off until it's done.
+pub async fn auto_sync(
+    client: Client,
+    offline: Offline,
+    sync: LibrarySync,
+    server: Server,
+    catalog: Signal<crate::catalog::Catalog>,
+) {
+    if crate::smoke::dir().is_some() {
+        return;
+    }
+    let Some(store) = offline.0.clone() else {
+        return;
+    };
+    let mut due = Instant::now() + AUTO_SYNC_AFTER_START;
+    let mut was_unreachable = false;
+    loop {
+        tokio::time::sleep(AUTO_SYNC_CHECK).await;
+        let unreachable = *server.unreachable.peek();
+        if std::mem::replace(&mut was_unreachable, unreachable) && !unreachable {
+            due = Instant::now();
+        }
+        if sync.state.peek().running() {
+            // That sync brings the files up to date: the next is due after it.
+            due = Instant::now() + AUTO_SYNC_EVERY;
+            continue;
+        }
+        if *server.refreshing.peek() {
+            continue;
+        }
+        if unreachable || Instant::now() < due || !crate::config::offline().auto_sync {
+            continue;
+        }
+        due = Instant::now() + AUTO_SYNC_EVERY;
+        let started = {
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || store.has_downloads()).await
+        };
+        if !matches!(started, Ok(Ok(true))) {
+            continue;
+        }
+        tracing::info!("automatic sync");
+        run_sync(
+            client.clone(),
+            offline.clone(),
+            sync,
+            server,
+            catalog,
+            SyncTrigger::Automatic,
+        )
+        .await;
     }
 }
 
@@ -1099,6 +1296,37 @@ mod tests {
         assert_eq!(meter.eta(now(20), 10, 90), left(188));
         assert_eq!(meter.eta(now(208), 10, 90), None);
         assert_eq!(meter.eta(now(209), 100, 0), None);
+    }
+
+    #[test]
+    fn automatic_syncs_leave_room_on_the_disk() {
+        let gb = 1_000_000_000;
+        assert_eq!(held_for_space(None, 500 * gb), None, "unknown: go ahead");
+        assert_eq!(held_for_space(Some(10 * gb), 5 * gb), None);
+        assert_eq!(held_for_space(Some(10 * gb), 0), None);
+        assert_eq!(
+            held_for_space(Some(5 * gb), 5 * gb),
+            Some(Held::Space {
+                needed: 5 * gb + FREE_SPACE_RESERVE,
+                free: 5 * gb
+            }),
+            "keeps the reserve free"
+        );
+        assert!(held_for_space(Some(FREE_SPACE_RESERVE / 2), 0).is_some());
+    }
+
+    #[test]
+    fn automatic_syncs_wait_out_only_passing_failures() {
+        let passing = |e: library::Error| Stopped::from(&e).passing;
+        assert!(passing(library::Error::Scanning));
+        assert!(passing(library::Error::Stalled));
+        assert!(passing(library::Error::Incomplete {
+            got: 1,
+            expected: 2
+        }));
+        assert!(!passing(library::Error::Io(std::io::Error::other(
+            "disk full"
+        ))));
     }
 
     #[test]

@@ -285,6 +285,19 @@ impl Store {
         Ok(())
     }
 
+    /// Whether any song is downloaded: an offline library someone has started,
+    /// which automatic syncs keep current. Removing the downloads ends it.
+    pub fn has_downloads(&self) -> Result<bool> {
+        Ok(self
+            .db()
+            .query_row("SELECT EXISTS (SELECT 1 FROM file)", [], |r| r.get(0))?)
+    }
+
+    /// Where downloaded songs are saved (to ask how much room is left).
+    pub fn media_dir(&self) -> &std::path::Path {
+        &self.tracks
+    }
+
     /// When the last file sync finished (Unix seconds).
     pub fn last_file_sync(&self) -> Option<i64> {
         self.meta("last_file_sync")?.parse().ok()
@@ -1257,8 +1270,13 @@ mod tests {
         std::fs::write(store.cover_cache.join("b-300"), b"cached").unwrap();
         store.set_meta("last_file_sync", "1000").unwrap();
         assert_eq!(store.usage(128).unwrap().offline, 2);
+        assert!(store.has_downloads().unwrap());
 
         store.remove_downloads().unwrap();
+        assert!(
+            !store.has_downloads().unwrap(),
+            "nothing left to keep current"
+        );
         let usage = store.usage(128).unwrap();
         assert_eq!((usage.songs, usage.offline, usage.bytes), (2, 0, 0));
         assert_eq!(usage.last_file_sync, None);

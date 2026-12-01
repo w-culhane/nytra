@@ -78,7 +78,7 @@ toolchain (with clippy and rustfmt), the native build dependencies, and the
 GIO and GStreamer paths `cargo run` needs. The flake exports
 `packages.x86_64-linux.nytra`, `overlays.default`, and
 `homeManagerModules.default` (`programs.nytra`, with typed `settings.account`
-and `settings.offline.kbps` options).
+and `settings.offline.kbps` / `settings.offline.autoSync` options).
 
 **Fedora:** `packaging/fedora/build-rpm.sh` (needs `rpm-build`, plus the build
 dependencies `dnf builddep packaging/fedora/nytra.spec` installs) makes the
@@ -120,6 +120,11 @@ offline. Pass `--nocheck` to skip tests and desktop metadata validation.
       already-Opus and small lossy files kept as they are), with covers.
       Settings shows the size on disk of the estimated total; offline, songs not
       synced yet are dimmed
+- [x] Automatic sync: once something is downloaded, the offline library mirrors the
+      server's while Nytra is open (a sync shortly after start, every 6 hours, and when
+      the server is back). It doesn't download on a metered connection or when the
+      songs left wouldn't fit with 1 GiB to spare. Turn it off in Settings or with
+      `auto_sync = false` under `[offline]`; removing the downloads stops it too
 - [x] Favourite songs and albums (the server's stars): hearts on the album page,
       tracks and now playing, in right-click menus, and a filter for the album grid
       (albums starred or with a starred song). Changes show at once, are saved with

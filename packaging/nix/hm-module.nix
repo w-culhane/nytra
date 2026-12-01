@@ -19,6 +19,7 @@ let
 
   offlineConfig = nonNull {
     kbps = cfg.settings.offline.kbps;
+    auto_sync = cfg.settings.offline.autoSync;
   };
 
   configData =
@@ -72,6 +73,19 @@ in
           default = null;
           example = 128;
           description = "Bitrate (kbps) for Opus files downloaded to the offline library.";
+        };
+
+        autoSync = lib.mkOption {
+          type = lib.types.nullOr lib.types.bool;
+          default = null;
+          example = false;
+          description = ''
+            Keep the offline library a mirror of the server's while Nytra is open,
+            once something is downloaded: a sync shortly after start, every few
+            hours, and when the server is reachable again. Downloads wait on
+            metered connections and when the disk lacks room. Null keeps Nytra's
+            default (on).
+          '';
         };
       };
     };

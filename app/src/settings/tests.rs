@@ -315,3 +315,29 @@ fn sizes_the_library_at_each_bitrate() {
     assert_eq!(songs_count(1), "1 song");
     assert_eq!(songs_count(4919), "4,919 songs");
 }
+
+#[test]
+fn says_what_automatic_sync_does_or_awaits() {
+    let note = |on, started, held| auto_sync_note(on, false, started, held);
+    assert!(note(false, Some(true), None).starts_with("Off"));
+    assert!(note(true, Some(false), None).starts_with("Starts after your first Sync"));
+    assert_eq!(
+        note(true, Some(true), None),
+        "Downloads new music every 6 hours and when the server is back, while Nytra is open."
+    );
+    // Until the downloads are measured, say what it does.
+    assert_eq!(note(true, None, None), note(true, Some(true), None));
+    assert!(note(true, Some(true), Some(&Held::Metered)).contains("metered"));
+    assert_eq!(
+        note(
+            true,
+            Some(true),
+            Some(&Held::Space {
+                needed: 3_000_000_000,
+                free: 2_000_000_000
+            })
+        ),
+        "Waiting for room: needs ~3.0 GB, 2.0 GB free."
+    );
+    assert!(auto_sync_note(true, true, Some(true), None).ends_with("Set in config.toml."));
+}

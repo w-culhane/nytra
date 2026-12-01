@@ -14,7 +14,8 @@ use crate::catalog::Catalog;
 use crate::config;
 use crate::favourites::Favourites;
 use crate::offline::{
-    self, Background, DownloadActivity, LibrarySync, MetadataStep, Server, SyncState, use_offline,
+    self, Background, DownloadActivity, Held, LibrarySync, MetadataStep, Server, SyncState,
+    use_offline,
 };
 use crate::views::count;
 use crate::{Form, Session, sign_out, use_client, use_player};
@@ -87,6 +88,8 @@ fn OfflineSettings() -> Element {
         // While a sync runs, it keeps the figures current itself.
         move || (!sync.state.peek().running()).then(|| spawn(sync.refresh_usage(offline)))
     });
+    let mut auto = use_signal(|| config::offline().auto_sync);
+    let mut auto_saved = use_signal(|| Ok::<(), String>(()));
     if offline.store().is_none() {
         let why = offline.problem().unwrap_or("it isn't available.");
         return rsx! {
@@ -121,6 +124,16 @@ fn OfflineSettings() -> Element {
     let pct = fill_percent(local, synced);
     let status = status_line(phase.as_ref(), skipped.as_ref(), usage.as_ref(), &activity);
     let transfer = transfer_line(&state, usage.as_ref(), &activity, now());
+    let read_only = config::is_read_only();
+    let mut auto_note = auto_sync_note(
+        auto(),
+        read_only,
+        usage.as_ref().map(|u| local_songs(&state, u) > 0),
+        (sync.held)().as_ref(),
+    );
+    if let Err(e) = auto_saved() {
+        auto_note = format!("Not saved: {e}. {auto_note}");
+    }
     // The per-track rows only while files download, with free slots faded.
     let downloading = matches!(state, SyncState::Downloading { .. });
     let slots = activity
@@ -169,12 +182,31 @@ fn OfflineSettings() -> Element {
                 button { class: "primary sync-now",
                     disabled: state.running() || refreshing,
                     onclick: move |_| {
-                        consume_context::<Background>().spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog));
+                        consume_context::<Background>().spawn(offline::run_sync(client.clone(), offline.clone(), sync, server, catalog, offline::SyncTrigger::Manual));
                     },
                     "Sync"
                 }
                 if state.running() || refreshing {
                     button { class: "stop-sync", onclick: move |_| sync.stop(), "Stop" }
+                }
+            }
+            label { class: "auto-sync",
+                input { r#type: "checkbox",
+                    checked: auto(),
+                    disabled: read_only,
+                    onchange: move |e| {
+                        let on = e.checked();
+                        auto.set(on);
+                        let result = config::set_offline(config::OfflineConfig {
+                            auto_sync: on,
+                            ..config::offline()
+                        });
+                        auto_saved.set(result.map_err(|e| e.to_string()));
+                    },
+                }
+                div {
+                    strong { "Keep in sync automatically" }
+                    span { class: "muted", title: "{auto_note}", "{auto_note}" }
                 }
             }
             }
@@ -234,7 +266,7 @@ fn QualitySettings() -> Element {
                                     return;
                                 }
                                 kbps.set(choice);
-                                let result = config::set_offline(config::OfflineConfig { kbps: choice });
+                                let result = config::set_offline(config::OfflineConfig { kbps: choice, ..config::offline() });
                                 saved.set(Some(result.map_err(|e| e.to_string())));
                                 // The size left to download depends on the bitrate.
                                 if !sync.state.peek().running() {
@@ -396,6 +428,36 @@ fn StorageSettings() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Under the automatic sync switch: what it does, or why it's waiting.
+/// `started`: whether anything is downloaded (unknown until measured).
+fn auto_sync_note(on: bool, read_only: bool, started: Option<bool>, held: Option<&Held>) -> String {
+    let note = if !on {
+        "Off: new music downloads only when you press Sync.".to_owned()
+    } else if started == Some(false) {
+        "Starts after your first Sync, and stops if you remove the downloads.".to_owned()
+    } else {
+        match held {
+            Some(Held::Metered) => {
+                "Waiting: the connection is metered. Sync still downloads.".to_owned()
+            }
+            Some(Held::Space { needed, free }) => format!(
+                "Waiting for room: needs ~{}, {} free.",
+                fmt_bytes(*needed),
+                fmt_bytes(*free)
+            ),
+            None => format!(
+                "Downloads new music every {} hours and when the server is back, while Nytra is open.",
+                offline::AUTO_SYNC_EVERY.as_secs() / 3600
+            ),
+        }
+    };
+    if read_only {
+        format!("{note} Set in config.toml.")
+    } else {
+        note
     }
 }
 

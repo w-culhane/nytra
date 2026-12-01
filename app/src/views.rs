@@ -354,6 +354,10 @@ pub fn Shell() -> Element {
         || spawn(offline::watch_reconnect(client, server))
     });
     use_hook({
+        let (client, offline) = (client.clone(), offline.clone());
+        || spawn(offline::auto_sync(client, offline, sync, server, catalog))
+    });
+    use_hook({
         let client = client.clone();
         || spawn(catalog::load(client, catalog, popups))
     });
