@@ -2,8 +2,7 @@
   description = "Nytra, a desktop Navidrome client";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # Builds the dependencies in their own derivation, so a change to Nytra
     # rebuilds only its own crates.
     crane.url = "github:ipetkov/crane";
@@ -13,31 +12,13 @@
     {
       self,
       nixpkgs,
-      nixpkgs-unstable,
       crane,
       ...
     }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      unstable = nixpkgs-unstable.legacyPackages.${system};
-      # kstring 2.0.5 needs Rust 1.96. Use stable for the system libraries.
-      mkCraneLib =
-        targetPkgs:
-        let
-          targetUnstable = nixpkgs-unstable.legacyPackages.${targetPkgs.stdenv.hostPlatform.system};
-        in
-        (crane.mkLib targetPkgs).overrideScope (
-          _: _: {
-            inherit (targetUnstable)
-              cargo
-              clippy
-              rustc
-              rustfmt
-              ;
-          }
-        );
-      craneLib = mkCraneLib pkgs;
+      craneLib = crane.mkLib pkgs;
       nytra = pkgs.callPackage ./packaging/nix/package.nix { inherit craneLib; };
     in
     {
@@ -48,7 +29,7 @@
 
       overlays.default = final: _prev: {
         nytra = final.callPackage ./packaging/nix/package.nix {
-          craneLib = mkCraneLib final;
+          craneLib = crane.mkLib final;
         };
       };
 
@@ -83,7 +64,7 @@
       # wrapper sets for the installed app, so `cargo run` behaves the same.
       devShells.${system}.default = pkgs.mkShell {
         inputsFrom = [ nytra ];
-        packages = with unstable; [
+        packages = with pkgs; [
           clippy
           rustfmt
         ];
@@ -105,7 +86,7 @@
             gst-libav
           ]
         );
-        RUST_SRC_PATH = "${unstable.rustPlatform.rustLibSrc}";
+        RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
       };
     };
 }
