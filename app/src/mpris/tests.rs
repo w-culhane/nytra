@@ -1,10 +1,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use futures_util::StreamExt;
-use mpris_server::zbus::{
-    Connection, Proxy,
-    zvariant::{ObjectPath, OwnedValue},
-};
+use mpris_server::zbus::{Connection, ObjectPath, OwnedVariant, Proxy};
 use player::{Output, SavedQueue, Track};
 use subsonic::Song;
 
@@ -62,10 +59,10 @@ impl Drop for WaveFile {
 
 async fn property<T>(properties: &Proxy<'_>, interface: &str, name: &str) -> T
 where
-    T: TryFrom<OwnedValue>,
+    T: TryFrom<OwnedVariant>,
     T::Error: std::fmt::Debug,
 {
-    let raw: OwnedValue = properties.call("Get", &(interface, name)).await.unwrap();
+    let raw: OwnedVariant = properties.call("Get", &(interface, name)).await.unwrap();
     T::try_from(raw).unwrap()
 }
 
@@ -154,7 +151,7 @@ async fn exercise_controls() {
         |v| *v,
     )
     .await;
-    let metadata = || property::<HashMap<String, OwnedValue>>(&properties, PLAYER, "Metadata");
+    let metadata = || property::<HashMap<String, OwnedVariant>>(&properties, PLAYER, "Metadata");
     let track_id = async || {
         let mut metadata = metadata().await;
         let path = ObjectPath::try_from(metadata.remove("mpris:trackid").unwrap()).unwrap();
@@ -195,7 +192,7 @@ async fn exercise_controls() {
     assert!(!metadata().await.contains_key("mpris:artUrl"));
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(message) = changes.next().await {
-            let (interface, changed, _): (String, HashMap<String, OwnedValue>, Vec<String>) =
+            let (interface, changed, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
                 message.body().deserialize().unwrap();
             if interface == PLAYER && changed.contains_key("Metadata") {
                 return;

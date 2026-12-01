@@ -15,9 +15,10 @@ serde.workspace = true
 serde_json.workspace = true
 futures-util = "0.3"
 # Desktop light/dark preference and accent color (same as soltra).
-# Saved login: the token goes to the system keyring (Secret Service); 0.6 shares
-# zbus 5 (on async-io) with mundy.
-oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
+# Saved login: the token goes to the system keyring (Secret Service). It and
+# mpris-server use zbus 6 (on async-io); mundy is still on zbus 5, so both build
+# until it moves.
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 toml = "1"
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color"] }
 tracing-subscriber.workspace = true
@@ -31,4 +32,4 @@ cairo-rs = { version = "0.18", features = ["png"] }
 gio = "0.18"
 gtk = "0.18"
 async-io = "2.6"
-mpris-server = "0.10"
+mpris-server = "0.11"
