@@ -228,7 +228,7 @@ async fn wheel_scrolls_far() -> Result<(), String> {
 /// Evaluates `js` (which must `return` a value) in the page.
 ///
 /// WORKAROUND(dioxus-eval-gc): the retry below and the one in [`click`] work
-/// around a bug in dioxus-desktop 0.8.0-alpha.3. Remove both when it's fixed.
+/// around a bug in dioxus-desktop 0.8.0-alpha.4. Remove both when it's fixed.
 ///
 /// The bug: an eval sometimes fails with `EvalError::Finished` ("eval has
 /// already ran") even though its script ran and returned. In
@@ -246,7 +246,7 @@ async fn wheel_scrolls_far() -> Result<(), String> {
 ///
 /// Upstream: the same symptom is DioxusLabs/dioxus#3084. PR #3877 ("Eval
 /// Prematurely Dropping") made JS keep channels until `close()`, but 0.8.0-
-/// alpha.3 still lets the finalizer drop the Rust side early.
+/// alpha.4 still lets the finalizer drop the Rust side early.
 ///
 /// To check a new Dioxus version, delete the retry in this function and in
 /// [`click`] (keep the plain `eval(js).join().await`), then run

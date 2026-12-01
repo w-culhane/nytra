@@ -66,7 +66,7 @@ pub fn remember(level: f32) {
     if scheduled {
         return;
     }
-    dioxus::dioxus_core::spawn_forever(async {
+    dioxus::core::spawn_forever(async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let Some(level) = PENDING.lock().unwrap().take() else {
             return;

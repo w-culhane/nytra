@@ -258,7 +258,7 @@ pub fn Login() -> Element {
                     // Saving must outlive this form, which logging in removes
                     // (and with it any task it spawned).
                     let saved = c.clone();
-                    dioxus::dioxus_core::spawn_forever(async move {
+                    dioxus::core::spawn_forever(async move {
                         if let Err(e) = crate::account::save(&saved).await {
                             show_popup(
                                 popups,
