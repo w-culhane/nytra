@@ -1236,7 +1236,10 @@ impl Ctx {
                     crate::queues::switch_to(id);
                 }
             }
-            RemoveQueue => crate::queues::remove(self.queues.peek().active()),
+            RemoveQueue => {
+                let id = self.queues.peek().active();
+                crate::queues::remove(id);
+            }
             ClearQueues => crate::queues::clear_all(),
             AddToQueue | PlayNext | AddToNewQueue | QueueMenu => {
                 let Some(pick) = self.pick(&state, &selection) else {
