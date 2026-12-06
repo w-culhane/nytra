@@ -533,10 +533,10 @@ input:focus-visible { outline: none; }
 .album-info .playlist-actions .enqueue-album { grid-column: 1 / -1; }
 .playlist-list { list-style: none; margin: 0; padding: 0; }
 .playlist-row { display: grid; align-items: center; height: 44px; border-radius: var(--r-control);
-  grid-template-columns: 38px 46px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 28px 20px 64px;
+  grid-template-columns: 52px 46px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 28px 20px 80px;
   -webkit-user-select: none; user-select: none; }
 .playlist-list.editable .playlist-row {
-  grid-template-columns: 22px 38px 46px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 28px 20px 64px 32px; }
+  grid-template-columns: 22px 52px 46px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) 28px 20px 80px 32px; }
 .playlist-row:hover { background: color-mix(in srgb, var(--text) var(--wash-row-hover, 6%), transparent); }
 .playlist-row:focus { outline: none; }
 :is(.playlist-row:focus-visible, .keyboard .playlist-row:focus) {
@@ -545,19 +545,21 @@ input:focus-visible { outline: none; }
 .playlist-row.playing .title { color: var(--accent); }
 .playlist-row.unavailable { opacity: .45; }
 .playlist-row .pl-cell { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
-.playlist-row .num { position: relative; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.playlist-row .row-play { display: none; position: absolute; inset: 0; margin: auto; width: 26px; height: 26px;
-  padding: 0; background: transparent; color: var(--text); }
+.playlist-row .num { position: relative; height: 100%; display: flex; align-items: center;
+  justify-content: flex-end; padding: 0 6px 0 4px; overflow: visible; text-overflow: clip;
+  font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.playlist-row .row-play { display: none; position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 26px; height: 26px; padding: 0; background: transparent; color: var(--text); }
 .playlist-row .row-play .icon { width: 14px; height: 14px; fill: currentColor; }
-.playlist-row:hover .n, .playlist-row:focus-within .n { visibility: hidden; }
-.playlist-row:hover .row-play, .playlist-row .row-play:focus-visible { display: flex; }
+.playlist-row:hover .n, .playlist-row:has(.row-play:focus-visible) .n { visibility: hidden; }
+.playlist-row:hover .row-play, .playlist-row .row-play:focus-visible { display: inline-flex; }
 .playlist-row .art-cell { padding: 4px; overflow: visible; }
 .playlist-row .fav { padding: 0; overflow: visible; display: flex; justify-content: center; }
 .playlist-row .saved { padding: 0; display: flex; justify-content: center; }
 .playlist-row .dur { display: flex; align-items: center; justify-content: flex-end; gap: 4px;
   font-variant-numeric: tabular-nums; overflow: visible; }
-.playlist-row .row-enqueue { visibility: hidden; width: 24px; height: 24px; padding: 0;
-  background: transparent; color: var(--muted); }
+.playlist-row .row-enqueue { display: inline-flex; visibility: hidden; width: 24px; height: 24px;
+  padding: 0; margin-right: 0; background: transparent; color: var(--muted); }
 .playlist-row .row-enqueue .icon { width: 15px; height: 15px; }
 .playlist-row:hover .row-enqueue, .playlist-row .row-enqueue:focus-visible { visibility: visible; }
 .playlist-row .row-enqueue:hover:not(:disabled) { color: var(--text); }
