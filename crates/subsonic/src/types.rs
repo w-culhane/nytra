@@ -110,6 +110,16 @@ pub struct ArtistRef {
     pub name: String,
 }
 
+/// A credited contributor (e.g. remixer, producer) from OpenSubsonic's
+/// `contributors` array.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contributor {
+    pub role: String,
+    pub sub_role: Option<String>,
+    pub artist: ArtistRef,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
@@ -222,6 +232,9 @@ pub struct Song {
     pub album_artists: Vec<ArtistRef>,
     /// Formatted album artist string. OpenSubsonic.
     pub display_album_artist: Option<String>,
+    /// Credited contributors (e.g. `role: "remixer"`). OpenSubsonic.
+    #[serde(default)]
+    pub contributors: Vec<Contributor>,
     pub track: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,

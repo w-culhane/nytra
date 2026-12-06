@@ -538,7 +538,8 @@ impl Store {
     }
 
     /// Albums where `artist_id` is credited on at least one track (as `artistId`
-    /// or in `artists`), excluding albums where they are already an album artist.
+    /// or in `artists`), excluding albums where they are already an album artist
+    /// or credited as a remixer on the album.
     pub fn artist_appearances(&self, artist_id: &str) -> Result<Vec<Album>> {
         let db = self.db();
         let mut stmt = db.prepare(
@@ -550,6 +551,38 @@ impl Store {
                      SELECT 1 FROM json_each(song.json, '$.artists')
                      WHERE json_extract(value, '$.id') = ?1
                  )
+             )
+             AND COALESCE(json_extract(album.json, '$.artistId'), '') != ?1
+             AND NOT EXISTS (
+                 SELECT 1 FROM json_each(album.json, '$.artists')
+                 WHERE json_extract(value, '$.id') = ?1
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM song AS s2
+                 JOIN json_each(s2.json, '$.contributors') AS c
+                 WHERE s2.album_id = album.id
+                   AND lower(json_extract(c.value, '$.role')) = 'remixer'
+                   AND json_extract(c.value, '$.artist.id') = ?1
+             )",
+        )?;
+        let mut out = Vec::new();
+        for json in stmt.query_map([artist_id], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
+    /// Albums by other artists where `artist_id` is credited as a `remixer`
+    /// contributor on at least one track.
+    pub fn artist_remixes(&self, artist_id: &str) -> Result<Vec<Album>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT album.json FROM album
+             JOIN song ON song.album_id = album.id
+             WHERE EXISTS (
+                 SELECT 1 FROM json_each(song.json, '$.contributors')
+                 WHERE lower(json_extract(value, '$.role')) = 'remixer'
+                   AND json_extract(value, '$.artist.id') = ?1
              )
              AND COALESCE(json_extract(album.json, '$.artistId'), '') != ?1
              AND NOT EXISTS (
@@ -1403,6 +1436,36 @@ mod tests {
 
         // Alice has no outside appearances.
         assert!(store.artist_appearances("ar-alice").unwrap().is_empty());
+
+        // Remixer contributor shows up in artist_remixes (and not duplicated in appearances).
+        let remix_album: AlbumWithSongs = serde_json::from_value(serde_json::json!({
+            "id": "al-remix",
+            "name": "Track (Dana remix)",
+            "artist": "Charlie",
+            "artistId": "ar-charlie",
+            "artists": [{ "id": "ar-charlie", "name": "Charlie" }],
+            "releaseTypes": ["single", "remix"],
+            "songCount": 1,
+            "song": [{
+                "id": "s3",
+                "title": "Track (Dana remix)",
+                "albumId": "al-remix",
+                "artist": "Charlie",
+                "artistId": "ar-charlie",
+                "artists": [{ "id": "ar-charlie", "name": "Charlie" }],
+                "contributors": [{
+                    "role": "remixer",
+                    "artist": { "id": "ar-dana", "name": "Dana" }
+                }]
+            }]
+        }))
+        .unwrap();
+        store.save_album(&remix_album).unwrap();
+        let remixes = store.artist_remixes("ar-dana").unwrap();
+        assert_eq!(remixes.len(), 1);
+        assert_eq!(remixes[0].id, "al-remix");
+        assert!(store.artist_appearances("ar-dana").unwrap().is_empty());
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
