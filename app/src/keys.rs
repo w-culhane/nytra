@@ -33,6 +33,7 @@ pub enum Command {
     Search,
     Settings,
     GoLibrary,
+    GoPlaylists,
     GoToAlbum,
     GoToArtist,
     Refresh,
@@ -160,7 +161,10 @@ pub struct Stroke {
     /// The focused album card.
     #[serde(default)]
     pub album: Option<String>,
-    /// The focused track row (its index in the album).
+    /// The focused playlist card.
+    #[serde(default)]
+    pub playlist: Option<String>,
+    /// The focused track row (its index in the album or playlist).
     #[serde(default)]
     pub track: Option<usize>,
     /// The focused queue panel row (its entry).
@@ -175,7 +179,9 @@ pub struct Stroke {
 pub enum Page {
     #[default]
     Albums,
+    Playlists,
     Album,
+    Playlist,
     Artist,
     Settings,
 }
@@ -208,15 +214,18 @@ pub struct State {
     /// An error popup is up: it alone takes keys.
     pub popup: bool,
     pub album_selected: bool,
+    pub playlist_selected: bool,
     pub track_selected: bool,
     /// The grid shows only favourites.
     pub favourites_only: bool,
 }
 
 impl State {
-    /// ←/→ (and h/l) seek, unless they move through an album grid.
+    /// ←/→ (and h/l) seek, unless they move through a card grid.
     fn arrows_seek(&self) -> bool {
-        self.now_playing || !matches!(self.page, Page::Albums | Page::Artist) || self.queue_song
+        self.now_playing
+            || !matches!(self.page, Page::Albums | Page::Playlists | Page::Artist)
+            || self.queue_song
     }
 }
 
@@ -239,8 +248,19 @@ pub fn commands(s: &State) -> Vec<Entry> {
         if s.page != Page::Albums {
             c.push((GoLibrary, "gl", "Go to library"));
         }
-        c.push((Search, "/ · Ctrl+F", "Search albums"));
-        if s.page == Page::Albums && s.can_refresh {
+        if s.page != Page::Playlists {
+            c.push((GoPlaylists, "gp", "Go to playlists"));
+        }
+        c.push((
+            Search,
+            "/ · Ctrl+F",
+            if s.page == Page::Playlists {
+                "Search playlists"
+            } else {
+                "Search albums"
+            },
+        ));
+        if matches!(s.page, Page::Albums | Page::Playlists) && s.can_refresh {
             c.push((Refresh, "r / F5", "Refresh library"));
         }
         if s.can_sync {
@@ -248,6 +268,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
         }
     } else {
         c.push((GoLibrary, "gl", "Go to library"));
+        c.push((GoPlaylists, "gp", "Go to playlists"));
     }
     let queue_open = s.queue_open && !covered;
     // Managing the queues is the open panel's: elsewhere they'd be noise.
@@ -354,6 +375,59 @@ pub fn commands(s: &State) -> Vec<Entry> {
             ]);
         }
         Page::Albums => {}
+        Page::Playlists => {
+            c.extend([
+                (Left, "h / ←", "Select left"),
+                (Down, "j / ↓", "Select below"),
+                (Up, "k / ↑", "Select above"),
+                (Right, "l / →", "Select right"),
+                (First, "gg / Home", "First playlist"),
+                (Last, "G / End", "Last playlist"),
+                (PageDown, "Ctrl+D / Page Down", "Next page"),
+                (PageUp, "Ctrl+U / Page Up", "Previous page"),
+            ]);
+            if s.playlist_selected {
+                c.extend([
+                    (Open, "Enter", "Open selected playlist"),
+                    (Play, "p", "Play selected playlist"),
+                    (ShuffleAlbum, "P", "Shuffle selected playlist"),
+                    (AddToQueue, "a", "Add selected playlist to queue"),
+                    (PlayNext, "A", "Play selected playlist next"),
+                    (AddToNewQueue, "N", "Add selected playlist to a new queue"),
+                    (QueueMenu, MENU_KEYS, "Queue options for selected playlist"),
+                ]);
+            }
+        }
+        Page::Playlist => {
+            c.extend([
+                (Down, "j / ↓", "Select next track"),
+                (Up, "k / ↑", "Select previous track"),
+                (First, "gg / Home", "First track"),
+                (Last, "G / End", "Last track"),
+                (PageDown, "Ctrl+D / Page Down", "Next page"),
+                (PageUp, "Ctrl+U / Page Up", "Previous page"),
+            ]);
+            if s.track_selected {
+                c.extend([
+                    (Open, "Enter", "Play from selected track"),
+                    (AddToQueue, "a", "Add selected track to queue"),
+                    (PlayNext, "A", "Play selected track next"),
+                    (AddToNewQueue, "N", "Add selected track to a new queue"),
+                    (QueueMenu, MENU_KEYS, "Queue options for selected track"),
+                    (Favourite, "f", "Favourite / unfavourite selected track"),
+                ]);
+            } else {
+                c.extend([
+                    (AddToQueue, "a", "Add playlist to queue"),
+                    (PlayNext, "A", "Play playlist next"),
+                    (AddToNewQueue, "N", "Add playlist to a new queue"),
+                ]);
+            }
+            c.extend([
+                (Play, "p", "Play playlist"),
+                (ShuffleAlbum, "P", "Shuffle playlist"),
+            ]);
+        }
         Page::Album => {
             c.extend([
                 (Down, "j / ↓", "Select next track"),
@@ -588,6 +662,7 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         match key {
             "g" => return Action::Run(First),
             "l" => return Action::Run(GoLibrary),
+            "p" => return Action::Run(GoPlaylists),
             "a" => return Action::Run(GoToAlbum),
             "r" => return Action::Run(GoToArtist),
             "s" => return Action::Run(Settings),
@@ -719,16 +794,19 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Selection {
     album: Option<String>,
+    playlist: Option<String>,
     track: Option<usize>,
     entry: Option<player::EntryId>,
     up_next: Option<player::EntryId>,
 }
 
-/// What the add commands act on: an album, or one of its tracks (by index).
+/// What the add commands act on: an album, a playlist, or one of their tracks (by index).
 #[derive(Debug, Clone, PartialEq)]
 enum Pick {
     Album(String),
     Track(String, usize),
+    Playlist(String),
+    PlaylistTrack(String, usize),
 }
 
 /// Keyboard state for the signed-in shell (provided by `views::Shell`).
@@ -760,6 +838,8 @@ struct Ctx {
     view: Signal<View>,
     history: NavHistory,
     library: Signal<Library>,
+    playlist_query: crate::playlists::PlaylistQuery,
+    playlist_cache: crate::playlists::PlaylistCache,
     catalog: Signal<Catalog>,
     order: crate::views::AlbumOrder,
     np: Signal<NowPlaying>,
@@ -784,6 +864,8 @@ fn use_ctx() -> Ctx {
         view: use_context(),
         history: use_context(),
         library: use_context(),
+        playlist_query: use_context(),
+        playlist_cache: use_context(),
         catalog: use_context(),
         order: use_context(),
         np: use_context(),
@@ -834,7 +916,9 @@ impl Ctx {
         State {
             page: match *get!(self.view) {
                 View::Albums => Page::Albums,
+                View::Playlists => Page::Playlists,
                 View::Album(_) => Page::Album,
+                View::Playlist(_) => Page::Playlist,
                 View::Artist(_) => Page::Artist,
                 View::Settings => Page::Settings,
             },
@@ -852,6 +936,7 @@ impl Ctx {
             palette: get!(self.keys.palette).is_some(),
             popup: get!(self.popups).is_some(),
             album_selected: selection.album.is_some(),
+            playlist_selected: selection.playlist.is_some(),
             track_selected: selection.track.is_some(),
             favourites_only: get!(self.library).favourites,
         }
@@ -862,6 +947,7 @@ impl Ctx {
         if !*keys.help.peek() && keys.palette.peek().is_none() {
             keys.selection.set(Selection {
                 album: stroke.album.clone(),
+                playlist: stroke.playlist.clone(),
                 track: stroke.track,
                 entry: stroke.entry,
                 up_next: stroke.up_next,
@@ -904,9 +990,14 @@ impl Ctx {
         }
         match (state.page, &*self.view.peek()) {
             (Page::Albums | Page::Artist, _) => selection.album.clone().map(Pick::Album),
+            (Page::Playlists, _) => selection.playlist.clone().map(Pick::Playlist),
             (Page::Album, View::Album(id)) => Some(match selection.track {
                 Some(i) => Pick::Track(id.clone(), i),
                 None => Pick::Album(id.clone()),
+            }),
+            (Page::Playlist, View::Playlist(id)) => Some(match selection.track {
+                Some(i) => Pick::PlaylistTrack(id.clone(), i),
+                None => Pick::Playlist(id.clone()),
             }),
             _ => None,
         }
@@ -927,6 +1018,21 @@ impl Ctx {
         }
     }
 
+    /// Track `i` of playlist `id`, saying why not if it can't be loaded.
+    async fn playlist_track(&self, id: &str, i: usize) -> Option<(subsonic::Song, Offline)> {
+        let offline = try_consume_context::<Offline>().unwrap_or_default();
+        match crate::offline::load_playlist(&self.client, &offline, Some(self.server), id).await {
+            Ok(mut p) => (i < p.entry.len()).then(|| (p.entry.swap_remove(i), offline)),
+            Err(e) => {
+                crate::show_popup(
+                    self.popups,
+                    crate::Popup::load("Couldn't load this playlist", &e),
+                );
+                None
+            }
+        }
+    }
+
     /// Stars or unstars `pick`.
     async fn favourite(self, pick: Pick) {
         match pick {
@@ -936,43 +1042,77 @@ impl Ctx {
                     crate::favourites::toggle(StarKind::Song, song.id, Some(id));
                 }
             }
+            Pick::PlaylistTrack(id, i) => {
+                if let Some((song, _)) = self.playlist_track(&id, i).await {
+                    crate::favourites::toggle(StarKind::Song, song.id, song.album_id);
+                }
+            }
+            Pick::Playlist(_) => {}
         }
     }
 
     /// Adds `pick` to `dest`, or with `None`, opens its menu at the selection
     /// (as right-clicking it would).
     async fn add(self, pick: Pick, dest: Option<Dest>) {
-        let target = match pick {
-            Pick::Album(id) => {
-                let name = match &*self.catalog.peek() {
-                    Catalog::Ready(albums) => {
-                        albums.iter().find(|a| a.id == id).map(|a| a.name.clone())
+        let target =
+            match pick {
+                Pick::Album(id) => {
+                    let name = match &*self.catalog.peek() {
+                        Catalog::Ready(albums) => {
+                            albums.iter().find(|a| a.id == id).map(|a| a.name.clone())
+                        }
+                        _ => None,
+                    };
+                    Target::Album {
+                        name: name.unwrap_or_else(|| "album".into()),
+                        id,
                     }
-                    _ => None,
-                };
-                Target::Album {
-                    name: name.unwrap_or_else(|| "album".into()),
-                    id,
                 }
-            }
-            Pick::Track(id, i) => {
-                let Some((song, offline)) = self.track(&id, i).await else {
-                    return;
-                };
-                Target::Tracks {
-                    tracks: crate::offline::to_tracks(
-                        &self.client,
-                        &offline,
-                        std::slice::from_ref(&song),
-                    ),
-                    name: song.title.clone(),
-                    from: Some(crate::queue::InAlbum {
-                        album: id,
-                        index: i,
-                    }),
+                Pick::Playlist(id) => {
+                    let name =
+                        self.playlist_cache.0.peek().as_ref().and_then(|list| {
+                            list.iter().find(|p| p.id == id).map(|p| p.name.clone())
+                        });
+                    Target::Playlist {
+                        name: name.unwrap_or_else(|| "playlist".into()),
+                        id,
+                    }
                 }
-            }
-        };
+                Pick::Track(id, i) => {
+                    let Some((song, offline)) = self.track(&id, i).await else {
+                        return;
+                    };
+                    Target::Tracks {
+                        tracks: crate::offline::to_tracks(
+                            &self.client,
+                            &offline,
+                            std::slice::from_ref(&song),
+                        ),
+                        name: song.title.clone(),
+                        from: Some(crate::queue::PlayFrom::Album {
+                            album: id,
+                            index: i,
+                        }),
+                    }
+                }
+                Pick::PlaylistTrack(id, i) => {
+                    let Some((song, offline)) = self.playlist_track(&id, i).await else {
+                        return;
+                    };
+                    Target::Tracks {
+                        tracks: crate::offline::to_tracks(
+                            &self.client,
+                            &offline,
+                            std::slice::from_ref(&song),
+                        ),
+                        name: song.title.clone(),
+                        from: Some(crate::queue::PlayFrom::Playlist {
+                            playlist: id,
+                            index: i,
+                        }),
+                    }
+                }
+            };
         match dest {
             Some(dest) => {
                 crate::queue::add(
@@ -1070,9 +1210,14 @@ impl Ctx {
                                 ));
                             }
                         }
-                        View::Artist(_) | View::Settings => {
+                        View::Playlist(_) | View::Artist(_) | View::Settings => {
                             go_back(view, history);
                         }
+                        View::Playlists if !self.playlist_query.0.peek().is_empty() => {
+                            let mut q = self.playlist_query.0;
+                            q.write().clear();
+                        }
+                        View::Playlists => {}
                         View::Albums if !library.peek().query.is_empty() => {
                             library.write().query.clear();
                         }
@@ -1098,7 +1243,7 @@ impl Ctx {
                 dioxus::desktop::window().close();
             }
             Search => {
-                if *view.peek() != View::Albums {
+                if !matches!(*view.peek(), View::Albums | View::Playlists) {
                     js("window.__grid?.returnNow();");
                     navigate(view, history, View::Albums);
                 }
@@ -1129,6 +1274,12 @@ impl Ctx {
                             index.map_or("null".to_owned(), |i| i.to_string())
                         ));
                     }
+                }
+            }
+            GoPlaylists => {
+                np_open.set(false);
+                if *view.peek() != View::Playlists {
+                    navigate(view, history, View::Playlists);
                 }
             }
             GoToAlbum => {
@@ -1352,15 +1503,21 @@ impl Ctx {
                         album: Some(id), ..
                     },
                 ) => navigate(view, history, View::Album(id)),
-                (Page::Album, Selection { track: Some(i), .. }) => js(format!(
+                (
+                    Page::Playlists,
+                    Selection {
+                        playlist: Some(id), ..
+                    },
+                ) => navigate(view, history, View::Playlist(id)),
+                (Page::Album | Page::Playlist, Selection { track: Some(i), .. }) => js(format!(
                     "document.querySelector('.tracks tr[data-track=\"{i}\"] .row-play')?.click();"
                 )),
                 _ => {}
             },
             Play | ShuffleAlbum => {
                 let shuffle = command == ShuffleAlbum;
-                match (state.page, selection.album) {
-                    (Page::Albums | Page::Artist, Some(id)) => {
+                match (state.page, selection.album, selection.playlist) {
+                    (Page::Albums | Page::Artist, Some(id), _) => {
                         spawn(crate::views::play_album(
                             self.client.clone(),
                             self.popups,
@@ -1368,12 +1525,20 @@ impl Ctx {
                             shuffle,
                         ));
                     }
-                    (Page::Album, _) => js(if shuffle {
+                    (Page::Playlists, _, Some(id)) => {
+                        spawn(crate::views::play_playlist(
+                            self.client.clone(),
+                            self.popups,
+                            id,
+                            shuffle,
+                        ));
+                    }
+                    (Page::Album | Page::Playlist, _, _) => js(if shuffle {
                         "document.querySelector('.album-info .shuffle-album')?.click();"
                     } else {
                         "document.querySelector('.album-info .play-album')?.click();"
                     }),
-                    (Page::Artist, None) => js(if shuffle {
+                    (Page::Artist, None, _) => js(if shuffle {
                         "document.querySelector('.artist-info .shuffle-artist')?.click();"
                     } else {
                         "document.querySelector('.artist-info .play-artist')?.click();"
@@ -2138,6 +2303,7 @@ mod tests {
             ..grid()
         };
         assert_eq!(route(&press("l"), &s, true), Action::Run(GoLibrary));
+        assert_eq!(route(&press("p"), &s, true), Action::Run(GoPlaylists));
         assert_eq!(route(&press("a"), &s, true), Action::Run(GoToAlbum));
         assert_eq!(route(&press("s"), &s, true), Action::Run(Settings));
         assert_eq!(route(&press("q"), &s, true), Action::Run(Queue));

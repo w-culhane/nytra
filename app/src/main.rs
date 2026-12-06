@@ -11,6 +11,7 @@ mod look;
 mod mpris;
 mod now_playing;
 mod offline;
+mod playlists;
 mod queue;
 mod queue_store;
 mod queues;
@@ -116,7 +117,9 @@ fn main() {
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
     Albums,
+    Playlists,
     Album(String),
+    Playlist(String),
     Artist(String),
     Settings,
 }
@@ -126,13 +129,13 @@ pub enum View {
 pub struct NavHistory(pub Signal<Vec<View>>);
 
 /// Navigates to `to`, recording the current view in `history` unless returning
-/// to the library or leaving Settings.
+/// to a top-level view (Albums or Playlists) or leaving Settings.
 pub fn navigate(mut view: Signal<View>, mut history: NavHistory, to: View) {
     let current = view.peek().clone();
     if current == to {
         return;
     }
-    if to == View::Albums {
+    if matches!(to, View::Albums | View::Playlists) {
         history.0.write().clear();
     } else if current != View::Settings {
         let mut stack = history.0.write();
@@ -333,6 +336,7 @@ fn App() -> Element {
             favourites: false,
         })
     });
+    use_context_provider(|| playlists::PlaylistQuery(Signal::new(String::new())));
 
     // Start the engine once and pump its events into the NowPlaying signal.
     #[cfg(target_os = "linux")]

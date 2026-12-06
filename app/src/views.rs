@@ -15,8 +15,8 @@ use crate::catalog::{self, Catalog};
 use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Background, LibrarySync, Offline, Server, load_album, load_artist, to_tracks,
-    tracks_from, use_offline,
+    self, Background, LibrarySync, Offline, Server, load_album, load_artist, load_playlist,
+    to_tracks, tracks_from, use_offline,
 };
 use crate::queue::{Target, use_menus};
 use crate::settings::SyncPhase;
@@ -389,10 +389,12 @@ pub fn Shell() -> Element {
     crate::mpris::use_cover_art(offline.clone());
     crate::queue_store::use_queue_store(client, offline);
     use_album_order(catalog);
+    use_context_provider(|| crate::playlists::PlaylistCache(Signal::new(None)));
     use_context_provider(crate::keys::Keys::new);
-    let library_shown = view() == View::Albums;
+    let current_view = view();
+    let library_shown = current_view == View::Albums;
     rsx! {
-        ShellToolbar { library_shown }
+        ShellToolbar { current_view: current_view.clone() }
         // Sizes the queue panel from here on (app/assets/queue-fit.js).
         div { class: "workspace",
             onmounted: |_| { _ = dioxus::document::eval("window.__fitQueue?.();"); },
@@ -404,9 +406,11 @@ pub fn Shell() -> Element {
                 div { class: "library", class: if !library_shown { "away" },
                     AlbumGrid { shown: library_shown }
                 }
-                match view() {
+                match current_view {
                     View::Albums => rsx! {},
+                    View::Playlists => rsx! { crate::playlists::PlaylistsView {} },
                     View::Album(id) => rsx! { AlbumDetail { key: "{id}", id } },
+                    View::Playlist(id) => rsx! { crate::playlists::PlaylistDetail { key: "{id}", id } },
                     View::Artist(id) => rsx! { ArtistDetail { key: "{id}", id } },
                     View::Settings => rsx! { crate::settings::Settings {} },
                 }
@@ -419,25 +423,53 @@ pub fn Shell() -> Element {
     }
 }
 
-/// The toolbar: the library's tools (search, order, filter) or, with an album
-/// or Settings in the library's place, the way back. One toolbar with both,
-/// as the library stays while away: going back shows its tools in the same
-/// frame as the library (grid-window.js's `returnNow`), not when the app's
-/// render arrives.
+/// The toolbar: the library's tools (Albums/Playlists switch, search, order,
+/// filter) or, with an album, playlist, artist, or Settings in its place, the
+/// way back. One toolbar with both, as the library stays while away: going
+/// back shows its tools in the same frame as the library (grid-window.js's
+/// `returnNow`), not when the app's render arrives.
 #[component]
-fn ShellToolbar(library_shown: bool) -> Element {
+fn ShellToolbar(current_view: View) -> Element {
     let view = use_context::<Signal<View>>();
     let history = use_context::<NavHistory>();
-    let returns_library = history.0.read().last().is_none_or(|v| *v == View::Albums);
+    let at_root = matches!(current_view, View::Albums | View::Playlists);
+    let on_playlists = current_view == View::Playlists;
+    let back_dest = history.0.read().last().cloned();
+    let returns_library = back_dest.as_ref().is_none_or(|v| *v == View::Albums);
+    let back_label = match back_dest {
+        None | Some(View::Albums) => "Albums",
+        Some(View::Playlists) => "Playlists",
+        _ => "Back",
+    };
     rsx! {
-        Toolbar { grow: true, away: !library_shown,
+        Toolbar { grow: true, away: !at_root,
             status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
-            LibraryTools {}
+            div { class: "view-switch", role: "tablist", aria_label: "Library view",
+                button {
+                    class: "view-tab",
+                    role: "tab",
+                    aria_selected: "{!on_playlists}",
+                    onclick: move |_| navigate(view, history, View::Albums),
+                    "Albums"
+                }
+                button {
+                    class: "view-tab",
+                    role: "tab",
+                    aria_selected: "{on_playlists}",
+                    onclick: move |_| navigate(view, history, View::Playlists),
+                    "Playlists"
+                }
+            }
+            if on_playlists {
+                crate::playlists::PlaylistTools {}
+            } else {
+                LibraryTools {}
+            }
             button { class: "back",
                 "data-returns-library": if returns_library { "true" } else { "false" },
                 onclick: move |_| { go_back(view, history); },
                 Svg { icon: Icon::Back }
-                if returns_library { "Albums" } else { "Back" }
+                "{back_label}"
             }
         }
     }
@@ -1180,7 +1212,7 @@ fn one_track(tracks: &[Track], i: usize, song: &Song, album: &str) -> Target {
     Target::Tracks {
         tracks: tracks.get(i).cloned().into_iter().collect(),
         name: song.title.clone(),
-        from: Some(crate::queue::InAlbum {
+        from: Some(crate::queue::PlayFrom::Album {
             album: album.to_owned(),
             index: i,
         }),
@@ -1191,7 +1223,7 @@ fn one_track(tracks: &[Track], i: usize, song: &Song, album: &str) -> Target {
 /// the library is synced; in the accent colour while offline, when it says
 /// what will play.
 #[component]
-fn SavedBadge() -> Element {
+pub(crate) fn SavedBadge() -> Element {
     rsx! {
         span { class: "saved-badge", title: "Saved on this computer",
             role: "img", aria_label: "Saved on this computer",
@@ -1313,6 +1345,32 @@ pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuff
             );
         }
         Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
+    }
+}
+
+/// Plays playlist `id`: in playlist order, or shuffled from anywhere in it.
+pub(crate) async fn play_playlist(client: Client, popups: Popups, id: String, shuffle: bool) {
+    let offline = try_consume_context::<Offline>().unwrap_or_default();
+    let server = try_consume_context::<Server>();
+    match load_playlist(&client, &offline, server, &id).await {
+        Ok(p) => {
+            if p.entry.is_empty() {
+                return;
+            }
+            let start = if shuffle {
+                (catalog::seed() % p.entry.len() as u64) as usize
+            } else {
+                0
+            };
+            crate::queues::play(
+                to_tracks(&client, &offline, &p.entry),
+                start,
+                Some(shuffle),
+                &p.playlist.name,
+                Some(format!("playlist:{}", p.playlist.id)),
+            );
+        }
+        Err(e) => show_popup(popups, Popup::load("Couldn't load this playlist", &e)),
     }
 }
 
@@ -1796,7 +1854,7 @@ pub(crate) async fn play_artist(
 
 /// What a page shows after its load failed (the popup explained why).
 #[component]
-fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
+pub(crate) fn LoadFailed(what: &'static str, on_retry: EventHandler<()>) -> Element {
     rsx! {
         div { class: "load-failed",
             p { class: "muted", "Couldn't load {what}." }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use library::Store;
 use player::Track;
-use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Song};
+use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Playlist, PlaylistWithSongs, Song};
 
 /// Downloads at once: bounds the load on the server, as a song can start a
 /// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
@@ -998,6 +998,126 @@ pub async fn load_album(
             };
             crate::favourites::note_album(&album);
             Ok(album)
+        }
+        Err(e) => {
+            if let Some(mut server) = server
+                && e.is_unreachable()
+            {
+                server.unreachable.set(true);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Saved playlists from the offline library, if any.
+pub async fn cached_playlists(offline: &Offline) -> Option<Vec<Playlist>> {
+    let store = offline.0.clone()?;
+    tokio::task::spawn_blocking(move || {
+        store
+            .playlists()
+            .inspect_err(|e| tracing::warn!("saved playlists: {e}"))
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Every playlist from the server (saving the listing), falling back to the
+/// saved list when the server can't be reached.
+pub async fn load_playlists(
+    client: &Client,
+    offline: &Offline,
+    server: Option<Server>,
+) -> Result<Vec<Playlist>, subsonic::Error> {
+    if server.is_some_and(|s| *s.unreachable.peek())
+        && let Some(saved) = cached_playlists(offline).await
+    {
+        return Ok(saved);
+    }
+    match client.playlists().await {
+        Ok(playlists) => {
+            if let Some(mut server) = server {
+                server.unreachable.set(false);
+            }
+            if let Some(store) = offline.0.clone() {
+                let to_save = playlists.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = store.save_playlists(&to_save) {
+                        tracing::warn!("couldn't save playlists: {e}");
+                    }
+                })
+                .await;
+            }
+            Ok(playlists)
+        }
+        Err(e) => {
+            if e.is_unreachable() {
+                if let Some(mut server) = server {
+                    server.unreachable.set(true);
+                }
+                if let Some(saved) = cached_playlists(offline).await {
+                    return Ok(saved);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// A playlist with its tracks: the saved copy (kept current by metadata sync
+/// and `load_playlists`), else from the server, saving it.
+pub async fn load_playlist(
+    client: &Client,
+    offline: &Offline,
+    server: Option<Server>,
+    id: &str,
+) -> Result<PlaylistWithSongs, subsonic::Error> {
+    if let Some(store) = offline.0.clone() {
+        let id_owned = id.to_owned();
+        let saved = tokio::task::spawn_blocking(move || {
+            store
+                .playlist(&id_owned)
+                .inspect_err(|e| tracing::warn!("saved playlist: {e}"))
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(playlist) = saved {
+            return Ok(playlist);
+        }
+    }
+    match client.playlist(id).await {
+        Ok(playlist) => {
+            if let Some(mut server) = server {
+                server.unreachable.set(false);
+            }
+            let playlist = match offline.0.clone() {
+                Some(store) => {
+                    let id_owned = id.to_owned();
+                    let fetched = playlist.clone();
+                    tokio::task::spawn_blocking(move || {
+                        match store
+                            .save_playlist(&fetched)
+                            .and_then(|()| store.playlist(&id_owned))
+                        {
+                            Ok(Some(saved)) => saved,
+                            Ok(None) => fetched,
+                            Err(e) => {
+                                tracing::warn!("couldn't save playlist: {e}");
+                                fetched
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or(playlist)
+                }
+                None => playlist,
+            };
+            Ok(playlist)
         }
         Err(e) => {
             if let Some(mut server) = server

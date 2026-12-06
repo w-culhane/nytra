@@ -189,9 +189,18 @@ input:focus-visible { outline: none; }
    (views.rs, ShellToolbar): away from the library (.away), only the way back,
    without the logo, the drag space after it. */
 .toolbar .library-tools { display: contents; }
-.toolbar:not(.away) .back, .toolbar.away .library-tools, .toolbar.away > .logo { display: none; }
+.toolbar:not(.away) .back, .toolbar.away .library-tools, .toolbar.away .view-switch, .toolbar.away > .logo { display: none; }
 .toolbar.away .tools.grow { flex: 0 1 auto; }
 .toolbar.away .tools.grow + .drag-space { display: block; }
+/* Segmented Albums / Playlists switch in the top-level toolbar. */
+.view-switch { flex: none; display: inline-flex; align-items: center; padding: 2px; gap: 2px;
+  background: var(--panel); border-radius: var(--r-control); }
+.view-tab { height: 24px; padding: 0 10px; border-radius: calc(var(--r-control) - 2px);
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; }
+.view-tab:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent);
+  filter: none; }
+.view-tab[aria-selected="true"] { background: var(--tile); color: var(--text); font-weight: 600; }
+.view-tab[aria-selected="true"]:hover:not(:disabled) { background: var(--tile); }
 /* The sync status's own space, the same width on every view, so Refresh and
    Settings never move; the pill sits at its right end, next to them. */
 .toolbar .status-slot { flex: none; width: 230px; height: 22px; display: flex; justify-content: flex-end;
@@ -518,6 +527,14 @@ input:focus-visible { outline: none; }
 .release-type.remix { --type: var(--type-remix); }
 .release-type.compilation { --type: var(--type-compilation); }
 .release-type.soundtrack { --type: var(--type-soundtrack); }
+.release-type.playlist { --type: var(--accent); }
+.playlists-page { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; }
+.playlist-comment { margin: 0; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.album-info .playlist-actions .enqueue-album { grid-column: 1 / -1; }
+.playlist-tracks col.num { width: 38px; }
+.playlist-tracks col.art-col { width: 48px; }
+.playlist-tracks col.artist { width: 20%; }
+.playlist-tracks col.album-col { width: 22%; }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 .album-artist { font-size: 17px; }
 .album-artist-link { height: auto; padding: 0; background: transparent; display: inline;

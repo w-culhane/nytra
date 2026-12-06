@@ -10,7 +10,7 @@ use player::{Command, Entry, EntryId, Place, PlayerHandle, Track};
 use subsonic::{Client, StarKind};
 
 use crate::icons::{Icon, Svg};
-use crate::offline::{Offline, Server, load_album, to_tracks};
+use crate::offline::{Offline, Server, load_album, load_playlist, to_tracks};
 use crate::queues::{QueueId, Queues};
 use crate::{NowPlaying, Popup, Popups, show_popup, use_player};
 
@@ -18,21 +18,23 @@ use crate::{NowPlaying, Popup, Popups, show_popup, use_player};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     /// Tracks already at hand, and what to call them in messages; `from`: the
-    /// one track's place in its album, for "Play from here".
+    /// one track's place in its album or playlist, for "Play from here".
     Tracks {
         tracks: Vec<Track>,
         name: String,
-        from: Option<InAlbum>,
+        from: Option<PlayFrom>,
     },
     /// An album, loaded when picked.
     Album { id: String, name: String },
+    /// A playlist, loaded when picked.
+    Playlist { id: String, name: String },
 }
 
-/// A track's place in its album: the album's id and the track's index in it.
+/// A track's place in its album or playlist, for "Play from here".
 #[derive(Debug, Clone, PartialEq)]
-pub struct InAlbum {
-    pub album: String,
-    pub index: usize,
+pub enum PlayFrom {
+    Album { album: String, index: usize },
+    Playlist { playlist: String, index: usize },
 }
 
 /// An open menu, at window coordinates. `picking`: showing the queues to add
@@ -116,6 +118,7 @@ pub async fn add(
 ) {
     let source = match &target {
         Target::Album { id, .. } => Some(format!("album:{id}")),
+        Target::Playlist { id, .. } => Some(format!("playlist:{id}")),
         Target::Tracks { .. } => None,
     };
     let (tracks, name) = match target {
@@ -127,6 +130,16 @@ pub async fn add(
                 Ok(a) => (to_tracks(&client, &offline, &a.song), name),
                 Err(e) => {
                     return show_popup(popups, Popup::load("Couldn't load this album", &e));
+                }
+            }
+        }
+        Target::Playlist { id, name } => {
+            let offline = try_consume_context::<Offline>().unwrap_or_default();
+            let server = try_consume_context::<Server>();
+            match load_playlist(&client, &offline, server, &id).await {
+                Ok(p) => (to_tracks(&client, &offline, &p.entry), name),
+                Err(e) => {
+                    return show_popup(popups, Popup::load("Couldn't load this playlist", &e));
                 }
             }
         }
@@ -188,19 +201,35 @@ pub fn enqueue(client: Client, target: Target) {
     ));
 }
 
-/// Plays a track's album from that track, as double-clicking it does.
-async fn play_from(client: Client, popups: Popups, at: InAlbum) {
+/// Plays a track's album or playlist from that track, as double-clicking it does.
+async fn play_from(client: Client, popups: Popups, at: PlayFrom) {
     let offline = try_consume_context::<Offline>().unwrap_or_default();
     let server = try_consume_context::<Server>();
-    match load_album(&client, &offline, server, &at.album).await {
-        Ok(a) => crate::queues::play(
-            to_tracks(&client, &offline, &a.song),
-            at.index,
-            None,
-            &a.album.name,
-            Some(format!("album:{}", a.album.id)),
-        ),
-        Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
+    match at {
+        PlayFrom::Album { album, index } => {
+            match load_album(&client, &offline, server, &album).await {
+                Ok(a) => crate::queues::play(
+                    to_tracks(&client, &offline, &a.song),
+                    index,
+                    None,
+                    &a.album.name,
+                    Some(format!("album:{}", a.album.id)),
+                ),
+                Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
+            }
+        }
+        PlayFrom::Playlist { playlist, index } => {
+            match load_playlist(&client, &offline, server, &playlist).await {
+                Ok(p) => crate::queues::play(
+                    to_tracks(&client, &offline, &p.entry),
+                    index,
+                    None,
+                    &p.playlist.name,
+                    Some(format!("playlist:{}", p.playlist.id)),
+                ),
+                Err(e) => show_popup(popups, Popup::load("Couldn't load this playlist", &e)),
+            }
+        }
     }
 }
 
@@ -254,9 +283,10 @@ pub fn MenuLayer() -> Element {
     else {
         return rsx! {};
     };
-    let (name, album, from) = match &target {
-        Target::Album { name, .. } => (name.clone(), true, false),
-        Target::Tracks { name, from, .. } => (name.clone(), false, from.is_some()),
+    let (name, collection, open_label, from) = match &target {
+        Target::Album { name, .. } => (name.clone(), true, "Open album", false),
+        Target::Playlist { name, .. } => (name.clone(), true, "Open playlist", false),
+        Target::Tracks { name, from, .. } => (name.clone(), false, "", from.is_some()),
     };
     // An album or one song can be a favourite.
     let favourite = match &target {
@@ -265,7 +295,7 @@ pub fn MenuLayer() -> Element {
             let song = &tracks[0].song;
             Some((StarKind::Song, song.id.clone(), song.album_id.clone()))
         }
-        Target::Tracks { .. } => None,
+        Target::Tracks { .. } | Target::Playlist { .. } => None,
     };
     let item = move |act: Act| {
         let (client, player, target) = (client.clone(), player.clone(), target.clone());
@@ -279,8 +309,14 @@ pub fn MenuLayer() -> Element {
                 (Act::Play { shuffle }, Target::Album { id, .. }) => {
                     spawn(crate::views::play_album(client, popups, id, shuffle));
                 }
+                (Act::Play { shuffle }, Target::Playlist { id, .. }) => {
+                    spawn(crate::views::play_playlist(client, popups, id, shuffle));
+                }
                 (Act::Open, Target::Album { id, .. }) => {
                     crate::navigate(view, history, crate::View::Album(id));
+                }
+                (Act::Open, Target::Playlist { id, .. }) => {
+                    crate::navigate(view, history, crate::View::Playlist(id));
                 }
                 (Act::PlayFrom, Target::Tracks { from: Some(at), .. }) => {
                     spawn(play_from(client, popups, at));
@@ -302,7 +338,7 @@ pub fn MenuLayer() -> Element {
     // Rows and separators, for the height.
     let (items, seps) = if picking {
         (rows.len() + 2, 1)
-    } else if album {
+    } else if collection {
         (7, 1)
     } else if from {
         (5, 1)
@@ -366,7 +402,7 @@ pub fn MenuLayer() -> Element {
                 }
             } else {
                 div { class: "menu-label muted", title: "{name}", "{name}" }
-                if album {
+                if collection {
                     button { class: "menu-item play-item", role: "menuitem",
                         onmounted: focus,
                         onclick: item(Act::Play { shuffle: false }),
@@ -380,7 +416,7 @@ pub fn MenuLayer() -> Element {
                     }
                     button { class: "menu-item open-item", role: "menuitem",
                         onclick: item(Act::Open),
-                        span { class: "menu-item-text", "Open album" }
+                        span { class: "menu-item-text", "{open_label}" }
                         span { class: "menu-item-key", "Enter" }
                     }
                     div { class: "menu-sep", role: "separator" }
@@ -395,7 +431,7 @@ pub fn MenuLayer() -> Element {
                 }
                 button { class: "menu-item play-next-item", role: "menuitem",
                     onmounted: move |e| async move {
-                        if !album && !from {
+                        if !collection && !from {
                             focus(e).await;
                         }
                     },

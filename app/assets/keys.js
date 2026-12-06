@@ -20,12 +20,12 @@
   const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r', 'j', 'n']);
   const NAV = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
     'Home', 'End', 'PageUp', 'PageDown']);
-  const G_CHORDS = new Set(['l', 'a', 'r', 's', 'q', 'n']);
+  const G_CHORDS = new Set(['l', 'p', 'a', 'r', 's', 'q', 'n']);
   const GG_MS = 800;
   const TEXT = 'textarea, select, [contenteditable=""], [contenteditable="true"], '
     + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
   const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
-  const ITEM = '.grid .card[data-album], .artist-grid .card[data-album], .tracks tr[data-track]';
+  const ITEM = '.grid .card[data-album], .artist-grid .card[data-album], .playlist-grid .card[data-playlist], .tracks tr[data-track]';
   const CARD = '.library:not(.away) .grid .card[data-index]';
   const SONG = '.queue-panel .queue-row[data-entry]';
   const UPNEXT = '.np-view .np-view-next-row[data-entry]';
@@ -411,6 +411,7 @@
           ctrl: false, alt: false, shift: false, meta: false,
           repeat: false, editing, search, control, overlay,
           album: t.closest('.card[data-album]')?.dataset.album ?? null,
+          playlist: t.closest('.card[data-playlist]')?.dataset.playlist ?? null,
           track: track ? Number(track.dataset.track) : null,
           entry: song ? Number(song.dataset.entry) : null,
           up_next: upNext ? Number(upNext.dataset.entry) : null,
@@ -427,7 +428,9 @@
       const inNp = !!document.querySelector('.np-view');
       const inQueue = !inNp && !!t.closest(SONG);
       const onGrid = !inNp && !inQueue
-        && (!!document.querySelector(CARD) || !!document.querySelector('.artist-grid .card[data-album]'));
+        && (!!document.querySelector(CARD)
+          || !!document.querySelector('.artist-grid .card[data-album]')
+          || !!document.querySelector('.playlist-grid .card[data-playlist]'));
       if (plain && (key === 'j' || key === 'ArrowDown')) return void keys.nav('down');
       if (plain && (key === 'k' || key === 'ArrowUp')) return void keys.nav('up');
       if (plain && key === 'Home') return void keys.nav('first');
@@ -460,6 +463,7 @@
       key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
       repeat: e.repeat, editing, search, control, overlay,
       album: t.closest('.card[data-album]')?.dataset.album ?? null,
+      playlist: t.closest('.card[data-playlist]')?.dataset.playlist ?? null,
       track: track ? Number(track.dataset.track) : null,
       entry: song ? Number(song.dataset.entry) : null,
       up_next: upNext ? Number(upNext.dataset.entry) : null,
