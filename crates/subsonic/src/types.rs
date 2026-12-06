@@ -324,3 +324,13 @@ pub(crate) struct Starred2 {
     #[serde(default)]
     pub song: Vec<Song>,
 }
+
+/// Changes to apply with [`crate::Client::update_playlist`].
+#[derive(Debug, Default, Clone)]
+pub struct PlaylistUpdate<'a> {
+    pub name: Option<&'a str>,
+    pub comment: Option<&'a str>,
+    pub public: Option<bool>,
+    pub song_ids_to_add: &'a [String],
+    pub song_indices_to_remove: &'a [usize],
+}

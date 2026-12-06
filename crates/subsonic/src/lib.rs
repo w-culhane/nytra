@@ -272,6 +272,49 @@ impl Client {
         Ok(serde_json::from_value(payload)?)
     }
 
+    /// Calls `endpoint` with `POST` (`application/x-www-form-urlencoded`), used
+    /// for playlist mutations that can carry many `songId` parameters.
+    pub async fn post<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        field: Option<&'static str>,
+        params: &[(&str, &str)],
+    ) -> Result<T> {
+        let mut url = self.base.clone();
+        url.path_segments_mut()
+            .expect("base is hierarchical")
+            .push(endpoint);
+        let mut form = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in &self.auth {
+            form.append_pair(k, v);
+        }
+        for (k, v) in params {
+            form.append_pair(k, v);
+        }
+        let body: serde_json::Value = self
+            .http
+            .post(url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(form.finish())
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let mut resp = unwrap_envelope(body)?;
+        let payload = match field {
+            Some(f) => resp
+                .get_mut(f)
+                .map(serde_json::Value::take)
+                .ok_or(Error::MissingField(f))?,
+            None => serde_json::Value::Null,
+        };
+        Ok(serde_json::from_value(payload)?)
+    }
+
     // ---- Typed endpoints -------------------------------------------------
 
     pub async fn ping(&self) -> Result<()> {
@@ -301,6 +344,87 @@ impl Client {
     pub async fn playlist(&self, id: &str) -> Result<PlaylistWithSongs> {
         self.call("getPlaylist", Some("playlist"), &[("id", id)])
             .await
+    }
+
+    /// Creates a new playlist on the server, optionally seeded with `song_ids`.
+    pub async fn create_playlist(
+        &self,
+        name: &str,
+        song_ids: &[String],
+    ) -> Result<Option<PlaylistWithSongs>> {
+        let mut params: Vec<(&str, &str)> = Vec::with_capacity(1 + song_ids.len());
+        params.push(("name", name));
+        for id in song_ids {
+            params.push(("songId", id.as_str()));
+        }
+        match self
+            .post::<PlaylistWithSongs>("createPlaylist", Some("playlist"), &params)
+            .await
+        {
+            Ok(pl) => Ok(Some(pl)),
+            Err(Error::MissingField("playlist")) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Replaces the entire track list of `playlist_id` with `song_ids` in order
+    /// (Subsonic's `createPlaylist` with `playlistId`; used for reordering).
+    pub async fn replace_playlist_songs(
+        &self,
+        playlist_id: &str,
+        song_ids: &[String],
+    ) -> Result<Option<PlaylistWithSongs>> {
+        let mut params: Vec<(&str, &str)> = Vec::with_capacity(1 + song_ids.len());
+        params.push(("playlistId", playlist_id));
+        for id in song_ids {
+            params.push(("songId", id.as_str()));
+        }
+        match self
+            .post::<PlaylistWithSongs>("createPlaylist", Some("playlist"), &params)
+            .await
+        {
+            Ok(pl) => Ok(Some(pl)),
+            Err(Error::MissingField("playlist")) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Updates a playlist's metadata and/or adds or removes songs.
+    pub async fn update_playlist(
+        &self,
+        playlist_id: &str,
+        update: &PlaylistUpdate<'_>,
+    ) -> Result<()> {
+        let index_strings: Vec<String> = update
+            .song_indices_to_remove
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut params: Vec<(&str, &str)> = vec![("playlistId", playlist_id)];
+        if let Some(name) = update.name {
+            params.push(("name", name));
+        }
+        if let Some(comment) = update.comment {
+            params.push(("comment", comment));
+        }
+        if let Some(public) = update.public {
+            params.push(("public", if public { "true" } else { "false" }));
+        }
+        for id in update.song_ids_to_add {
+            params.push(("songIdToAdd", id.as_str()));
+        }
+        for idx in &index_strings {
+            params.push(("songIndexToRemove", idx.as_str()));
+        }
+        self.post::<serde_json::Value>("updatePlaylist", None, &params)
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_playlist(&self, id: &str) -> Result<()> {
+        self.call::<serde_json::Value>("deletePlaylist", None, &[("id", id)])
+            .await
+            .map(drop)
     }
 
     pub async fn starred_songs(&self) -> Result<Vec<Song>> {

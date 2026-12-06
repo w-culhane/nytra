@@ -942,6 +942,16 @@ impl Store {
         Ok(())
     }
 
+    /// Removes a playlist and its cached entries from the offline library.
+    pub fn delete_playlist(&self, id: &str) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM playlist_song WHERE playlist_id = ?1", [id])?;
+        tx.execute("DELETE FROM playlist WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// IDs of playlists in `playlists` whose entries aren't saved yet or whose
     /// `changed` timestamp / `song_count` differs from what's saved.
     pub fn stale_playlist_ids(&self, playlists: &[Playlist]) -> Result<Vec<String>> {
