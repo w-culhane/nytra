@@ -65,7 +65,15 @@ username = "me"
 [offline]
 kbps = 128           # bitrate of downloaded Opus files: 96, 128 or 192
 auto_sync = true     # keep the offline library in step with the server
+
+[playback]
+replay_gain = "auto"                 # auto, album, track or off
+replay_gain_preamp_db = 0.0          # added to the tagged gain, -12 to 12
+replay_gain_prevent_clipping = true  # hold the gain back when a peak would clip
 ```
+
+`auto` uses album gain while the queue is one unshuffled album and track gain
+otherwise.
 
 The offline library lives in `~/.local/share/nytra/`. Downloads are started
 and removed from Settings.

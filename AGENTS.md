@@ -61,9 +61,11 @@ nix flake check
   integration, config, keyring, and smoke tests.
 - **Configuration, state & XDG paths:**
   - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional
-    declarative account (`[account]`: `server`, `username`) and `[offline]`
-    settings (`kbps`: 96, 128, or 192; `auto_sync`). Never store passwords or
-    auth tokens here.
+    declarative account (`[account]`: `server`, `username`), `[offline]`
+    settings (`kbps`: 96, 128, or 192; `auto_sync`), and `[playback]`
+    ReplayGain settings (`replay_gain`: auto, album, track, or off;
+    `replay_gain_preamp_db`; `replay_gain_prevent_clipping`). Never store
+    passwords or auth tokens here.
   - System keyring via `oo7` (`app/src/account.rs`) — Stores the Subsonic
     `salt:token` secret (never the plaintext password). Keep tokens out of
     `Debug` output, logs, and errors (`subsonic::SavedLogin`, `subsonic::Client`,
