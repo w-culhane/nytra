@@ -22,6 +22,15 @@ pub fn release_label(album: &Album) -> Option<&'static str> {
     })
 }
 
+/// Whether the server marks this release as a remix release (`releaseTypes`
+/// contains `"remix"`).
+pub fn is_remix(album: &Album) -> bool {
+    album
+        .release_types
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case("remix"))
+}
+
 /// All the album's genres from the OpenSubsonic list, or the single classic
 /// genre when the server sends no list.
 pub fn genres(album: &Album) -> Vec<&str> {

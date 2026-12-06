@@ -152,7 +152,24 @@ pub fn guest_credits(song: &Song, album: &Album) -> Option<Vec<CreditPart>> {
     Some(credits(Some(&guest_text), None, None, &guest_refs))
 }
 
-/// Sorts "Appears on" albums newest first.
+/// Credited remixers on a song (from OpenSubsonic `contributors` with role
+/// `"remixer"`), formatted as `"remix by …"` with clickable artist links.
+pub fn remixer_credits(song: &Song) -> Option<Vec<CreditPart>> {
+    let mut remixers: Vec<ArtistRef> = Vec::new();
+    for c in &song.contributors {
+        if c.role.eq_ignore_ascii_case("remixer") && !remixers.iter().any(|r| r.id == c.artist.id) {
+            remixers.push(c.artist.clone());
+        }
+    }
+    if remixers.is_empty() {
+        return None;
+    }
+    let mut parts = vec![CreditPart::Text("remix by ".to_owned())];
+    parts.extend(credits(None, None, None, &remixers));
+    Some(parts)
+}
+
+/// Sorts auxiliary album lists ("Remixed", "Appears on") newest first.
 pub fn sort_appearances(albums: &[Album]) -> Vec<&Album> {
     let mut list: Vec<&Album> = albums.iter().collect();
     list.sort_by(|a, b| newest_first(a, b));
@@ -170,6 +187,7 @@ enum Group {
     Albums,
     Eps,
     Singles,
+    Remixes,
     Compilations,
     Soundtracks,
     Other,
@@ -177,6 +195,9 @@ enum Group {
 
 impl Group {
     fn of(album: &Album) -> Self {
+        if album::is_remix(album) {
+            return Self::Remixes;
+        }
         match album::release_label(album) {
             Some("Album") => Self::Albums,
             Some("EP") => Self::Eps,
@@ -192,6 +213,7 @@ impl Group {
             Self::Albums => "Albums",
             Self::Eps => "EPs",
             Self::Singles => "Singles",
+            Self::Remixes => "Remixes",
             Self::Compilations => "Compilations",
             Self::Soundtracks => "Soundtracks",
             // Servers without OpenSubsonic releaseTypes leave every release untyped.
@@ -319,11 +341,15 @@ mod tests {
             make_album("New LP", Some(2024), &["album"], &[]),
             make_album("Undated LP", None, &["album"], &[]),
             make_album("An EP", Some(2022), &["ep"], &[]),
+            make_album("Remix LP", Some(2021), &["album", "remix"], &[]),
             make_album("Best Of", Some(2023), &["album", "compilation"], &[]),
         ];
         let secs = sections(&albums);
         let headings: Vec<_> = secs.iter().map(|s| s.heading).collect();
-        assert_eq!(headings, ["Albums", "EPs", "Singles", "Compilations"]);
+        assert_eq!(
+            headings,
+            ["Albums", "EPs", "Singles", "Remixes", "Compilations"]
+        );
         let lp_names: Vec<_> = secs[0].albums.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(lp_names, ["New LP", "Old LP", "Undated LP"]);
     }
@@ -429,6 +455,29 @@ mod tests {
                 CreditPart::Artist {
                     id: "ar-kai".into(),
                     name: "Kai".into(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn formats_remixer_contributors() {
+        let song: Song = serde_json::from_value(json!({
+            "id": "s1",
+            "title": "C O S M (Daniel Avery remix)",
+            "contributors": [
+                { "role": "producer", "artist": { "id": "p1", "name": "Prod" } },
+                { "role": "remixer", "artist": { "id": "r1", "name": "Daniel Avery" } }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            remixer_credits(&song),
+            Some(vec![
+                CreditPart::Text("remix by ".into()),
+                CreditPart::Artist {
+                    id: "r1".into(),
+                    name: "Daniel Avery".into(),
                 },
             ])
         );

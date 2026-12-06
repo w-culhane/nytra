@@ -1210,6 +1210,15 @@ fn TrackRow(
                         }
                     }
                 }
+                if let Some(remixer) = artist::remixer_credits(&song) {
+                    span { class: "guest muted",
+                        ArtistCredits {
+                            parts: remixer,
+                            class: "row-artist",
+                            stop_double_click: true,
+                        }
+                    }
+                }
             }
             if artist_column {
                 td { class: "muted artist",
@@ -1301,6 +1310,7 @@ fn ArtistDetail(id: String) -> Element {
 
     let offline_now = (server.unreachable)();
     let sections = artist::sections(&a.album);
+    let remixed = artist::sort_appearances(&data.remixes);
     let appearances = artist::sort_appearances(&data.appears_on);
     let ordered_ids: Vec<String> = sections
         .iter()
@@ -1317,6 +1327,7 @@ fn ArtistDetail(id: String) -> Element {
                 .flat_map(|s| &s.albums)
                 .find_map(|alb| alb.cover_art.clone())
         })
+        .or_else(|| remixed.iter().find_map(|alb| alb.cover_art.clone()))
         .or_else(|| appearances.iter().find_map(|alb| alb.cover_art.clone()));
     let summary = artist::summary(&a.album);
     let genres = artist::genres(&a.album, 5);
@@ -1378,7 +1389,7 @@ fn ArtistDetail(id: String) -> Element {
                     }
                 }
             }
-            if sections.is_empty() && appearances.is_empty() {
+            if sections.is_empty() && remixed.is_empty() && appearances.is_empty() {
                 p { class: "empty muted", "No releases in your library." }
             } else {
                 div { class: "artist-sections",
@@ -1404,6 +1415,38 @@ fn ArtistDetail(id: String) -> Element {
                                                 id: alb.id.clone(),
                                                 name: alb.name.clone(),
                                                 year: album::year(alb),
+                                                cover: alb.cover_art.clone(),
+                                                starred: starred.albums.contains(&alb.id),
+                                                saved: saved.contains(&alb.id),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !remixed.is_empty() {
+                        section { class: "artist-section",
+                            h2 { class: "artist-section-heading",
+                                "Remixed"
+                                span { class: "muted artist-section-count", "{remixed.len()}" }
+                            }
+                            div { class: "artist-grid", class: if offline_now { "offline" },
+                                for alb in remixed {
+                                    {
+                                        let idx = card_index;
+                                        card_index += 1;
+                                        rsx! {
+                                            AlbumCard {
+                                                key: "{alb.id}",
+                                                index: idx,
+                                                overlays: hovered.read().as_ref() == Some(&alb.id)
+                                                    || focused.read().as_ref() == Some(&alb.id),
+                                                hovered,
+                                                focused,
+                                                id: alb.id.clone(),
+                                                name: alb.name.clone(),
+                                                credits: artist::album_credits(alb),
                                                 cover: alb.cover_art.clone(),
                                                 starred: starred.albums.contains(&alb.id),
                                                 saved: saved.contains(&alb.id),

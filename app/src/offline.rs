@@ -1010,11 +1010,13 @@ pub async fn load_album(
     }
 }
 
-/// Everything shown on an artist page: the artist with their own releases, plus
-/// albums by other artists where they are credited on at least one track.
+/// Everything shown on an artist page: the artist with their own releases,
+/// releases by other artists they remixed, and albums where they are credited
+/// on at least one track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtistPageData {
     pub artist: ArtistWithAlbums,
+    pub remixes: Vec<subsonic::Album>,
     pub appears_on: Vec<subsonic::Album>,
 }
 
@@ -1027,6 +1029,15 @@ pub async fn load_artist(
     server: Option<Server>,
     id: &str,
 ) -> Result<ArtistPageData, subsonic::Error> {
+    let remixes = |store: Option<&Store>| {
+        store
+            .and_then(|s| {
+                s.artist_remixes(id)
+                    .inspect_err(|e| tracing::warn!("artist remixes: {e}"))
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
     let appearances = |store: Option<&Store>| {
         store
             .and_then(|s| {
@@ -1044,6 +1055,7 @@ pub async fn load_artist(
     }) {
         return Ok(ArtistPageData {
             artist,
+            remixes: remixes(offline.store()),
             appears_on: appearances(offline.store()),
         });
     }
@@ -1066,6 +1078,7 @@ pub async fn load_artist(
             crate::favourites::note_artist(&artist.artist);
             Ok(ArtistPageData {
                 artist,
+                remixes: remixes(offline.store()),
                 appears_on: appearances(offline.store()),
             })
         }
@@ -1083,6 +1096,7 @@ pub async fn load_artist(
             }) {
                 return Ok(ArtistPageData {
                     artist: fallback,
+                    remixes: remixes(offline.store()),
                     appears_on: appearances(offline.store()),
                 });
             }
