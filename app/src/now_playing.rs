@@ -57,19 +57,36 @@ pub fn use_cover_prefetch(client: Client, offline: Offline) {
 #[derive(Clone, Copy)]
 pub struct NowPlayingOpen(pub Signal<bool>);
 
-/// The entries after the current one, in play order (wrapping to the start
-/// when repeating the queue).
-pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
+/// Maximum "Up next" rows rendered in the Now Playing view so large queues
+/// (such as a Favourites playlist) toggle open and closed instantaneously.
+const UP_NEXT_LIMIT: usize = 50;
+
+/// Up to [`UP_NEXT_LIMIT`] entries after the current one, in play order
+/// (wrapping to the start when repeating the queue), plus how many more follow.
+pub(crate) fn up_next_window(queue: &player::Queue) -> (Vec<Entry>, usize) {
     let entries = queue.entries();
     let Some(cur) = queue.current_index() else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let after = entries[cur + 1..].iter();
     let wrapped = (queue.repeat() == Repeat::All).then(|| entries[..cur].iter());
-    after
+    let total = entries.len() - cur - 1
+        + if queue.repeat() == Repeat::All {
+            cur
+        } else {
+            0
+        };
+    let shown: Vec<Entry> = after
         .chain(wrapped.into_iter().flatten())
+        .take(UP_NEXT_LIMIT)
         .cloned()
-        .collect()
+        .collect();
+    let more = total.saturating_sub(shown.len());
+    (shown, more)
+}
+
+pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
+    up_next_window(queue).0
 }
 
 /// A title up to its last word, and that word: the heart is kept with it.
@@ -127,7 +144,7 @@ pub fn NowPlayingView() -> Element {
     };
     let song = t.song;
     let (title_head, title_last) = split_last_word(&song.title);
-    let next = up_next(&queue);
+    let (next, more_in_queue) = up_next_window(&queue);
     let window = dioxus::desktop::use_window();
     let (w_drag, w_dbl) = (window.clone(), window);
 
@@ -242,6 +259,11 @@ pub fn NowPlayingView() -> Element {
                                             div { class: "muted", {e.track.song.artist.clone().unwrap_or_default()} }
                                         }
                                         span { class: "muted dur", {fmt_duration(e.track.song.duration.unwrap_or(0))} }
+                                    }
+                                }
+                                if more_in_queue > 0 {
+                                    li { class: "np-view-next-more muted",
+                                        "+{crate::views::count(more_in_queue)} more in queue"
                                     }
                                 }
                             }

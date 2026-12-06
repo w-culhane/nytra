@@ -587,15 +587,65 @@ struct PlaylistDrag {
     moved: bool,
 }
 
+/// Fixed row height (px) for the virtualized playlist track list (matches main.css).
+const PLAYLIST_ROW_H: usize = 44;
+/// Initial visible window before the scroll listener reports the exact viewport.
+const INITIAL_WINDOW: (usize, usize) = (0, 60);
+
+/// Listens for scroll/resize on `.playlist-tracks-pane` and reports `(first, end)`
+/// row indices whenever the visible window moves by a step.
+async fn listen_playlist_window(mut window: Signal<(usize, usize)>) {
+    let mut eval = dioxus::document::eval(
+        r#"
+        const ROW_H = 44, OVERSCAN = 18, STEP = 6;
+        let sent = null, el = null, ro = null;
+        const report = () => {
+            if (!el) return;
+            const topRow = Math.floor(el.scrollTop / ROW_H);
+            const vis = Math.max(10, Math.ceil(el.clientHeight / ROW_H));
+            const first = Math.max(0, Math.floor(topRow / STEP) * STEP - OVERSCAN);
+            const end = Math.ceil((topRow + vis + OVERSCAN) / STEP) * STEP;
+            if (!sent || sent[0] !== first || sent[1] !== end) {
+                sent = [first, end];
+                dioxus.send(sent);
+            }
+        };
+        const attach = () => {
+            const next = document.querySelector('.playlist-tracks-pane');
+            if (next === el) return;
+            if (el) el.removeEventListener('scroll', report);
+            if (ro) ro.disconnect();
+            el = next;
+            if (el) {
+                el.addEventListener('scroll', report, { passive: true });
+                ro = new ResizeObserver(report);
+                ro.observe(el);
+                report();
+            }
+        };
+        const mo = new MutationObserver(attach);
+        mo.observe(document.documentElement, { subtree: true, childList: true });
+        attach();
+        await new Promise(() => {});
+        "#,
+    );
+    while let Ok(w) = eval.recv::<(usize, usize)>().await {
+        if *window.peek() != w {
+            window.set(w);
+        }
+    }
+}
+
 /// Detail page for a single playlist (or the virtual Favourites playlist):
-/// cover & metadata on the left, track list on the right.
+/// cover & metadata on the left, virtualized track list on the right.
 #[component]
 pub fn PlaylistDetail(id: PlaylistId) -> Element {
     let client = use_client();
     let view = use_context::<Signal<View>>();
     let history = use_context::<NavHistory>();
     let now_playing = use_context::<Signal<NowPlaying>>();
-    let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
+    // Memoize the playing song id so Loading/Playing/Paused transitions don't re-render rows.
+    let playing_id = use_memo(move || now_playing.read().track.as_ref().map(|t| t.song.id.clone()));
     let menus = use_menus();
     let popups = use_context::<Popups>();
     let toasts = use_context::<Toasts>();
@@ -608,6 +658,8 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
     let is_favourites = id == PlaylistId::Favourites;
     let mut drag = use_signal(|| None::<PlaylistDrag>);
     let mut optimistic = use_signal(|| None::<Vec<Song>>);
+    let window = use_signal(|| INITIAL_WINDOW);
+    use_hook(|| spawn(listen_playlist_window(window)));
 
     let mut loaded = use_resource({
         let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
@@ -633,14 +685,19 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
         }
     });
 
-    let local_uris = use_memo({
+    let local_uris = use_resource({
         let offline = offline.clone();
         move || {
             let _ = (sync.saved)();
-            offline
-                .store()
-                .and_then(|store| store.local_uris().ok())
-                .map(std::sync::Arc::new)
+            let store = offline.0.clone();
+            async move {
+                let store = store?;
+                tokio::task::spawn_blocking(move || store.local_uris().ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(std::sync::Arc::new)
+            }
         }
     });
 
@@ -655,12 +712,14 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
 
     let opt_entries = optimistic();
     let entries: &[Song] = opt_entries.as_deref().unwrap_or(&p.entry);
-    let uri_map = local_uris.read();
+    let uri_binding = local_uris.read();
+    let uri_map = uri_binding.as_ref().and_then(|u| u.as_ref());
     let files: Vec<Option<String>> = entries
         .iter()
-        .map(|s| uri_map.as_ref().and_then(|m| m.get(&s.id).cloned()))
+        .map(|s| uri_map.and_then(|m| m.get(&s.id).cloned()))
         .collect();
     let tracks = std::sync::Arc::new(tracks_from(&client, entries, &files));
+    let playing_now = playing_id();
     let offline_now = (server.unreachable)();
     let editable = !is_favourites && can_edit(&p.playlist, &client.login().username);
     let can_mutate = editable && !offline_now;
@@ -868,7 +927,7 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
                 }
             }
             section {
-                class: "panel album-tracks",
+                class: "panel album-tracks playlist-tracks-pane",
                 class: if dragging.is_some() { "dragging" },
                 onmouseup: drop_drag,
                 onmouseleave: move |_| {
@@ -885,187 +944,187 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
                         }
                     }
                 } else {
-                    table {
-                        class: "tracks remix-tracks playlist-tracks",
-                        class: if offline_now { "offline" },
-                        class: if can_mutate { "editable" },
-                        colgroup {
-                            if can_mutate { col { class: "grip-col" } }
-                            col { class: "num" }
-                            col { class: "art-col" }
-                            col { class: "title" }
-                            col { class: "artist" }
-                            col { class: "album-col" }
-                            col { class: "fav" }
-                            col { class: "saved" }
-                            col { class: "dur" }
-                            if can_mutate { col { class: "remove-col" } }
-                        }
-                        for (i, s) in entries.iter().enumerate() {
-                            {
-                                let is_saved = files.get(i).is_some_and(Option::is_some);
-                                let unavailable = offline_now && !is_saved;
-                                let is_playing = playing_id.as_deref() == Some(s.id.as_str());
-                                let target = one_playlist_track(&tracks, i, s, &id);
-                                let (title_parts, extra_remixer) = artist::title_with_remixers(s);
-                                let album_id = s.album_id.clone();
-                                let album_name = s.album.clone().unwrap_or_default();
-                                let row_drag_class = match dragging {
-                                    Some(d) if d.from == i => "dragged",
-                                    Some(d) if d.to == i && d.to < d.from => "drop-above",
-                                    Some(d) if d.to == i && d.to > d.from => "drop-below",
-                                    _ => "",
-                                };
-                                rsx! {
-                                    tr {
-                                        key: "{i}-{s.id}",
-                                        class: "{row_drag_class}",
-                                        class: if is_playing { "playing" },
-                                        class: if unavailable { "unavailable" },
-                                        tabindex: "-1",
-                                        "data-track": "{i}",
-                                        title: if unavailable { "Not synced yet: can't play while offline" },
-                                        onmousedown: move |e: MouseEvent| {
-                                            if can_mutate && e.trigger_button() == Some(MouseButton::Primary) {
-                                                drag.set(Some(PlaylistDrag { from: i, to: i, moved: false }));
-                                            }
-                                        },
-                                        onmouseenter: move |_| {
-                                            if let Some(mut d) = drag() {
-                                                d.to = i;
-                                                d.moved |= d.to != d.from;
-                                                drag.set(Some(d));
-                                            }
-                                        },
-                                        ondoubleclick: {
-                                            let play_from = play_from.clone();
-                                            move |_| play_from(i)
-                                        },
-                                        oncontextmenu: {
-                                            let target = target.clone();
-                                            move |e: MouseEvent| menus.open(&e, target.clone())
-                                        },
-                                        if can_mutate {
-                                            td { class: "grip-cell",
-                                                span { class: "grip", title: "Drag to reorder",
-                                                    Svg { icon: Icon::Grip }
-                                                }
-                                            }
-                                        }
-                                        td { class: "num",
-                                            span { class: "n", "{i + 1}" }
-                                            button { class: "row-play", title: "Play",
-                                                onmousedown: |e| e.stop_propagation(),
-                                                onclick: {
+                    {
+                        let (win_first, win_end) = window();
+                        let total = entries.len();
+                        let first = win_first.min(total);
+                        let end = win_end.min(total);
+                        let pad_top = first * PLAYLIST_ROW_H;
+                        let pad_bot = (total - end) * PLAYLIST_ROW_H;
+                        rsx! {
+                            ol {
+                                class: "tracks playlist-list",
+                                class: if offline_now { "offline" },
+                                class: if can_mutate { "editable" },
+                                style: "padding-top: {pad_top}px; padding-bottom: {pad_bot}px;",
+                                for i in first..end {
+                                    {
+                                        let s = &entries[i];
+                                        let is_saved = files.get(i).is_some_and(Option::is_some);
+                                        let unavailable = offline_now && !is_saved;
+                                        let is_playing = playing_now.as_deref() == Some(s.id.as_str());
+                                        let target = one_playlist_track(&tracks, i, s, &id);
+                                        let (title_parts, extra_remixer) = artist::title_with_remixers(s);
+                                        let album_id = s.album_id.clone();
+                                        let album_name = s.album.clone().unwrap_or_default();
+                                        let row_drag_class = match dragging {
+                                            Some(d) if d.from == i => "dragged",
+                                            Some(d) if d.to == i && d.to < d.from => "drop-above",
+                                            Some(d) if d.to == i && d.to > d.from => "drop-below",
+                                            _ => "",
+                                        };
+                                        rsx! {
+                                            li {
+                                                key: "{i}-{s.id}",
+                                                class: "playlist-row {row_drag_class}",
+                                                class: if is_playing { "playing" },
+                                                class: if unavailable { "unavailable" },
+                                                tabindex: "-1",
+                                                "data-track": "{i}",
+                                                title: if unavailable { "Not synced yet: can't play while offline" },
+                                                onmousedown: move |e: MouseEvent| {
+                                                    if can_mutate && e.trigger_button() == Some(MouseButton::Primary) {
+                                                        drag.set(Some(PlaylistDrag { from: i, to: i, moved: false }));
+                                                    }
+                                                },
+                                                onmouseenter: move |_| {
+                                                    if let Some(mut d) = drag() {
+                                                        d.to = i;
+                                                        d.moved |= d.to != d.from;
+                                                        drag.set(Some(d));
+                                                    }
+                                                },
+                                                ondoubleclick: {
                                                     let play_from = play_from.clone();
                                                     move |_| play_from(i)
                                                 },
-                                                Svg { icon: Icon::Play }
-                                            }
-                                        }
-                                        td { class: "art-cell",
-                                            div { class: "remix-art",
-                                                Cover {
-                                                    cover: s.cover_art.clone(),
-                                                    size: 96,
-                                                    album: s.album_id.clone(),
+                                                oncontextmenu: {
+                                                    let target = target.clone();
+                                                    move |e: MouseEvent| menus.open(&e, target.clone())
+                                                },
+                                                if can_mutate {
+                                                    div { class: "pl-cell grip-cell",
+                                                        span { class: "grip", title: "Drag to reorder",
+                                                            Svg { icon: Icon::Grip }
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        td { class: "title",
-                                            ArtistCredits {
-                                                parts: title_parts,
-                                                class: "title-artist",
-                                                stop_double_click: true,
-                                            }
-                                            if let Some(remixer) = extra_remixer {
-                                                span { class: "guest muted",
+                                                div { class: "pl-cell num",
+                                                    span { class: "n", "{i + 1}" }
+                                                    button { class: "row-play", title: "Play",
+                                                        onmousedown: |e| e.stop_propagation(),
+                                                        onclick: {
+                                                            let play_from = play_from.clone();
+                                                            move |_| play_from(i)
+                                                        },
+                                                        Svg { icon: Icon::Play }
+                                                    }
+                                                }
+                                                div { class: "pl-cell art-cell",
+                                                    div { class: "remix-art",
+                                                        Cover {
+                                                            cover: s.cover_art.clone(),
+                                                            size: 96,
+                                                            album: s.album_id.clone(),
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "pl-cell title",
                                                     ArtistCredits {
-                                                        parts: remixer,
+                                                        parts: title_parts,
+                                                        class: "title-artist",
+                                                        stop_double_click: true,
+                                                    }
+                                                    if let Some(remixer) = extra_remixer {
+                                                        span { class: "guest muted",
+                                                            ArtistCredits {
+                                                                parts: remixer,
+                                                                class: "row-artist",
+                                                                stop_double_click: true,
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "pl-cell muted artist",
+                                                    ArtistCredits {
+                                                        parts: artist::song_credits(s),
                                                         class: "row-artist",
                                                         stop_double_click: true,
                                                     }
                                                 }
-                                            }
-                                        }
-                                        td { class: "muted artist",
-                                            ArtistCredits {
-                                                parts: artist::song_credits(s),
-                                                class: "row-artist",
-                                                stop_double_click: true,
-                                            }
-                                        }
-                                        td { class: "muted album-col",
-                                            if let Some(alb_id) = album_id {
-                                                button {
-                                                    class: "link row-artist",
-                                                    title: "Open {album_name}",
-                                                    onmousedown: |e| e.stop_propagation(),
-                                                    ondoubleclick: |e| e.stop_propagation(),
-                                                    onclick: move |e: MouseEvent| {
-                                                        e.stop_propagation();
-                                                        navigate(view, history, View::Album(alb_id.clone()));
-                                                    },
-                                                    "{album_name}"
-                                                }
-                                            } else {
-                                                "{album_name}"
-                                            }
-                                        }
-                                        td { class: "fav",
-                                            onmousedown: |e| e.stop_propagation(),
-                                            FavouriteButton {
-                                                kind: StarKind::Song,
-                                                id: s.id.clone(),
-                                                album: s.album_id.clone(),
-                                                class: "row-favourite",
-                                            }
-                                        }
-                                        td { class: "saved", if is_saved { SavedBadge {} } }
-                                        td { class: "muted dur",
-                                            button { class: "row-enqueue", title: "Add to queue",
-                                                onmousedown: |e| e.stop_propagation(),
-                                                ondoubleclick: |e| e.stop_propagation(),
-                                                onclick: {
-                                                    let (client, target) = (client.clone(), target.clone());
-                                                    move |_| crate::queue::enqueue(client.clone(), target.clone())
-                                                },
-                                                Svg { icon: Icon::AddToQueue }
-                                            }
-                                            {fmt_duration(s.duration.unwrap_or(0))}
-                                        }
-                                        if can_mutate {
-                                            td { class: "remove-cell",
-                                                button {
-                                                    class: "icon-button flat row-remove",
-                                                    title: "Remove from playlist",
-                                                    onmousedown: |e| e.stop_propagation(),
-                                                    ondoubleclick: |e| e.stop_propagation(),
-                                                    onclick: {
-                                                        let (client, server_id, current_entries) = (
-                                                            client.clone(),
-                                                            server_id.clone(),
-                                                            current_entries.clone(),
-                                                        );
-                                                        move |e: MouseEvent| {
-                                                            e.stop_propagation();
-                                                            if let Some(pl_id) = server_id.clone() {
-                                                                let mut next = (*current_entries).clone();
-                                                                if i < next.len() {
-                                                                    next.remove(i);
-                                                                    optimistic.set(Some(next));
-                                                                }
-                                                                spawn(remove_playlist_song(
-                                                                    client.clone(),
-                                                                    popups,
-                                                                    toasts,
-                                                                    pl_id,
-                                                                    i,
-                                                                ));
-                                                            }
+                                                div { class: "pl-cell muted album-col",
+                                                    if let Some(alb_id) = album_id {
+                                                        button {
+                                                            class: "link row-artist",
+                                                            title: "Open {album_name}",
+                                                            onmousedown: |e| e.stop_propagation(),
+                                                            ondoubleclick: |e| e.stop_propagation(),
+                                                            onclick: move |e: MouseEvent| {
+                                                                e.stop_propagation();
+                                                                navigate(view, history, View::Album(alb_id.clone()));
+                                                            },
+                                                            "{album_name}"
                                                         }
-                                                    },
-                                                    Svg { icon: Icon::Close }
+                                                    } else {
+                                                        "{album_name}"
+                                                    }
+                                                }
+                                                div { class: "pl-cell fav",
+                                                    onmousedown: |e| e.stop_propagation(),
+                                                    FavouriteButton {
+                                                        kind: StarKind::Song,
+                                                        id: s.id.clone(),
+                                                        album: s.album_id.clone(),
+                                                        class: "row-favourite",
+                                                    }
+                                                }
+                                                div { class: "pl-cell saved", if is_saved { SavedBadge {} } }
+                                                div { class: "pl-cell muted dur",
+                                                    button { class: "row-enqueue", title: "Add to queue",
+                                                        onmousedown: |e| e.stop_propagation(),
+                                                        ondoubleclick: |e| e.stop_propagation(),
+                                                        onclick: {
+                                                            let (client, target) = (client.clone(), target.clone());
+                                                            move |_| crate::queue::enqueue(client.clone(), target.clone())
+                                                        },
+                                                        Svg { icon: Icon::AddToQueue }
+                                                    }
+                                                    {fmt_duration(s.duration.unwrap_or(0))}
+                                                }
+                                                if can_mutate {
+                                                    div { class: "pl-cell remove-cell",
+                                                        button {
+                                                            class: "icon-button flat row-remove",
+                                                            title: "Remove from playlist",
+                                                            onmousedown: |e| e.stop_propagation(),
+                                                            ondoubleclick: |e| e.stop_propagation(),
+                                                            onclick: {
+                                                                let (client, server_id, current_entries) = (
+                                                                    client.clone(),
+                                                                    server_id.clone(),
+                                                                    current_entries.clone(),
+                                                                );
+                                                                move |e: MouseEvent| {
+                                                                    e.stop_propagation();
+                                                                    if let Some(pl_id) = server_id.clone() {
+                                                                        let mut next = (*current_entries).clone();
+                                                                        if i < next.len() {
+                                                                            next.remove(i);
+                                                                            optimistic.set(Some(next));
+                                                                        }
+                                                                        spawn(remove_playlist_song(
+                                                                            client.clone(),
+                                                                            popups,
+                                                                            toasts,
+                                                                            pl_id,
+                                                                            i,
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            },
+                                                            Svg { icon: Icon::Close }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

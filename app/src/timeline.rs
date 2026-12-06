@@ -19,6 +19,9 @@ const COLLAPSE_THRESHOLD: usize = 30;
 /// Above this many segments, the rail scrolls horizontally with a minimum
 /// segment width rather than squeezing segments into unclickable slivers.
 const SCROLL_THRESHOLD: usize = 36;
+/// Maximum segments mounted in the timeline rail so huge queues (e.g. a
+/// Favourites playlist) don't mount thousands of DOM nodes when toggling Now Playing.
+const MAX_SEGMENTS: usize = 64;
 /// Proportional weight (seconds) for tracks whose duration isn't known.
 const FALLBACK_TRACK_SECS: u64 = 180;
 
@@ -285,6 +288,18 @@ impl Timeline {
             }
             TimelineKind::Queue => format!("{} of {n}", cur + 1),
         };
+        if segments.len() > MAX_SEGMENTS {
+            let cur_seg = segments
+                .iter()
+                .position(|s| s.standing == Standing::Current)
+                .unwrap_or(0);
+            let half = MAX_SEGMENTS / 2;
+            let start = cur_seg
+                .saturating_sub(half)
+                .min(segments.len() - MAX_SEGMENTS);
+            let end = start + MAX_SEGMENTS;
+            segments = segments.drain(start..end).collect();
+        }
         let scrollable = segments.len() > SCROLL_THRESHOLD;
 
         Some(Self {

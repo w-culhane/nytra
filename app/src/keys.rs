@@ -1533,7 +1533,7 @@ impl Ctx {
                                     )
                                     .await;
                                     js(format!(
-                                        "window.__keys.focus('.tracks tr[data-track=\"{to}\"]');"
+                                        "window.__keys.focus('.tracks [data-track=\"{to}\"]');"
                                     ));
                                 }
                             });
@@ -1617,7 +1617,7 @@ impl Ctx {
                     },
                 ) => navigate(view, history, View::Playlist(id)),
                 (Page::Album | Page::Playlist, Selection { track: Some(i), .. }) => js(format!(
-                    "document.querySelector('.tracks tr[data-track=\"{i}\"] .row-play')?.click();"
+                    "document.querySelector('.tracks [data-track=\"{i}\"] .row-play')?.click();"
                 )),
                 _ => {}
             },

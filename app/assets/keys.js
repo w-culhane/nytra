@@ -25,7 +25,7 @@
   const TEXT = 'textarea, select, [contenteditable=""], [contenteditable="true"], '
     + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
   const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
-  const ITEM = '.grid .card[data-album], .artist-grid .card[data-album], .playlist-grid .card[data-playlist], .tracks tr[data-track]';
+  const ITEM = '.grid .card[data-album], .artist-grid .card[data-album], .playlist-grid .card[data-playlist], .tracks [data-track]';
   const CARD = '.library:not(.away) .grid .card[data-index]';
   const SONG = '.queue-panel .queue-row[data-entry]';
   const UPNEXT = '.np-view .np-view-next-row[data-entry]';
@@ -404,7 +404,7 @@
         return;
       }
       if (wasG && G_CHORDS.has(key)) {
-        const track = t.closest('.tracks tr[data-track]');
+        const track = t.closest('.tracks [data-track]');
         const song = t.closest(SONG);
         const upNext = t.closest(UPNEXT);
         const base = {
@@ -449,7 +449,7 @@
       }
     }
 
-    const track = t.closest('.tracks tr[data-track]');
+    const track = t.closest('.tracks [data-track]');
     const song = t.closest(SONG);
     const upNext = t.closest(UPNEXT);
     // Escape or Backspace going back to the library shows it at once, as the
