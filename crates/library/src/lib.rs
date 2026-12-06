@@ -503,7 +503,13 @@ impl Store {
         }
         let name = album
             .iter()
-            .find_map(|a| a.artist.clone())
+            .find_map(|a| {
+                a.artists
+                    .iter()
+                    .find(|ar| ar.id == id)
+                    .map(|ar| ar.name.clone())
+                    .or_else(|| (a.artist_id.as_deref() == Some(id)).then(|| a.artist.clone())?)
+            })
             .unwrap_or_else(|| id.to_owned());
         let artist = Artist {
             id: id.to_owned(),
@@ -516,8 +522,41 @@ impl Store {
     }
 
     fn albums_by_artist(db: &Connection, artist_id: &str) -> Result<Vec<Album>> {
-        let mut stmt =
-            db.prepare("SELECT json FROM album WHERE json_extract(json, '$.artistId') = ?1")?;
+        let mut stmt = db.prepare(
+            "SELECT album.json FROM album
+             WHERE json_extract(album.json, '$.artistId') = ?1
+                OR EXISTS (
+                    SELECT 1 FROM json_each(album.json, '$.artists')
+                    WHERE json_extract(value, '$.id') = ?1
+                )",
+        )?;
+        let mut out = Vec::new();
+        for json in stmt.query_map([artist_id], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
+    /// Albums where `artist_id` is credited on at least one track (as `artistId`
+    /// or in `artists`), excluding albums where they are already an album artist.
+    pub fn artist_appearances(&self, artist_id: &str) -> Result<Vec<Album>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT album.json FROM album
+             JOIN song ON song.album_id = album.id
+             WHERE (
+                 json_extract(song.json, '$.artistId') = ?1
+                 OR EXISTS (
+                     SELECT 1 FROM json_each(song.json, '$.artists')
+                     WHERE json_extract(value, '$.id') = ?1
+                 )
+             )
+             AND COALESCE(json_extract(album.json, '$.artistId'), '') != ?1
+             AND NOT EXISTS (
+                 SELECT 1 FROM json_each(album.json, '$.artists')
+                 WHERE json_extract(value, '$.id') = ?1
+             )",
+        )?;
         let mut out = Vec::new();
         for json in stmt.query_map([artist_id], |r| r.get::<_, String>(0))? {
             out.push(serde_json::from_str(&json?)?);
@@ -1300,5 +1339,70 @@ mod tests {
         assert_eq!(enc(&song("m4a", 1000)), ("opus", "opus".into()));
         assert_eq!(file_stem("abc-123_X"), "abc-123_X");
         assert_eq!(file_stem("../etc").len(), 32);
+    }
+
+    #[test]
+    fn multi_artist_albums_and_track_appearances() {
+        let (store, dir) = temp_store("multi-artist");
+        let collab: AlbumWithSongs = serde_json::from_value(serde_json::json!({
+            "id": "al-collab",
+            "name": "Collab LP",
+            "artist": "Alice & Bob",
+            "artistId": "ar-alice",
+            "artists": [
+                { "id": "ar-alice", "name": "Alice" },
+                { "id": "ar-bob", "name": "Bob" }
+            ],
+            "songCount": 1,
+            "song": [{
+                "id": "s1",
+                "title": "Joint Track",
+                "albumId": "al-collab",
+                "artist": "Alice & Bob",
+                "artistId": "ar-alice",
+                "artists": [
+                    { "id": "ar-alice", "name": "Alice" },
+                    { "id": "ar-bob", "name": "Bob" }
+                ]
+            }]
+        }))
+        .unwrap();
+        let feature_album: AlbumWithSongs = serde_json::from_value(serde_json::json!({
+            "id": "al-charlie",
+            "name": "Charlie LP",
+            "artist": "Charlie",
+            "artistId": "ar-charlie",
+            "artists": [{ "id": "ar-charlie", "name": "Charlie" }],
+            "songCount": 1,
+            "song": [{
+                "id": "s2",
+                "title": "Guest Spot",
+                "albumId": "al-charlie",
+                "artist": "Charlie feat. Bob",
+                "artistId": "ar-charlie",
+                "artists": [
+                    { "id": "ar-charlie", "name": "Charlie" },
+                    { "id": "ar-bob", "name": "Bob" }
+                ]
+            }]
+        }))
+        .unwrap();
+        store.save_album(&collab).unwrap();
+        store.save_album(&feature_album).unwrap();
+
+        // Bob is the second artist on collab, so artist_from_albums finds him and names him "Bob".
+        let bob = store.artist_from_albums("ar-bob").unwrap().unwrap();
+        assert_eq!(bob.artist.name, "Bob");
+        assert_eq!(bob.album.len(), 1);
+        assert_eq!(bob.album[0].id, "al-collab");
+
+        // Bob's appearances include Charlie LP, without duplicating Collab LP.
+        let appearances = store.artist_appearances("ar-bob").unwrap();
+        assert_eq!(appearances.len(), 1);
+        assert_eq!(appearances[0].id, "al-charlie");
+
+        // Alice has no outside appearances.
+        assert!(store.artist_appearances("ar-alice").unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

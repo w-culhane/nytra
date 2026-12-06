@@ -103,6 +103,13 @@ pub struct ArtistWithAlbums {
     pub album: Vec<Album>,
 }
 
+/// An artist credit (id and name) from OpenSubsonic's `artists` / `albumArtists`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ArtistRef {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
@@ -110,6 +117,11 @@ pub struct Album {
     pub name: String,
     pub artist: Option<String>,
     pub artist_id: Option<String>,
+    /// All credited artists. OpenSubsonic.
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
+    /// Formatted artist credit string (e.g. "Noisia & Joe Seven"). OpenSubsonic.
+    pub display_artist: Option<String>,
     pub cover_art: Option<String>,
     #[serde(default)]
     pub song_count: u32,
@@ -200,6 +212,16 @@ pub struct Song {
     pub album_id: Option<String>,
     pub artist: Option<String>,
     pub artist_id: Option<String>,
+    /// All credited track artists. OpenSubsonic.
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
+    /// Formatted track artist string. OpenSubsonic.
+    pub display_artist: Option<String>,
+    /// All credited album artists. OpenSubsonic.
+    #[serde(default)]
+    pub album_artists: Vec<ArtistRef>,
+    /// Formatted album artist string. OpenSubsonic.
+    pub display_album_artist: Option<String>,
     pub track: Option<u32>,
     pub disc_number: Option<u32>,
     pub year: Option<u32>,
