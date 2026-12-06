@@ -244,9 +244,22 @@ fn released(album: &Album) -> Option<(u32, u32, u32)> {
     }
 }
 
+/// Text as search compares it: lowercased, with typographic apostrophes as the
+/// one on the keyboard, so typing `n'to` finds `N’to`.
+fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '‘' | '’' | 'ʼ' | '′' => '\'',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Indices into `albums` in display order: those matching every word of `query`
-/// (in name, artist, or remixer credits when `remixers` is given), and with
-/// `only`, among those, in `order`. Ties go by name, A–Z.
+/// (in name, artist as credited, the names its artists go by now, or remixer
+/// credits when `remixers` is given), and with `only`, among those, in `order`.
+/// Ties go by name, A–Z.
 pub fn arrange(
     albums: &[Album],
     order: SortOrder,
@@ -254,7 +267,7 @@ pub fn arrange(
     only: Option<&HashSet<String>>,
     remixers: Option<&HashMap<String, String>>,
 ) -> Vec<usize> {
-    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let terms: Vec<String> = query.split_whitespace().map(fold).collect();
     let mut shown: Vec<usize> = (0..albums.len())
         .filter(|&i| only.is_none_or(|only| only.contains(&albums[i].id)))
         .filter(|&i| {
@@ -266,13 +279,17 @@ pub fn arrange(
                 .and_then(|m| m.get(&a.id))
                 .map(String::as_str)
                 .unwrap_or("");
-            let hay = format!(
+            let mut hay = format!(
                 "{} {} {}",
                 a.name,
                 a.artist.as_deref().unwrap_or(""),
                 remixer
-            )
-            .to_lowercase();
+            );
+            for artist in &a.artists {
+                hay.push(' ');
+                hay.push_str(&artist.name);
+            }
+            let hay = fold(&hay);
             terms.iter().all(|t| hay.contains(t.as_str()))
         })
         .collect();
@@ -333,6 +350,35 @@ mod tests {
             "id": name, "name": name, "artist": artist, "created": created, "year": year,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn searches_credited_and_current_artist_names() {
+        let albums: Vec<Album> = vec![
+            serde_json::from_value(serde_json::json!({
+                "id": "h5", "name": "Hungry 5",
+                "artist": "Worakls, N’to & Joachim Pastor",
+                "artists": [
+                    { "id": "w", "name": "Worakls" },
+                    { "id": "n", "name": "NTO" },
+                    { "id": "j", "name": "Joachim Pastor" },
+                ],
+            }))
+            .unwrap(),
+            album("Skydancer", "Kenton Slash Demon", None, None),
+        ];
+        let found = |query: &str| -> Vec<&str> {
+            arrange(&albums, Sort::Name.into(), query, None, None)
+                .into_iter()
+                .map(|i| albums[i].name.as_str())
+                .collect()
+        };
+        // As credited, with either apostrophe.
+        assert_eq!(found("n'to"), ["Hungry 5"]);
+        assert_eq!(found("N’TO"), ["Hungry 5"]);
+        // By the name the artist is listed under now.
+        assert_eq!(found("nto"), ["Hungry 5", "Skydancer"]);
+        assert_eq!(found("nto worakls"), ["Hungry 5"]);
     }
 
     #[test]
