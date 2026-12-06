@@ -1142,13 +1142,26 @@ pub fn cached_cover(
     size: u32,
     album: Option<&str>,
 ) -> Option<std::path::PathBuf> {
-    id.and_then(|id| store.nearest_cover(id, size, &COVER_SIZES))
+    nearest_cached_cover(store, id, size, album).map(|(path, _)| path)
+}
+
+/// [`cached_cover`], with the size it's saved at: `size` itself counts, so a
+/// cover fetched at a size outside [`COVER_SIZES`] (HiDPI's now playing one)
+/// is found too.
+pub fn nearest_cached_cover(
+    store: &Store,
+    id: Option<&str>,
+    size: u32,
+    album: Option<&str>,
+) -> Option<(std::path::PathBuf, u32)> {
+    let sizes: Vec<u32> = COVER_SIZES.iter().copied().chain([size]).collect();
+    id.and_then(|id| store.nearest_cover(id, size, &sizes))
         .or_else(|| {
             let other = store.album_cover(album?)?;
             if Some(other.as_str()) == id {
                 return None;
             }
-            store.nearest_cover(&other, size, &COVER_SIZES)
+            store.nearest_cover(&other, size, &sizes)
         })
 }
 
@@ -1376,9 +1389,17 @@ mod tests {
         }
         // The media controls' (mpris::use_cover_art), from disk only.
         assert_eq!(
-            cached_cover(&store, Some("dc-1:1"), 96, Some("a1")),
-            Some(pinned.clone())
+            nearest_cached_cover(&store, Some("dc-1:1"), 600, Some("a1")),
+            Some((pinned.clone(), 600))
         );
+        // HiDPI's 1000 px is looked for too, not only the usual sizes.
+        let big = dir.join("covers").join("al-1-1000");
+        std::fs::write(&big, b"x").unwrap();
+        assert_eq!(
+            nearest_cached_cover(&store, Some("dc-1:1"), 1000, Some("a1")),
+            Some((big.clone(), 1000))
+        );
+        std::fs::remove_file(&big).unwrap();
         // The album's own cover needs nothing fetched behind it.
         assert_eq!(
             from_disk(&store, "al-1", 600, Some("a1")),

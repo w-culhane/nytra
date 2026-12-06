@@ -554,15 +554,19 @@ impl PlayerInterface for Mpris {
     }
 }
 
-/// The UI already requests the current cover. Wait for that request to
-/// populate the cache (as long as it can take: [`library::STALL_LIMIT`], when
-/// the server is slow) and export only a local file path.
+/// The UI already requests the current cover: small for the player bar, and
+/// at [`crate::now_playing::cover_size`] ahead of the now playing view. Export
+/// only local file paths: whatever is cached first, so the controls show art at
+/// once, then the big one when it lands (as long as that can take:
+/// [`library::STALL_LIMIT`], when the server is slow), since desktop media
+/// controls draw it well above thumbnail size.
 pub fn use_cover_art(offline: Offline) {
     let mpris = use_context::<Option<Mpris>>();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let current = use_memo(move || now_playing.read().queue.current_id());
     use_resource(move || {
         let id = current();
+        let wanted = crate::now_playing::cover_size();
         let job = mpris
             .clone()
             .zip(offline.0.clone())
@@ -586,13 +590,21 @@ pub fn use_cover_art(offline: Offline) {
                 return;
             };
             let give_up = Instant::now() + library::STALL_LIMIT + Duration::from_secs(5);
+            let mut shown = None;
             while Instant::now() < give_up {
-                if let Some(path) =
-                    crate::offline::cached_cover(&store, cover.as_deref(), 96, album.as_deref())
-                    && let Ok(url) = url::Url::from_file_path(path)
+                if let Some((path, size)) = crate::offline::nearest_cached_cover(
+                    &store,
+                    cover.as_deref(),
+                    wanted,
+                    album.as_deref(),
+                ) && shown.as_ref() != Some(&path)
+                    && let Ok(url) = url::Url::from_file_path(&path)
                 {
                     mpris.set_art(id, url.into());
-                    break;
+                    shown = Some(path);
+                    if size >= wanted {
+                        break;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }

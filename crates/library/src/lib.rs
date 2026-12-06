@@ -604,12 +604,20 @@ impl Store {
     }
 
     /// The best saved stand-in for the cover at `size`, for when the server
-    /// can't be asked: the smallest of `sizes` at least as big, else the biggest.
-    pub fn nearest_cover(&self, cover_id: &str, size: u32, sizes: &[u32]) -> Option<PathBuf> {
+    /// can't be asked: the smallest of `sizes` at least as big, else the biggest;
+    /// with the size it's saved at.
+    pub fn nearest_cover(
+        &self,
+        cover_id: &str,
+        size: u32,
+        sizes: &[u32],
+    ) -> Option<(PathBuf, u32)> {
         let mut sizes: Vec<u32> = sizes.iter().copied().chain([PINNED_COVER_SIZE]).collect();
         sizes.sort_unstable_by_key(|&s| (s < size, if s < size { u32::MAX - s } else { s }));
         sizes.dedup();
-        sizes.into_iter().find_map(|s| self.cover(cover_id, s))
+        sizes
+            .into_iter()
+            .find_map(|s| Some((self.cover(cover_id, s)?, s)))
     }
 
     /// Fetches the cover at `size` from the server into the cache, unless it's
@@ -1096,18 +1104,18 @@ mod tests {
         // Nothing bigger: the biggest there is.
         assert_eq!(
             store.nearest_cover("c", 300, &[96, 300]),
-            Some(store.cover_cache.join("c-96"))
+            Some((store.cover_cache.join("c-96"), 96))
         );
         put(&store.covers, 600);
         // Bigger beats smaller.
         assert_eq!(
             store.nearest_cover("c", 300, &[96, 300]),
-            Some(store.covers.join("c-600"))
+            Some((store.covers.join("c-600"), 600))
         );
         put(&store.cover_cache, 300);
         assert_eq!(
             store.nearest_cover("c", 300, &[96, 300]),
-            Some(store.cover_cache.join("c-300"))
+            Some((store.cover_cache.join("c-300"), 300))
         );
         assert_eq!(store.cover("c", 600), Some(store.covers.join("c-600")));
         std::fs::remove_dir_all(dir).unwrap();
