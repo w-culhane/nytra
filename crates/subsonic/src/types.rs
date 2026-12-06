@@ -283,3 +283,38 @@ pub struct ScanStatus {
     #[serde(default)]
     pub scanning: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub comment: Option<String>,
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub public: bool,
+    #[serde(default)]
+    pub song_count: u32,
+    /// Seconds.
+    #[serde(default)]
+    pub duration: u32,
+    /// When it was created (ISO 8601).
+    pub created: Option<String>,
+    /// When it was last modified (ISO 8601).
+    pub changed: Option<String>,
+    pub cover_art: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct PlaylistList {
+    #[serde(default)]
+    pub playlist: Vec<Playlist>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct PlaylistWithSongs {
+    #[serde(flatten)]
+    pub playlist: Playlist,
+    #[serde(default)]
+    pub entry: Vec<Song>,
+}

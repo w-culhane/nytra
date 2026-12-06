@@ -293,6 +293,16 @@ impl Client {
         self.call("getAlbum", Some("album"), &[("id", id)]).await
     }
 
+    pub async fn playlists(&self) -> Result<Vec<Playlist>> {
+        let list: PlaylistList = self.call("getPlaylists", Some("playlists"), &[]).await?;
+        Ok(list.playlist)
+    }
+
+    pub async fn playlist(&self, id: &str) -> Result<PlaylistWithSongs> {
+        self.call("getPlaylist", Some("playlist"), &[("id", id)])
+            .await
+    }
+
     pub async fn album_list(
         &self,
         kind: AlbumListType,
@@ -560,6 +570,40 @@ mod tests {
             message: "Boom.".into(),
         };
         assert_eq!(other.describe(), "The server said: Boom");
+    }
+
+    #[test]
+    fn deserializes_playlists() {
+        let empty: PlaylistList = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(empty.playlist.is_empty());
+
+        let full: PlaylistWithSongs = serde_json::from_value(serde_json::json!({
+            "id": "pl-1",
+            "name": "Late Night",
+            "comment": "Ambient & dub",
+            "owner": "alice",
+            "public": true,
+            "songCount": 2,
+            "duration": 420,
+            "created": "2025-01-01T00:00:00Z",
+            "changed": "2025-01-02T00:00:00Z",
+            "coverArt": "pl-pl-1",
+            "entry": [
+                {"id": "s1", "title": "First"},
+                {"id": "s2", "title": "Second", "duration": 210}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(full.playlist.id, "pl-1");
+        assert_eq!(full.playlist.name, "Late Night");
+        assert_eq!(full.playlist.comment.as_deref(), Some("Ambient & dub"));
+        assert_eq!(full.playlist.owner.as_deref(), Some("alice"));
+        assert!(full.playlist.public);
+        assert_eq!(full.playlist.song_count, 2);
+        assert_eq!(full.playlist.duration, 420);
+        assert_eq!(full.playlist.cover_art.as_deref(), Some("pl-pl-1"));
+        assert_eq!(full.entry.len(), 2);
+        assert_eq!(full.entry[0].id, "s1");
     }
 
     /// Timing probe for a real library: how long each step of a full load takes.
