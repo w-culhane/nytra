@@ -46,9 +46,6 @@ pub fn Settings() -> Element {
                             dd { "{login.username}" }
                         }
                     }
-                    p { class: "muted",
-                        "Signing out keeps this account's downloads on this computer, for when you sign back in."
-                    }
                     if waiting > 0 {
                         p { class: "favourites-waiting",
                             if waiting == 1 {
@@ -64,9 +61,6 @@ pub fn Settings() -> Element {
                                 spawn(sign_out(session, form, player.clone(), None));
                             },
                             "Sign out"
-                        }
-                        p { class: "muted",
-                            "Your password isn't stored: Nytra keeps a login token in the system keyring."
                         }
                     }
                 }
@@ -292,11 +286,7 @@ fn QualitySettings() -> Element {
                 }
             }
             p { class: "muted",
-                if read_only {
-                    "Configured in config.toml (read-only). Applies to songs downloaded from now on."
-                } else {
-                    "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
-                }
+                "Applies to songs downloaded from now on. Songs already downloaded stay as they are."
             }
         }
     }
