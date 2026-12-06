@@ -95,11 +95,18 @@ fn PlaybackSettings() -> Element {
         Some((_, Err(e))) => format!("Not saved: {e}"),
         None => String::new(),
     };
-    let apply = {
+    // Heard at once but not saved: for each step of a slider drag.
+    let preview = {
         let player = player.clone();
         move |next: config::PlaybackConfig| {
             playback.set(next);
             player.send(player::Command::SetReplayGain(next.replay_gain_config()));
+        }
+    };
+    let apply = {
+        let mut preview = preview.clone();
+        move |next: config::PlaybackConfig| {
+            preview(next);
             let result = config::set_playback(next);
             let n = saved.peek().as_ref().map_or(0, |(n, _)| n + 1);
             saved.set(Some((n, result.map_err(|e| e.to_string()))));
@@ -172,6 +179,21 @@ fn PlaybackSettings() -> Element {
                                 disabled: read_only,
                                 aria_label: "ReplayGain pre-amp",
                                 oninput: {
+                                    let mut preview = preview.clone();
+                                    move |e| {
+                                        if read_only {
+                                            return;
+                                        }
+                                        if let Ok(db) = e.value().parse::<f32>() {
+                                            preview(config::PlaybackConfig {
+                                                replay_gain_preamp_db: db,
+                                                ..playback()
+                                            });
+                                        }
+                                    }
+                                },
+                                // Saved once, when the drag ends.
+                                onchange: {
                                     let mut apply = apply.clone();
                                     move |e| {
                                         if read_only {
