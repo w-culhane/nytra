@@ -62,6 +62,14 @@ pub enum SegmentKind {
         artist: String,
         tracks: Vec<CollapsedTrack>,
     },
+    /// Hidden tracks before or after the windowed slice of a long queue.
+    Ellipsis {
+        /// Displayed on the end-cap pill (e.g. `"← 110"` or `"326 →"`).
+        badge: String,
+        /// Shown in the hover tooltip (e.g. `"110 earlier tracks"`).
+        title: String,
+        tracks: Vec<CollapsedTrack>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +105,7 @@ impl Segment {
                 };
                 Some((*entry_id, pos))
             }
-            SegmentKind::Album { tracks, .. } => {
+            SegmentKind::Album { tracks, .. } | SegmentKind::Ellipsis { tracks, .. } => {
                 let first = tracks.first()?;
                 let total_known: u64 = tracks.iter().map(|t| u64::from(t.duration_secs)).sum();
                 if total_known == 0 {
@@ -123,6 +131,7 @@ impl Segment {
         match &self.kind {
             SegmentKind::Track { title, .. } => title,
             SegmentKind::Album { name, .. } => name,
+            SegmentKind::Ellipsis { title, .. } => title,
         }
     }
 
@@ -142,11 +151,19 @@ impl Segment {
                     format!("{artist} · {count}")
                 }
             }
+            SegmentKind::Ellipsis { .. } => "Click to jump".to_owned(),
         }
     }
 
     pub fn is_collapsed_album(&self) -> bool {
         matches!(self.kind, SegmentKind::Album { .. })
+    }
+
+    pub fn ellipsis_badge(&self) -> Option<&str> {
+        match &self.kind {
+            SegmentKind::Ellipsis { badge, .. } => Some(badge.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -171,7 +188,12 @@ impl Timeline {
         }
         let cur = queue.current_index()?;
         let runs = group_runs(entries);
-        let has_album_structure = runs.iter().any(|r| r.len() > 1);
+        // Treat as multi-album only when album runs actually dominate the queue
+        // (at least half the tracks live in multi-track album runs), so a mixed
+        // playlist with occasional adjacent same-album tracks stays a flat Queue.
+        let in_multi_track_runs: usize =
+            runs.iter().filter(|r| r.len() > 1).map(AlbumRun::len).sum();
+        let has_album_structure = in_multi_track_runs * 2 >= entries.len();
         let kind = if runs.len() == 1 && album_key(&entries[0]).is_some() {
             TimelineKind::Album
         } else if runs.len() > 1 && has_album_structure {
@@ -298,7 +320,17 @@ impl Timeline {
                 .saturating_sub(half)
                 .min(segments.len() - MAX_SEGMENTS);
             let end = start + MAX_SEGMENTS;
-            segments = segments.drain(start..end).collect();
+            let mut windowed = Vec::with_capacity(MAX_SEGMENTS + 2);
+            if start > 0 {
+                let left_cap = collapse_ellipsis(&segments[..start], true);
+                windowed.push(left_cap);
+            }
+            windowed.extend(segments[start..end].iter().cloned());
+            if end < segments.len() {
+                let right_cap = collapse_ellipsis(&segments[end..], false);
+                windowed.push(right_cap);
+            }
+            segments = windowed;
         }
         let scrollable = segments.len() > SCROLL_THRESHOLD;
 
@@ -332,6 +364,58 @@ pub fn fill_fraction(current_track_secs: u32, track_pos: Duration) -> f64 {
         return 0.0;
     }
     (track_pos.as_secs_f64() / f64::from(current_track_secs)).clamp(0.0, 1.0)
+}
+
+/// Collapses hidden segments at the start or end of a windowed timeline into a
+/// single clickable summary cap (`← N` or `N →`).
+fn collapse_ellipsis(hidden: &[Segment], earlier: bool) -> Segment {
+    let mut tracks = Vec::new();
+    let mut duration_secs = 0u64;
+    for seg in hidden {
+        duration_secs += seg.duration_secs;
+        match &seg.kind {
+            SegmentKind::Track {
+                entry_id,
+                title,
+                duration_secs,
+                ..
+            } => tracks.push(CollapsedTrack {
+                entry_id: *entry_id,
+                title: title.clone(),
+                duration_secs: *duration_secs,
+            }),
+            SegmentKind::Album { tracks: ts, .. } | SegmentKind::Ellipsis { tracks: ts, .. } => {
+                tracks.extend(ts.iter().cloned());
+            }
+        }
+    }
+    let n = tracks.len();
+    let noun = if n == 1 { "track" } else { "tracks" };
+    let (badge, title, standing) = if earlier {
+        (
+            format!("← {n}"),
+            format!("{n} earlier {noun}"),
+            Standing::Played,
+        )
+    } else {
+        (
+            format!("{n} →"),
+            format!("{n} more {noun}"),
+            Standing::Upcoming,
+        )
+    };
+    Segment {
+        standing,
+        weight: 1,
+        start_secs: hidden.first().map_or(0, |s| s.start_secs),
+        duration_secs,
+        group_start: false,
+        kind: SegmentKind::Ellipsis {
+            badge,
+            title,
+            tracks,
+        },
+    }
 }
 
 struct AlbumRun {
@@ -546,5 +630,42 @@ mod tests {
         let (id, pos) = tl.segments[1].seek_at(0.5).unwrap();
         assert_eq!(id, q.entries()[1].id);
         assert_eq!(pos, Duration::ZERO);
+    }
+
+    #[test]
+    fn mixed_playlist_with_incidental_pairs_stays_queue() {
+        // 20 tracks: mostly distinct albums, with one incidental adjacent pair.
+        let mut tracks: Vec<Track> = (0..20)
+            .map(|i| song(&format!("s{i}"), Some(&format!("a{i}")), None, Some(180)))
+            .collect();
+        tracks[5] = song("s5", Some("a4"), Some("Album 4"), Some(180));
+        let q = queue_of(tracks, 3);
+        let tl = Timeline::from_queue(&q).unwrap();
+        assert_eq!(tl.kind, TimelineKind::Queue);
+        assert_eq!(tl.label, "4 of 20");
+    }
+
+    #[test]
+    fn long_queue_adds_clickable_ellipsis_end_caps() {
+        let tracks: Vec<Track> = (0..150)
+            .map(|i| song(&format!("s{i}"), Some(&format!("a{i}")), None, Some(100)))
+            .collect();
+        let q = queue_of(tracks, 75);
+        let tl = Timeline::from_queue(&q).unwrap();
+        assert_eq!(tl.kind, TimelineKind::Queue);
+        assert_eq!(tl.total_secs, 15_000);
+        assert_eq!(tl.before_current_secs, 7_500);
+        // 64 windowed segments + left cap + right cap.
+        assert_eq!(tl.segments.len(), MAX_SEGMENTS + 2);
+        assert_eq!(tl.segments.first().unwrap().ellipsis_badge(), Some("← 43"));
+        assert_eq!(tl.segments.last().unwrap().ellipsis_badge(), Some("43 →"));
+        // Clicking the start of the left cap seeks to track 0.
+        let (id, pos) = tl.segments.first().unwrap().seek_at(0.0).unwrap();
+        assert_eq!(id, q.entries()[0].id);
+        assert_eq!(pos, Duration::ZERO);
+        // Clicking halfway into the right cap jumps into the hidden tail.
+        let (id, _) = tl.segments.last().unwrap().seek_at(0.5).unwrap();
+        let idx = q.entries().iter().position(|e| e.id == id).unwrap();
+        assert!((107..150).contains(&idx), "jumped to {idx}");
     }
 }

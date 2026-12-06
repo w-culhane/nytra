@@ -350,6 +350,12 @@ fn TimelineSegment(seg: Segment, current_track_secs: u32) -> Element {
     } else {
         ""
     };
+    let ellipsis_badge = seg.ellipsis_badge().map(str::to_owned);
+    let ellipsis_class = if ellipsis_badge.is_some() {
+        "ellipsis"
+    } else {
+        ""
+    };
     let title = seg.title().to_owned();
     let subtitle = seg.subtitle();
     let dur = seg.duration_secs;
@@ -359,9 +365,9 @@ fn TimelineSegment(seg: Segment, current_track_secs: u32) -> Element {
 
     rsx! {
         button {
-            class: "np-tl-seg {standing_class} {group_class} {album_class}",
+            class: "np-tl-seg {standing_class} {group_class} {album_class} {ellipsis_class}",
             r#type: "button",
-            style: "flex-grow: {weight};",
+            style: if ellipsis_badge.is_none() { format!("flex-grow: {weight};") },
             aria_label: "{title}",
             "data-title": "{title}",
             "data-sub": "{subtitle}",
@@ -386,11 +392,15 @@ fn TimelineSegment(seg: Segment, current_track_secs: u32) -> Element {
                     }
                 });
             },
-            span { class: "np-tl-bar",
-                if is_current {
-                    TimelineCurrentFill { current_track_secs }
-                } else if seg.standing == Standing::Played {
-                    span { class: "np-tl-fill full" }
+            if let Some(ref badge) = ellipsis_badge {
+                span { class: "np-tl-cap", "{badge}" }
+            } else {
+                span { class: "np-tl-bar",
+                    if is_current {
+                        TimelineCurrentFill { current_track_secs }
+                    } else if seg.standing == Standing::Played {
+                        span { class: "np-tl-fill full" }
+                    }
                 }
             }
         }
