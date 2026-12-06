@@ -404,7 +404,28 @@ impl Store {
         progress(SyncProgress::Saving);
         let changes = self.apply_listing(&artists, &albums, songs)?;
         tracing::info!(?changes, "library metadata synced");
+        if let Err(e) = self.sync_playlists(client).await {
+            tracing::warn!("couldn't sync playlists: {e}");
+        }
         Ok(MetadataReport { changes, albums })
+    }
+
+    /// Lists the server's playlists and fetches entries for any that are new or
+    /// changed since they were last saved.
+    pub async fn sync_playlists(&self, client: &Client) -> Result<Vec<subsonic::Playlist>> {
+        let playlists = client.playlists().await?;
+        let stale = self.stale_playlist_ids(&playlists)?;
+        self.save_playlists(&playlists)?;
+        for id in stale {
+            match client.playlist(&id).await {
+                Ok(full) => self.save_playlist(&full)?,
+                Err(e) if e.is_not_found() => {
+                    tracing::debug!(playlist = %id, "playlist disappeared during sync");
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(playlists)
     }
 
     /// Downloads every saved song that has no file yet, and each album's

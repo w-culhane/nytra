@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use subsonic::{Album, AlbumWithSongs, Artist, ArtistWithAlbums, Client, Song};
+use subsonic::{
+    Album, AlbumWithSongs, Artist, ArtistWithAlbums, Client, Playlist, PlaylistWithSongs, Song,
+};
 use tokio::io::AsyncWriteExt;
 
 pub mod stars;
@@ -43,7 +45,7 @@ const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # Nytra can download this media again from the server.\n";
 /// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -328,7 +330,27 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 4);
+    if version < 5 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE playlist (
+                 id TEXT PRIMARY KEY,
+                 json TEXT NOT NULL,
+                 -- 1 once the playlist's entries are saved (getPlaylist), not just the list entry.
+                 has_entries INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE playlist_song (
+                 playlist_id TEXT NOT NULL,
+                 pos INTEGER NOT NULL,
+                 song_id TEXT NOT NULL,
+                 json TEXT NOT NULL,
+                 PRIMARY KEY (playlist_id, pos)
+             );
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )?;
+    }
+    debug_assert_eq!(SCHEMA_VERSION, 5);
     Ok(())
 }
 
@@ -792,6 +814,161 @@ impl Store {
             self.remove_file(&name);
         }
         Ok(())
+    }
+
+    /// The saved playlist list, in no particular order.
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT json FROM playlist")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for json in rows {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
+    /// A playlist with its entries, if they have been saved. Uses the `song`
+    /// table when available so tag fixes and offline star changes show up here.
+    pub fn playlist(&self, id: &str) -> Result<Option<PlaylistWithSongs>> {
+        let db = self.db();
+        let Some(json) = db
+            .query_row(
+                "SELECT json FROM playlist WHERE id = ?1 AND has_entries = 1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let playlist: Playlist = serde_json::from_str(&json)?;
+        let mut stmt = db.prepare(
+            "SELECT COALESCE(song.json, playlist_song.json)
+             FROM playlist_song
+             LEFT JOIN song ON song.id = playlist_song.song_id
+             WHERE playlist_song.playlist_id = ?1
+             ORDER BY playlist_song.pos",
+        )?;
+        let mut entry = Vec::new();
+        for json in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+            entry.push(serde_json::from_str(&json?)?);
+        }
+        Ok(Some(PlaylistWithSongs { playlist, entry }))
+    }
+
+    /// Saves a complete listing of playlists from the server. Playlists removed
+    /// on the server are deleted along with their entries; playlists whose
+    /// `changed` timestamp or `song_count` changed are marked stale so their
+    /// entries are fetched again.
+    pub fn save_playlists(&self, playlists: &[Playlist]) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let existing: HashMap<String, (Playlist, bool)> = {
+            let mut stmt = tx.prepare("SELECT id, json, has_entries FROM playlist")?;
+            let mut map = HashMap::new();
+            for row in stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            })? {
+                let (id, json, has_entries) = row?;
+                if let Ok(pl) = serde_json::from_str::<Playlist>(&json) {
+                    map.insert(id, (pl, has_entries));
+                }
+            }
+            map
+        };
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS listed_playlist (id TEXT PRIMARY KEY);
+             DELETE FROM listed_playlist;",
+        )?;
+        {
+            let mut upsert = tx.prepare(
+                "INSERT INTO playlist (id, json, has_entries) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (id) DO UPDATE SET json = excluded.json, has_entries = excluded.has_entries",
+            )?;
+            let mut listed =
+                tx.prepare("INSERT OR IGNORE INTO listed_playlist (id) VALUES (?1)")?;
+            for pl in playlists {
+                let keep_entries = existing.get(&pl.id).is_some_and(|(old, has)| {
+                    *has && old.changed == pl.changed && old.song_count == pl.song_count
+                });
+                let json = serde_json::to_string(pl)?;
+                upsert.execute(params![pl.id, json, i64::from(keep_entries)])?;
+                listed.execute([&pl.id])?;
+            }
+        }
+        tx.execute_batch(
+            "DELETE FROM playlist_song WHERE playlist_id NOT IN (SELECT id FROM listed_playlist);
+             DELETE FROM playlist WHERE id NOT IN (SELECT id FROM listed_playlist);
+             DELETE FROM listed_playlist;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Saves a playlist and its ordered entries; stars changed here and not
+    /// sent yet stay as they are.
+    pub fn save_playlist(&self, playlist: &PlaylistWithSongs) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let stars = stars::pending_overlay(&tx)?;
+        let json = serde_json::to_string(&playlist.playlist)?;
+        tx.execute(
+            "INSERT INTO playlist (id, json, has_entries) VALUES (?1, ?2, 1)
+             ON CONFLICT (id) DO UPDATE SET json = excluded.json, has_entries = 1",
+            params![playlist.playlist.id, json],
+        )?;
+        tx.execute(
+            "DELETE FROM playlist_song WHERE playlist_id = ?1",
+            [&playlist.playlist.id],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO playlist_song (playlist_id, pos, song_id, json) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (pos, s) in playlist.entry.iter().enumerate() {
+                let json = match stars::overlaid(s, &stars, StarKind::Song, &s.id) {
+                    Some(s) => serde_json::to_string(&s)?,
+                    None => serde_json::to_string(s)?,
+                };
+                insert.execute(params![playlist.playlist.id, pos as i64, s.id, json])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// IDs of playlists in `playlists` whose entries aren't saved yet or whose
+    /// `changed` timestamp / `song_count` differs from what's saved.
+    pub fn stale_playlist_ids(&self, playlists: &[Playlist]) -> Result<Vec<String>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT id, json, has_entries FROM playlist")?;
+        let mut existing: HashMap<String, (Playlist, bool)> = HashMap::new();
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? != 0,
+            ))
+        })? {
+            let (id, json, has_entries) = row?;
+            if let Ok(pl) = serde_json::from_str::<Playlist>(&json) {
+                existing.insert(id, (pl, has_entries));
+            }
+        }
+        Ok(playlists
+            .iter()
+            .filter(|pl| {
+                !existing.get(&pl.id).is_some_and(|(old, has)| {
+                    *has && old.changed == pl.changed && old.song_count == pl.song_count
+                })
+            })
+            .map(|pl| pl.id.clone())
+            .collect())
     }
 
     fn remove_file(&self, name: &str) {
@@ -1603,6 +1780,78 @@ mod tests {
         let dana_appearances = store.artist_appearances("ar-dana").unwrap();
         assert_eq!(dana_appearances.len(), 1);
         assert_eq!(dana_appearances[0].id, "al-mixed");
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn playlists_save_preserve_duplicates_and_prune() {
+        let dir = std::env::temp_dir().join(format!("nytra-test-playlists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir, &dir.join("cache")).unwrap();
+
+        let pl1 = Playlist {
+            id: "pl-1".into(),
+            name: "Late Night".into(),
+            song_count: 2,
+            duration: 300,
+            changed: Some("2025-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let pl2 = Playlist {
+            id: "pl-2".into(),
+            name: "Road Trip".into(),
+            song_count: 1,
+            duration: 180,
+            changed: Some("2025-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        // Both are stale before entries are saved.
+        assert_eq!(
+            store
+                .stale_playlist_ids(&[pl1.clone(), pl2.clone()])
+                .unwrap(),
+            vec!["pl-1", "pl-2"]
+        );
+        store.save_playlists(&[pl1.clone(), pl2.clone()]).unwrap();
+        assert_eq!(store.playlists().unwrap().len(), 2);
+        assert_eq!(store.playlist("pl-1").unwrap(), None);
+
+        // Save pl-1 with a duplicate track.
+        let s1 = Song {
+            id: "s1".into(),
+            title: "First".into(),
+            ..Default::default()
+        };
+        store
+            .save_playlist(&PlaylistWithSongs {
+                playlist: pl1.clone(),
+                entry: vec![s1.clone(), s1.clone()],
+            })
+            .unwrap();
+        let loaded = store.playlist("pl-1").unwrap().unwrap();
+        assert_eq!(loaded.entry.len(), 2);
+        assert_eq!(loaded.entry[0].id, "s1");
+        assert_eq!(loaded.entry[1].id, "s1");
+
+        // Unchanged pl-1 is no longer stale; pl-2 still has no entries.
+        assert_eq!(
+            store
+                .stale_playlist_ids(&[pl1.clone(), pl2.clone()])
+                .unwrap(),
+            vec!["pl-2"]
+        );
+
+        // Updating changed timestamp marks pl-1 stale again, and omitting pl-2 prunes it.
+        let mut pl1_updated = pl1.clone();
+        pl1_updated.changed = Some("2025-02-01T00:00:00Z".into());
+        assert_eq!(
+            store.stale_playlist_ids(&[pl1_updated.clone()]).unwrap(),
+            vec!["pl-1"]
+        );
+        store.save_playlists(&[pl1_updated]).unwrap();
+        assert_eq!(store.playlists().unwrap().len(), 1);
+        assert_eq!(store.playlist("pl-1").unwrap(), None);
 
         std::fs::remove_dir_all(dir).unwrap();
     }
