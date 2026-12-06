@@ -276,13 +276,59 @@ pub fn NowPlayingView() -> Element {
     }
 }
 
+/// Watches `.np-tl`'s width and updates `capacity` whenever the segment count
+/// that fits comfortably changes.
+async fn listen_timeline_capacity(mut capacity: Signal<usize>) {
+    let mut eval = dioxus::document::eval(
+        r#"
+        let sent = null, el = null, ro = null;
+        const report = () => {
+            if (!el) return;
+            const w = el.getBoundingClientRect().width;
+            if (w <= 0) return;
+            const n = Math.max(9, Math.min(36, Math.floor(Math.max(0, w - 140) / 44)));
+            if (n !== sent) {
+                sent = n;
+                dioxus.send(n);
+            }
+        };
+        const attach = () => {
+            const next = document.querySelector('.np-tl');
+            if (next === el) return;
+            if (ro) ro.disconnect();
+            el = next;
+            if (el) {
+                ro = new ResizeObserver(report);
+                ro.observe(el);
+                report();
+            }
+        };
+        const mo = new MutationObserver(attach);
+        mo.observe(document.documentElement, { subtree: true, childList: true });
+        attach();
+        await new Promise(() => {});
+        "#,
+    );
+    while let Ok(n) = eval.recv::<usize>().await {
+        if *capacity.peek() != n {
+            capacity.set(n);
+        }
+    }
+}
+
 /// Chronological progress across the queue/album, along the bottom of the now
 /// playing view. Clicking any point seeks directly to that track and offset.
 #[component]
 fn QueueTimeline(queue: std::sync::Arc<Queue>) -> Element {
     let queues = use_context::<Signal<crate::queues::Queues>>();
     let source = queues.read().active_slot().source.clone();
-    let Some(tl) = Timeline::from_queue_with_source(&queue, source.as_deref()) else {
+    let capacity = use_signal(|| {
+        let win = dioxus::desktop::window();
+        let width = win.inner_size().to_logical::<f64>(win.scale_factor()).width;
+        crate::timeline::window_capacity(width)
+    });
+    use_hook(|| spawn(listen_timeline_capacity(capacity)));
+    let Some(tl) = Timeline::from_queue_with_source(&queue, source.as_deref(), capacity()) else {
         return rsx! {};
     };
     let total = fmt_duration(tl.total_secs.min(u64::from(u32::MAX)) as u32);

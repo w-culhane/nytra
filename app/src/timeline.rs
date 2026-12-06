@@ -19,9 +19,22 @@ const COLLAPSE_THRESHOLD: usize = 30;
 /// Above this many segments, the rail scrolls horizontally with a minimum
 /// segment width rather than squeezing segments into unclickable slivers.
 const SCROLL_THRESHOLD: usize = 36;
-/// Maximum segments mounted in the timeline rail so huge queues (e.g. a
-/// Favourites playlist) don't mount thousands of DOM nodes when toggling Now Playing.
+/// Minimum and maximum segments shown in a windowed timeline so duration
+/// proportionality stays readable across narrow and ultrawide windows.
+pub const MIN_WINDOW_SEGMENTS: usize = 9;
+pub const MAX_WINDOW_SEGMENTS: usize = 36;
+/// Target average segment width (px) and horizontal space reserved for end-caps.
+const TARGET_SEGMENT_PX: f64 = 44.0;
+const CAPS_RESERVE_PX: f64 = 140.0;
+#[cfg(test)]
 const MAX_SEGMENTS: usize = 64;
+
+/// How many timeline segments fit comfortably at `width_px` (the timeline's
+/// width) while keeping proportional track widths readable.
+pub fn window_capacity(width_px: f64) -> usize {
+    let usable = (width_px - CAPS_RESERVE_PX).max(0.0);
+    ((usable / TARGET_SEGMENT_PX).floor() as usize).clamp(MIN_WINDOW_SEGMENTS, MAX_WINDOW_SEGMENTS)
+}
 /// Proportional weight (seconds) for tracks whose duration isn't known.
 const FALLBACK_TRACK_SECS: u64 = 180;
 
@@ -187,13 +200,18 @@ impl Timeline {
     /// nothing playing or only a single track (already covered by the seek bar).
     #[cfg(test)]
     pub fn from_queue(queue: &Queue) -> Option<Self> {
-        Self::from_queue_with_source(queue, None)
+        Self::from_queue_with_source(queue, None, MAX_SEGMENTS)
     }
 
     /// Like [`Self::from_queue`], using the active queue's `source` (e.g.
     /// `"playlist:favourites"`) so playlists stay flat rather than guessing
-    /// multi-album structure from adjacent same-album tracks.
-    pub fn from_queue_with_source(queue: &Queue, source: Option<&str>) -> Option<Self> {
+    /// multi-album structure from adjacent same-album tracks, and bounding the
+    /// visible window to `max_segments`.
+    pub fn from_queue_with_source(
+        queue: &Queue,
+        source: Option<&str>,
+        max_segments: usize,
+    ) -> Option<Self> {
         let entries = queue.entries();
         if entries.len() <= 1 {
             return None;
@@ -322,16 +340,15 @@ impl Timeline {
             }
             TimelineKind::Queue => format!("{} of {n}", cur + 1),
         };
-        let (left_cap, right_cap) = if segments.len() > MAX_SEGMENTS {
+        let cap = max_segments.max(3);
+        let (left_cap, right_cap) = if segments.len() > cap {
             let cur_seg = segments
                 .iter()
                 .position(|s| s.standing == Standing::Current)
                 .unwrap_or(0);
-            let half = MAX_SEGMENTS / 2;
-            let start = cur_seg
-                .saturating_sub(half)
-                .min(segments.len() - MAX_SEGMENTS);
-            let end = start + MAX_SEGMENTS;
+            let half = cap / 2;
+            let start = cur_seg.saturating_sub(half).min(segments.len() - cap);
+            let end = start + cap;
             let left = (start > 0).then(|| collapse_ellipsis(&segments[..start], true));
             let right = (end < segments.len()).then(|| collapse_ellipsis(&segments[end..], false));
             segments = segments.drain(start..end).collect();
@@ -696,8 +713,15 @@ mod tests {
             }
         }
         let q = queue_of(album_heavy, 2);
-        let tl = Timeline::from_queue_with_source(&q, Some("playlist:favourites")).unwrap();
+        let tl = Timeline::from_queue_with_source(&q, Some("playlist:favourites"), MAX_SEGMENTS)
+            .unwrap();
         assert_eq!(tl.kind, TimelineKind::Queue);
         assert_eq!(tl.label, "3 of 20");
+
+        // Width-aware capacity scales cleanly with window width.
+        assert_eq!(window_capacity(400.0), MIN_WINDOW_SEGMENTS);
+        assert_eq!(window_capacity(800.0), 15);
+        assert_eq!(window_capacity(1200.0), 24);
+        assert_eq!(window_capacity(2400.0), MAX_WINDOW_SEGMENTS);
     }
 }
