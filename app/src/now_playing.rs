@@ -20,15 +20,12 @@ use crate::views::{
 };
 use crate::{NavHistory, NowPlaying, Position, View, fmt_duration, navigate, use_player};
 
-/// The size the view's cover is fetched at: 600 px (the album page's, and
-/// downloaded albums') shows sharp at the size it's drawn, up to about 600 px;
-/// a scaled-up (HiDPI) display needs more.
+/// The size the view's cover is fetched at: the large one kept with
+/// downloaded albums, so it's the same picture offline. The cover is drawn at
+/// over half the window's height (`.np-view-art`), well past the album page's
+/// 600 px in a large window.
 pub fn cover_size() -> u32 {
-    if dioxus::desktop::window().scale_factor() > 1.25 {
-        1000
-    } else {
-        600
-    }
+    library::PINNED_LARGE_COVER_SIZE
 }
 
 /// For the signed-in shell: fetches the view's cover for the song playing and

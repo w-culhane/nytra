@@ -15,7 +15,8 @@ use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Playlist, PlaylistWithS
 /// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
 pub const SYNC_PARALLEL: usize = 4;
 
-/// The sizes the app shows covers at (album page, grid, now playing).
+/// The sizes the app shows covers at, but for the now playing view's
+/// ([`crate::now_playing::cover_size`]): the album page's, the grid's, a row's.
 pub const COVER_SIZES: [u32; 3] = [600, 300, 96];
 
 /// Covers of albums that aren't downloaded are cached up to this size
@@ -1442,34 +1443,44 @@ async fn serve_cover(
 /// covers, `dc-…`) is seldom saved, but its album's is when the album is
 /// downloaded, and it's nearly always the same art. With whether to fetch
 /// `id` at `size` behind it: when it's a stand-in, or old.
+///
+/// The album's cover at `size` comes before a smaller one of the song's own:
+/// the now playing view's large cover is kept only for the album, and a
+/// smaller copy of the song's (the queue's, an earlier version's) would show
+/// blurry in its place.
 fn from_disk(
     store: &Store,
     id: &str,
     size: u32,
     album: Option<&str>,
 ) -> Option<(std::path::PathBuf, bool)> {
-    if let Some(found) = saved_cover(store, id, size) {
-        return Some(found);
-    }
-    let other = store.album_cover(album?)?;
-    if other == id {
-        return None;
-    }
-    saved_cover(store, &other, size).map(|(path, _)| (path, true))
-}
-
-/// The cover `id` from disk at `size`, or a saved size that may stand in for
-/// it; with whether to fetch it at `size` behind it.
-fn saved_cover(store: &Store, id: &str, size: u32) -> Option<(std::path::PathBuf, bool)> {
     // Shown as it is; fetched again behind it once old, in case the server
     // changed the art but kept its id.
     if let Some(path) = store.cover(id, size) {
         let stale = store.cover_is_stale(&path);
         return Some((path, stale));
     }
-    // A synced cover stands in for every smaller size, without asking the server.
-    if size <= library::PINNED_COVER_SIZE
-        && let Some(path) = store.cover(id, library::PINNED_COVER_SIZE)
+    let other = album
+        .and_then(|album| store.album_cover(album))
+        .filter(|other| other != id);
+    if let Some(path) = other.as_deref().and_then(|other| store.cover(other, size)) {
+        return Some((path, true));
+    }
+    stand_in(store, id, size).or_else(|| {
+        let (path, _) = stand_in(store, &other?, size)?;
+        Some((path, true))
+    })
+}
+
+/// A saved size of the cover `id` that may stand in for it at `size`, which
+/// isn't saved; with whether to fetch it at `size` behind it.
+fn stand_in(store: &Store, id: &str, size: u32) -> Option<(std::path::PathBuf, bool)> {
+    // A synced cover stands in for every smaller size, without asking the
+    // server: the nearest one, so the grid isn't given the large one.
+    if let Some(path) = library::PINNED_COVER_SIZES
+        .into_iter()
+        .filter(|&pinned| pinned >= size)
+        .find_map(|pinned| store.cover(id, pinned))
     {
         return Some((path, false));
     }
@@ -1494,8 +1505,9 @@ pub fn cached_cover(
 }
 
 /// [`cached_cover`], with the size it's saved at: `size` itself counts, so a
-/// cover fetched at a size outside [`COVER_SIZES`] (HiDPI's now playing one)
-/// is found too.
+/// cover fetched at a size outside [`COVER_SIZES`] is found too. The album's
+/// cover is used when it's the bigger of the two and the song's own falls
+/// short of `size` (the now playing view's, kept only for the album).
 pub fn nearest_cached_cover(
     store: &Store,
     id: Option<&str>,
@@ -1503,14 +1515,18 @@ pub fn nearest_cached_cover(
     album: Option<&str>,
 ) -> Option<(std::path::PathBuf, u32)> {
     let sizes: Vec<u32> = COVER_SIZES.iter().copied().chain([size]).collect();
-    id.and_then(|id| store.nearest_cover(id, size, &sizes))
-        .or_else(|| {
-            let other = store.album_cover(album?)?;
-            if Some(other.as_str()) == id {
-                return None;
-            }
-            store.nearest_cover(&other, size, &sizes)
-        })
+    let own = id.and_then(|id| store.nearest_cover(id, size, &sizes));
+    if own.as_ref().is_some_and(|(_, saved)| *saved >= size) {
+        return own;
+    }
+    let albums = album
+        .and_then(|album| store.album_cover(album))
+        .filter(|other| Some(other.as_str()) != id)
+        .and_then(|other| store.nearest_cover(&other, size, &sizes));
+    match (own, albums) {
+        (Some(own), Some(albums)) if albums.1 <= own.1 => Some(own),
+        (own, albums) => albums.or(own),
+    }
 }
 
 /// Saved sizes that may stand in for `size` while it's fetched: bigger ones,
@@ -1519,7 +1535,7 @@ fn stand_in_sizes(size: u32) -> Vec<u32> {
     let mut sizes: Vec<u32> = COVER_SIZES
         .iter()
         .copied()
-        .chain([library::PINNED_COVER_SIZE])
+        .chain(library::PINNED_COVER_SIZES)
         .filter(|&s| s != size && s * 2 >= size)
         .collect();
     sizes.sort_unstable_by_key(|&s| (s < size, s.abs_diff(size)));
@@ -1701,9 +1717,11 @@ mod tests {
         assert_eq!(image_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
         // The album page's 600 px cover can start as the grid's 300; the
         // grid's 300 never as now playing's 96 (too blurry).
-        assert_eq!(stand_in_sizes(600), [300]);
-        assert_eq!(stand_in_sizes(300), [600]);
-        assert_eq!(stand_in_sizes(96), [300, 600]);
+        assert_eq!(stand_in_sizes(600), [1200, 300]);
+        assert_eq!(stand_in_sizes(300), [600, 1200]);
+        assert_eq!(stand_in_sizes(96), [300, 600, 1200]);
+        // Now playing's 1200 can start as the album page's 600, no smaller.
+        assert_eq!(stand_in_sizes(1200), [600]);
         assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
     }
 
@@ -1727,8 +1745,9 @@ mod tests {
             .join(format!("al-1-{}", library::PINNED_COVER_SIZE));
         std::fs::write(&pinned, b"x").unwrap();
 
-        // Now playing's 600 px, and HiDPI's 1000, of the song's disc cover.
-        for size in [600, 1000, 96] {
+        // The album page's 600 px, now playing's 1200 (a library synced
+        // before that one was kept) and a row's 96, of the song's disc cover.
+        for size in [600, 1200, 96] {
             assert_eq!(
                 from_disk(&store, "dc-1:1", size, Some("a1")),
                 Some((pinned.clone(), true)),
@@ -1737,22 +1756,51 @@ mod tests {
         }
         // The media controls' (mpris::use_cover_art), from disk only.
         assert_eq!(
-            nearest_cached_cover(&store, Some("dc-1:1"), 600, Some("a1")),
+            nearest_cached_cover(&store, Some("dc-1:1"), 1200, Some("a1")),
             Some((pinned.clone(), 600))
         );
-        // HiDPI's 1000 px is looked for too, not only the usual sizes.
-        let big = dir.join("covers").join("al-1-1000");
-        std::fs::write(&big, b"x").unwrap();
+        // A size outside the usual ones is looked for too.
+        let odd = dir.join("covers").join("al-1-1000");
+        std::fs::write(&odd, b"x").unwrap();
         assert_eq!(
             nearest_cached_cover(&store, Some("dc-1:1"), 1000, Some("a1")),
-            Some((big.clone(), 1000))
+            Some((odd.clone(), 1000))
         );
-        std::fs::remove_file(&big).unwrap();
+        std::fs::remove_file(&odd).unwrap();
         // The album's own cover needs nothing fetched behind it.
         assert_eq!(
             from_disk(&store, "al-1", 600, Some("a1")),
-            Some((pinned, false))
+            Some((pinned.clone(), false))
         );
+
+        // Once the large cover is kept, now playing shows it, even with a
+        // smaller copy of the song's own cached (the queue's row, the bar).
+        let large = dir
+            .join("covers")
+            .join(format!("al-1-{}", library::PINNED_LARGE_COVER_SIZE));
+        std::fs::write(&large, b"x").unwrap();
+        let own = dir.join("cache/covers").join("dc-9-600");
+        std::fs::write(&own, b"x").unwrap();
+        assert_eq!(
+            from_disk(&store, "dc-9", 1200, Some("a1")),
+            Some((large.clone(), true))
+        );
+        assert_eq!(
+            nearest_cached_cover(&store, Some("dc-9"), 1200, Some("a1")),
+            Some((large.clone(), 1200))
+        );
+        assert_eq!(
+            from_disk(&store, "al-1", 1200, Some("a1")),
+            Some((large, false))
+        );
+        // The smaller sizes still get the smaller synced cover, not the large.
+        for size in [300, 96] {
+            assert_eq!(
+                from_disk(&store, "al-1", size, Some("a1")),
+                Some((pinned.clone(), false)),
+                "{size} px"
+            );
+        }
         // Nothing saved for either: left to the server.
         assert_eq!(from_disk(&store, "dc-2:1", 600, Some("a2")), None);
         assert_eq!(from_disk(&store, "dc-2:1", 600, None), None);
