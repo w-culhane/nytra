@@ -74,11 +74,126 @@ fn find_ci_word(haystack: &str, needle: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Text that joins the names in an artist credit. Matched ASCII
+/// case-insensitively; longer joiners come before their own prefixes.
+const JOINERS: &[&str] = &[
+    " featuring ",
+    " feat. ",
+    " feat ",
+    " with ",
+    " and ",
+    " vs. ",
+    " ft. ",
+    " vs ",
+    " ft ",
+    " & ",
+    " x ",
+    " / ",
+    " • ",
+    ", ",
+    "; ",
+];
+
+/// The joiner starting at byte `at` of `text`, if any. At the very start of
+/// the text a joiner may lack its leading space (e.g. `"feat. Kai"`).
+fn joiner_at(text: &str, at: usize) -> Option<usize> {
+    let rest = text.get(at..)?;
+    JOINERS.iter().find_map(|j| {
+        let j = if at == 0 { j.trim_start() } else { j };
+        rest.get(..j.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(j))
+            .then_some(j.len())
+    })
+}
+
+/// Splits `gap`, a stretch of credit text naming none of the linked artists as
+/// the server spells them, into the `(start, end)` byte ranges of the `count`
+/// names it holds. A lone name keeps any joiner inside it (`"Simon & Garfunkel"`);
+/// several names must be separated by exactly `count - 1` joiners.
+fn alias_ranges(gap: &str, count: usize) -> Option<Vec<(usize, usize)>> {
+    let mut names: Vec<(usize, usize)> = Vec::new();
+    let mut name_start = None;
+    let mut at = 0;
+    while at < gap.len() {
+        if let Some(len) = joiner_at(gap, at) {
+            if let Some(start) = name_start.take() {
+                names.push((start, at));
+            }
+            at += len;
+        } else {
+            name_start.get_or_insert(at);
+            at += gap[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if let Some(start) = name_start {
+        names.push((start, gap.len()));
+    }
+    if count == 1 && !names.is_empty() {
+        names = vec![(names[0].0, names[names.len() - 1].1)];
+    }
+    (names.len() == count
+        && names
+            .iter()
+            .all(|&(start, end)| !gap[start..end].trim().is_empty()))
+    .then_some(names)
+}
+
+/// Lays `refs` over the credit `text` in order, keeping the text's own
+/// joiners and spellings. An artist the text names differently from the server
+/// (an alias such as `"N’to"` for `"NTO"`) takes the name left between its
+/// neighbours. `None` if the text can't be divided among `refs` that way.
+fn credits_over(text: &str, refs: &[ArtistRef]) -> Option<Vec<CreditPart>> {
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    // Artists not found by name since the last one that was.
+    let mut aliases: Vec<&ArtistRef> = Vec::new();
+    let fill = |parts: &mut Vec<CreditPart>, gap: &str, aliases: &mut Vec<&ArtistRef>| {
+        if aliases.is_empty() {
+            if !gap.is_empty() {
+                parts.push(CreditPart::Text(gap.to_owned()));
+            }
+            return Some(());
+        }
+        let mut at = 0;
+        let ranges = alias_ranges(gap, aliases.len())?;
+        for (r, (start, end)) in aliases.drain(..).zip(ranges) {
+            if start > at {
+                parts.push(CreditPart::Text(gap[at..start].to_owned()));
+            }
+            parts.push(CreditPart::Artist {
+                id: r.id.clone(),
+                name: gap[start..end].to_owned(),
+            });
+            at = end;
+        }
+        if at < gap.len() {
+            parts.push(CreditPart::Text(gap[at..].to_owned()));
+        }
+        Some(())
+    };
+    for r in refs {
+        let Some((start, end)) = find_ci(&text[cursor..], &r.name) else {
+            aliases.push(r);
+            continue;
+        };
+        let (start, end) = (cursor + start, cursor + end);
+        fill(&mut parts, &text[cursor..start], &mut aliases)?;
+        parts.push(CreditPart::Artist {
+            id: r.id.clone(),
+            name: text[start..end].to_owned(),
+        });
+        cursor = end;
+    }
+    fill(&mut parts, &text[cursor..], &mut aliases)?;
+    Some(parts)
+}
+
 /// Splits an artist credit into clickable artist links and joining text.
-/// Preserves original joiners from `display` (e.g. `"Noisia & Joe Seven"`,
-/// `"Flume feat. Kai"`) when every artist in `refs` appears in order; otherwise
-/// joins `refs` with `", "`. Falls back to the single `fallback_name` /
-/// `fallback_id` when `refs` is empty.
+/// Preserves the wording of `display` (e.g. `"Noisia & Joe Seven"`,
+/// `"Flume feat. Kai"`) when it can be divided among `refs` in order, linking
+/// a name the server spells differently to the artist in that position;
+/// otherwise joins `refs` with `", "`. Falls back to the single
+/// `fallback_name` / `fallback_id` when `refs` is empty.
 pub fn credits(
     display: Option<&str>,
     fallback_name: Option<&str>,
@@ -101,35 +216,13 @@ pub fn credits(
             None => CreditPart::Text(name.to_owned()),
         }];
     }
-    if let Some(text) = display
+    if let Some(parts) = display
         .or(fallback_name)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .and_then(|text| credits_over(text, refs))
     {
-        let mut parts = Vec::new();
-        let mut rest = text;
-        let mut all_matched = true;
-        for r in refs {
-            if let Some((start, end)) = find_ci(rest, &r.name) {
-                if start > 0 {
-                    parts.push(CreditPart::Text(rest[..start].to_owned()));
-                }
-                parts.push(CreditPart::Artist {
-                    id: r.id.clone(),
-                    name: rest[start..end].to_owned(),
-                });
-                rest = &rest[end..];
-            } else {
-                all_matched = false;
-                break;
-            }
-        }
-        if all_matched {
-            if !rest.is_empty() {
-                parts.push(CreditPart::Text(rest.to_owned()));
-            }
-            return parts;
-        }
+        return parts;
     }
     let mut parts = Vec::with_capacity(refs.len() * 2);
     for (i, r) in refs.iter().enumerate() {
@@ -680,6 +773,94 @@ mod tests {
                 id: "f1".into(),
                 name: "Flume".into(),
             }]
+        );
+    }
+
+    fn artist_ref(id: &str, name: &str) -> ArtistRef {
+        ArtistRef {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn linked(id: &str, name: &str) -> CreditPart {
+        CreditPart::Artist {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn text(s: &str) -> CreditPart {
+        CreditPart::Text(s.into())
+    }
+
+    #[test]
+    fn links_alias_spellings_to_the_artist_in_that_position() {
+        // One artist credited under an earlier spelling, between two exact names.
+        let refs = [
+            artist_ref("w", "Worakls"),
+            artist_ref("n", "NTO"),
+            artist_ref("j", "Joachim Pastor"),
+        ];
+        assert_eq!(
+            credits(Some("Worakls, N’to & Joachim Pastor"), None, None, &refs),
+            vec![
+                linked("w", "Worakls"),
+                text(", "),
+                linked("n", "N’to"),
+                text(" & "),
+                linked("j", "Joachim Pastor"),
+            ]
+        );
+        // A sole artist credited under a former name, joiner and all.
+        assert_eq!(
+            credits(
+                Some("RÜFÜS"),
+                None,
+                None,
+                &[artist_ref("r", "RÜFÜS DU SOL")]
+            ),
+            vec![linked("r", "RÜFÜS")]
+        );
+        assert_eq!(
+            credits(
+                Some("Simon & Garfunkel"),
+                None,
+                None,
+                &[artist_ref("s", "Simon and Garfunkel")]
+            ),
+            vec![linked("s", "Simon & Garfunkel")]
+        );
+        // Aliases at either end, and two in a row.
+        let refs = [artist_ref("n", "NTO"), artist_ref("r", "RÜFÜS DU SOL")];
+        assert_eq!(
+            credits(Some("N’to feat. RÜFÜS"), None, None, &refs),
+            vec![linked("n", "N’to"), text(" feat. "), linked("r", "RÜFÜS")]
+        );
+        // A guest credit starts with its joiner.
+        assert_eq!(
+            credits(Some("feat. N’to"), None, None, &[artist_ref("n", "NTO")]),
+            vec![text("feat. "), linked("n", "N’to")]
+        );
+        // Too few names for the artists: list the artists as the server names them.
+        let refs = [artist_ref("w", "Worakls"), artist_ref("n", "NTO")];
+        assert_eq!(
+            credits(Some("Worakls"), None, None, &refs),
+            vec![linked("w", "Worakls"), text(", "), linked("n", "NTO")]
+        );
+        // A lone alias takes everything between its neighbours' joiners.
+        let refs = [
+            artist_ref("w", "Worakls"),
+            artist_ref("n", "NTO"),
+            artist_ref("j", "Joachim Pastor"),
+        ];
+        assert_eq!(
+            credits(Some("Worakls, A, B, C & Joachim Pastor"), None, None, &refs).len(),
+            5
+        );
+        assert_eq!(
+            credits(Some("Worakls, A, B, C & Joachim Pastor"), None, None, &refs)[2],
+            linked("n", "A, B, C")
         );
     }
 
