@@ -262,6 +262,12 @@ pub async fn sign_out(
     if let Some(mut queues) = try_consume_context::<Signal<queues::Queues>>() {
         queues.set(queues::Queues::new());
     }
+    if let Some(mut cache) = try_consume_context::<playlists::PlaylistCache>() {
+        cache.0.set(None);
+    }
+    if let Some(mut dialogs) = try_consume_context::<playlists::PlaylistDialogs>() {
+        dialogs.0.set(None);
+    }
 }
 
 pub(crate) fn save_queues_before_close() {
@@ -337,6 +343,9 @@ fn App() -> Element {
         })
     });
     use_context_provider(|| playlists::PlaylistQuery(Signal::new(String::new())));
+    use_context_provider(|| playlists::PlaylistCache(Signal::new(None)));
+    use_context_provider(|| playlists::PlaylistDialogs(Signal::new(None)));
+    use_context_provider(|| playlists::PlaylistRevision(Signal::new(0)));
 
     // Start the engine once and pump its events into the NowPlaying signal.
     #[cfg(target_os = "linux")]
@@ -462,6 +471,7 @@ fn App() -> Element {
             }
             queue::ToastLayer {}
             queue::MenuLayer {}
+            playlists::PlaylistDialogLayer {}
             // Over everything, but the page stays mounted underneath.
             views::PopupLayer {}
         }

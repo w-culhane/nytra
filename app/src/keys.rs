@@ -215,6 +215,7 @@ pub struct State {
     pub popup: bool,
     pub album_selected: bool,
     pub playlist_selected: bool,
+    pub playlist_editable: bool,
     pub track_selected: bool,
     /// The grid shows only favourites.
     pub favourites_only: bool,
@@ -416,6 +417,13 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (QueueMenu, MENU_KEYS, "Queue options for selected track"),
                     (Favourite, "f", "Favourite / unfavourite selected track"),
                 ]);
+                if s.playlist_editable {
+                    c.extend([
+                        (RemoveSong, "x / Delete", "Remove selected track"),
+                        (MoveSongDown, "J", "Move selected track down"),
+                        (MoveSongUp, "K", "Move selected track up"),
+                    ]);
+                }
             } else {
                 c.extend([
                     (AddToQueue, "a", "Add playlist to queue"),
@@ -707,9 +715,25 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "Enter" if s.now_playing && s.up_next_song => Some(PlayUpNext),
             "Delete" if stroke.shift && s.queue_song && !s.now_playing => Some(RemoveRest),
             "X" if s.queue_song && !s.now_playing => Some(RemoveRest),
-            "x" | "Delete" if s.queue_song && !s.now_playing => Some(RemoveSong),
-            "J" if s.queue_song && !s.now_playing => Some(MoveSongDown),
-            "K" if s.queue_song && !s.now_playing => Some(MoveSongUp),
+            "x" | "Delete"
+                if (s.queue_song
+                    || (s.page == Page::Playlist && s.track_selected && s.playlist_editable))
+                    && !s.now_playing =>
+            {
+                Some(RemoveSong)
+            }
+            "J" if (s.queue_song
+                || (s.page == Page::Playlist && s.track_selected && s.playlist_editable))
+                && !s.now_playing =>
+            {
+                Some(MoveSongDown)
+            }
+            "K" if (s.queue_song
+                || (s.page == Page::Playlist && s.track_selected && s.playlist_editable))
+                && !s.now_playing =>
+            {
+                Some(MoveSongUp)
+            }
             "a" => Some(AddToQueue),
             "A" => Some(PlayNext),
             "N" => Some(AddToNewQueue),
@@ -840,6 +864,7 @@ struct Ctx {
     library: Signal<Library>,
     playlist_query: crate::playlists::PlaylistQuery,
     playlist_cache: crate::playlists::PlaylistCache,
+    playlist_dialogs: crate::playlists::PlaylistDialogs,
     catalog: Signal<Catalog>,
     order: crate::views::AlbumOrder,
     np: Signal<NowPlaying>,
@@ -866,6 +891,7 @@ fn use_ctx() -> Ctx {
         library: use_context(),
         playlist_query: use_context(),
         playlist_cache: use_context(),
+        playlist_dialogs: use_context(),
         catalog: use_context(),
         order: use_context(),
         np: use_context(),
@@ -934,9 +960,20 @@ impl Ctx {
             up_next_song: selection.up_next.is_some() && now_playing,
             help: *get!(self.keys.help),
             palette: get!(self.keys.palette).is_some(),
-            popup: get!(self.popups).is_some(),
+            popup: get!(self.popups).is_some() || get!(self.playlist_dialogs.0).is_some(),
             album_selected: selection.album.is_some(),
             playlist_selected: selection.playlist.is_some(),
+            playlist_editable: !*get!(self.server.unreachable)
+                && match &*get!(self.view) {
+                    View::Playlist(crate::playlists::PlaylistId::Server(id)) => {
+                        get!(self.playlist_cache.0).as_ref().is_none_or(|list| {
+                            list.iter().find(|p| p.id == *id).is_none_or(|p| {
+                                crate::playlists::can_edit(p, &self.client.login().username)
+                            })
+                        })
+                    }
+                    _ => false,
+                },
             track_selected: selection.track.is_some(),
             favourites_only: get!(self.library).favourites,
         }
@@ -971,7 +1008,7 @@ impl Ctx {
                 self.menus.back();
             }
             Action::MenuForward => js(
-                "if (document.activeElement?.matches?.('.context-menu .pick-queue-item')) \
+                "if (document.activeElement?.matches?.('.context-menu :is(.pick-queue-item, .pick-playlist-item)')) \
                  document.activeElement.click();",
             ),
             Action::ScrollHelp(dy) => js(format!(
@@ -1154,7 +1191,7 @@ impl Ctx {
                     x: at.0,
                     y: at.1,
                     target,
-                    picking: false,
+                    submenu: None,
                 }));
             }
         }
@@ -1449,6 +1486,62 @@ impl Ctx {
                 }
             }
             PlaySong | RemoveSong | RemoveRest | MoveSongDown | MoveSongUp => {
+                if !state.queue_song
+                    && state.page == Page::Playlist
+                    && let (
+                        View::Playlist(crate::playlists::PlaylistId::Server(pl_id)),
+                        Some(index),
+                    ) = (view.peek().clone(), selection.track)
+                {
+                    match command {
+                        RemoveSong => {
+                            spawn(crate::playlists::remove_playlist_song(
+                                self.client.clone(),
+                                self.popups,
+                                self.toasts,
+                                pl_id,
+                                index,
+                            ));
+                        }
+                        MoveSongDown | MoveSongUp => {
+                            let client = self.client.clone();
+                            let offline = self.offline.clone();
+                            let server = self.server;
+                            let popups = self.popups;
+                            let down = command == MoveSongDown;
+                            spawn(async move {
+                                let Ok(mut pl) = crate::offline::load_playlist(
+                                    &client,
+                                    &offline,
+                                    Some(server),
+                                    &pl_id,
+                                )
+                                .await
+                                else {
+                                    return;
+                                };
+                                let to = if down {
+                                    (index + 1).min(pl.entry.len().saturating_sub(1))
+                                } else {
+                                    index.saturating_sub(1)
+                                };
+                                if crate::playlists::move_entry(&mut pl.entry, index, to) {
+                                    let song_ids: Vec<String> =
+                                        pl.entry.iter().map(|s| s.id.clone()).collect();
+                                    crate::playlists::reorder_playlist_songs(
+                                        client, popups, pl_id, song_ids,
+                                    )
+                                    .await;
+                                    js(format!(
+                                        "window.__keys.focus('.tracks tr[data-track=\"{to}\"]');"
+                                    ));
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 let Some(id) = selection.entry else {
                     return;
                 };

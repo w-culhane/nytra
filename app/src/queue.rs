@@ -38,14 +38,20 @@ pub enum PlayFrom {
     Playlist { playlist: PlaylistId, index: usize },
 }
 
-/// An open menu, at window coordinates. `picking`: showing the queues to add
-/// to, in place of its own items.
+/// Which submenu of the context menu is open, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuSubmenu {
+    Queues,
+    Playlists,
+}
+
+/// An open menu, at window coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub x: f64,
     pub y: f64,
     pub target: Target,
-    pub picking: bool,
+    pub submenu: Option<MenuSubmenu>,
 }
 
 /// The open menu, if any. One at a time.
@@ -62,18 +68,17 @@ impl Menus {
             x: p.x,
             y: p.y,
             target,
-            picking: false,
+            submenu: None,
         }));
     }
 
-    /// Out of the queues to pick from, back to the menu's own items. False if
-    /// it wasn't showing them.
+    /// Out of a submenu, back to the menu's own items. False if none was open.
     pub fn back(mut self) -> bool {
-        let picking = self.0.peek().as_ref().is_some_and(|m| m.picking);
-        if picking && let Some(m) = self.0.write().as_mut() {
-            m.picking = false;
+        let in_sub = self.0.peek().as_ref().is_some_and(|m| m.submenu.is_some());
+        if in_sub && let Some(m) = self.0.write().as_mut() {
+            m.submenu = None;
         }
-        picking
+        in_sub
     }
 }
 
@@ -272,18 +277,36 @@ pub fn MenuLayer() -> Element {
     let view = use_context::<Signal<crate::View>>();
     let history = use_context::<crate::NavHistory>();
     let favourites = use_context::<crate::favourites::Favourites>();
+    let playlist_cache = use_context::<crate::playlists::PlaylistCache>();
+    let crate::playlists::PlaylistDialogs(mut playlist_dialogs) = use_context();
+    let offline_now = try_consume_context::<Server>().is_some_and(|s| (s.unreachable)());
     let (
         Some(Menu {
             x,
             y,
             target,
-            picking,
+            submenu,
         }),
         Some(client),
     ) = (menu(), session.read().clone())
     else {
         return rsx! {};
     };
+    let can_add_to_playlist = matches!(target, Target::Album { .. } | Target::Tracks { .. });
+    let editable_playlists: Vec<(String, String)> = playlist_cache
+        .0
+        .read()
+        .as_ref()
+        .map(|list| {
+            let mut items: Vec<(String, String)> = list
+                .iter()
+                .filter(|pl| crate::playlists::can_edit(pl, &client.login().username))
+                .map(|pl| (pl.id.clone(), pl.name.clone()))
+                .collect();
+            items.sort_by_key(|a| a.1.to_lowercase());
+            items
+        })
+        .unwrap_or_default();
     let (name, collection, open_label, from) = match &target {
         Target::Album { name, .. } => (name.clone(), true, "Open album", false),
         Target::Playlist { name, .. } => (name.clone(), true, "Open playlist", false),
@@ -298,31 +321,34 @@ pub fn MenuLayer() -> Element {
         }
         Target::Tracks { .. } | Target::Playlist { .. } => None,
     };
-    let item = move |act: Act| {
+    let item = {
         let (client, player, target) = (client.clone(), player.clone(), target.clone());
-        move |_| {
-            menu.set(None);
-            let (client, target) = (client.clone(), target.clone());
-            match (act, target) {
-                (Act::Add(dest), target) => {
-                    spawn(add(client, player.clone(), popups, toasts, target, dest));
+        move |act: Act| {
+            let (client, player, target) = (client.clone(), player.clone(), target.clone());
+            move |_| {
+                menu.set(None);
+                let (client, target) = (client.clone(), target.clone());
+                match (act, target) {
+                    (Act::Add(dest), target) => {
+                        spawn(add(client, player.clone(), popups, toasts, target, dest));
+                    }
+                    (Act::Play { shuffle }, Target::Album { id, .. }) => {
+                        spawn(crate::views::play_album(client, popups, id, shuffle));
+                    }
+                    (Act::Play { shuffle }, Target::Playlist { id, .. }) => {
+                        spawn(crate::views::play_playlist(client, popups, id, shuffle));
+                    }
+                    (Act::Open, Target::Album { id, .. }) => {
+                        crate::navigate(view, history, crate::View::Album(id));
+                    }
+                    (Act::Open, Target::Playlist { id, .. }) => {
+                        crate::navigate(view, history, crate::View::Playlist(id));
+                    }
+                    (Act::PlayFrom, Target::Tracks { from: Some(at), .. }) => {
+                        spawn(play_from(client, popups, at));
+                    }
+                    _ => {}
                 }
-                (Act::Play { shuffle }, Target::Album { id, .. }) => {
-                    spawn(crate::views::play_album(client, popups, id, shuffle));
-                }
-                (Act::Play { shuffle }, Target::Playlist { id, .. }) => {
-                    spawn(crate::views::play_playlist(client, popups, id, shuffle));
-                }
-                (Act::Open, Target::Album { id, .. }) => {
-                    crate::navigate(view, history, crate::View::Album(id));
-                }
-                (Act::Open, Target::Playlist { id, .. }) => {
-                    crate::navigate(view, history, crate::View::Playlist(id));
-                }
-                (Act::PlayFrom, Target::Tracks { from: Some(at), .. }) => {
-                    spawn(play_from(client, popups, at));
-                }
-                _ => {}
             }
         }
     };
@@ -337,18 +363,16 @@ pub fn MenuLayer() -> Element {
         .collect();
     drop(qs);
     // Rows and separators, for the height.
-    let (items, seps) = if picking {
-        (rows.len() + 2, 1)
-    } else if collection {
-        (7, 1)
-    } else if from {
-        (5, 1)
-    } else {
-        (4, 0)
+    let (items, seps) = match submenu {
+        Some(MenuSubmenu::Queues) => (rows.len() + 2, 1),
+        Some(MenuSubmenu::Playlists) => (editable_playlists.len() + 2, 1),
+        None if collection => (7 + usize::from(can_add_to_playlist), 1),
+        None if from => (5 + usize::from(can_add_to_playlist), 1),
+        None => (4 + usize::from(can_add_to_playlist), 0),
     };
     // Below the queue items: a separator and the favourite item.
     let (items, seps) = match favourite {
-        Some(_) if !picking => (items + 1, seps + 1),
+        Some(_) if submenu.is_none() => (items + 1, seps + 1),
         _ => (items, seps),
     };
     let starred = favourite
@@ -373,11 +397,11 @@ pub fn MenuLayer() -> Element {
             style: "--menu-h: min({height}px, calc(100vh - 16px)); \
                     left: min({x}px, calc(100vw - var(--menu-w) - 8px)); \
                     top: min({y}px, calc(100vh - var(--menu-h) - 8px));",
-            if picking {
+            if submenu == Some(MenuSubmenu::Queues) {
                 button { class: "menu-item menu-back", role: "menuitem",
                     onclick: move |_| { menus.back(); },
                     Svg { icon: Icon::Back }
-                    span { class: "menu-item-text", "Add to" }
+                    span { class: "menu-item-text", "Add to queue" }
                 }
                 div { class: "menu-sep", role: "separator" }
                 for (i, (id, name, can)) in rows.into_iter().enumerate() {
@@ -400,6 +424,66 @@ pub fn MenuLayer() -> Element {
                 button { class: "menu-item new-queue-item", role: "menuitem",
                     onclick: item(Act::Add(Dest::New)),
                     "New queue"
+                }
+            } else if submenu == Some(MenuSubmenu::Playlists) {
+                button { class: "menu-item menu-back", role: "menuitem",
+                    onclick: move |_| { menus.back(); },
+                    Svg { icon: Icon::Back }
+                    span { class: "menu-item-text", "Add to playlist" }
+                }
+                div { class: "menu-sep", role: "separator" }
+                for (i, (pl_id, pl_name)) in editable_playlists.into_iter().enumerate() {
+                    button { key: "{pl_id}", class: "menu-item playlist-pick-item", role: "menuitem",
+                        onmounted: move |e| async move {
+                            if i == 0 {
+                                focus(e).await;
+                            }
+                        },
+                        onclick: {
+                            let (client, target, pl_id, pl_name) =
+                                (client.clone(), target.clone(), pl_id.clone(), pl_name.clone());
+                            move |_| {
+                                menu.set(None);
+                                let (client, target, pl_id, pl_name) = (
+                                    client.clone(),
+                                    target.clone(),
+                                    pl_id.clone(),
+                                    pl_name.clone(),
+                                );
+                                spawn(async move {
+                                    let song_ids = target_song_ids(&client, popups, target).await;
+                                    if !song_ids.is_empty() {
+                                        crate::playlists::add_songs_to_playlist(
+                                            client, popups, toasts, pl_id, pl_name, song_ids,
+                                        )
+                                        .await;
+                                    }
+                                });
+                            }
+                        },
+                        span { class: "menu-item-text", "{pl_name}" }
+                    }
+                }
+                button { class: "menu-item new-playlist-item", role: "menuitem",
+                    onclick: {
+                        let (client, target, suggested) = (client.clone(), target.clone(), name.clone());
+                        move |_| {
+                            menu.set(None);
+                            let (client, target, suggested) =
+                                (client.clone(), target.clone(), suggested.clone());
+                            spawn(async move {
+                                let song_ids = target_song_ids(&client, popups, target).await;
+                                if !song_ids.is_empty() {
+                                    playlist_dialogs.set(Some(crate::playlists::PlaylistDialog::Create {
+                                        song_ids,
+                                        suggested_name: suggested,
+                                        open_after: false,
+                                    }));
+                                }
+                            });
+                        }
+                    },
+                    "New playlist…"
                 }
             } else {
                 div { class: "menu-label muted", title: "{name}", "{name}" }
@@ -449,7 +533,7 @@ pub fn MenuLayer() -> Element {
                     button { class: "menu-item pick-queue-item", role: "menuitem",
                         onclick: move |_| {
                             if let Some(m) = menu.write().as_mut() {
-                                m.picking = true;
+                                m.submenu = Some(MenuSubmenu::Queues);
                             }
                         },
                         span { class: "menu-item-text", "Add to other queue…" }
@@ -459,6 +543,35 @@ pub fn MenuLayer() -> Element {
                         onclick: item(Act::Add(Dest::New)),
                         span { class: "menu-item-text", "Add to new queue" }
                         span { class: "menu-item-key", "N" }
+                    }
+                }
+                if can_add_to_playlist {
+                    button {
+                        class: "menu-item pick-playlist-item",
+                        role: "menuitem",
+                        disabled: offline_now,
+                        onclick: {
+                            let client = client.clone();
+                            move |_| {
+                                if playlist_cache.0.peek().is_none() {
+                                    let client = client.clone();
+                                    let offline = try_consume_context::<Offline>().unwrap_or_default();
+                                    let server = try_consume_context::<Server>();
+                                    let mut cache = playlist_cache.0;
+                                    spawn(async move {
+                                        if let Ok(list) =
+                                            crate::offline::load_playlists(&client, &offline, server).await
+                                        {
+                                            cache.set(Some(list));
+                                        }
+                                    });
+                                }
+                                if let Some(m) = menu.write().as_mut() {
+                                    m.submenu = Some(MenuSubmenu::Playlists);
+                                }
+                            }
+                        },
+                        span { class: "menu-item-text", "Add to playlist…" }
                     }
                 }
                 if let Some((kind, id, album)) = favourite {
@@ -476,6 +589,25 @@ pub fn MenuLayer() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Resolves the ordered song IDs of `target` for adding to a playlist.
+async fn target_song_ids(client: &Client, popups: Popups, target: Target) -> Vec<String> {
+    match target {
+        Target::Tracks { tracks, .. } => tracks.into_iter().map(|t| t.song.id).collect(),
+        Target::Album { id, .. } => {
+            let offline = try_consume_context::<Offline>().unwrap_or_default();
+            let server = try_consume_context::<Server>();
+            match load_album(client, &offline, server, &id).await {
+                Ok(a) => a.song.into_iter().map(|s| s.id).collect(),
+                Err(e) => {
+                    show_popup(popups, Popup::load("Couldn't load this album", &e));
+                    Vec::new()
+                }
+            }
+        }
+        Target::Playlist { .. } => Vec::new(),
     }
 }
 
@@ -625,6 +757,39 @@ pub fn QueuePanel() -> Element {
             if n > 0 {
                 div { class: "queue-subhead",
                     span { class: "muted queue-summary", "{summary}" }
+                    {
+                        let offline_now = try_consume_context::<Server>()
+                            .is_some_and(|s| (s.unreachable)());
+                        let crate::playlists::PlaylistDialogs(mut playlist_dialogs) = use_context();
+                        let song_ids: Vec<String> = queue
+                            .entries()
+                            .iter()
+                            .map(|e| e.track.song.id.clone())
+                            .collect();
+                        let queue_name = queues.read().active_slot().name.clone();
+                        let suggested = if queue_name == crate::queues::DEFAULT_NAME {
+                            String::new()
+                        } else {
+                            queue_name
+                        };
+                        rsx! {
+                            button {
+                                class: "queue-save-playlist",
+                                r#type: "button",
+                                disabled: offline_now,
+                                title: if offline_now { "Unavailable while offline" } else { "Save queue as playlist" },
+                                onclick: move |_| {
+                                    playlist_dialogs.set(Some(crate::playlists::PlaylistDialog::Create {
+                                        song_ids: song_ids.clone(),
+                                        suggested_name: suggested.clone(),
+                                        open_after: false,
+                                    }));
+                                },
+                                Svg { icon: Icon::Plus }
+                                "Save"
+                            }
+                        }
+                    }
                 }
             }
             if n > 0 {

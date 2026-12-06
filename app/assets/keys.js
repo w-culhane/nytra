@@ -377,7 +377,7 @@
       if (plain && key === 'Home') return void keys.overlayEdge(true);
       if (plain && (key === 'G' || key === 'End')) return void keys.overlayEdge(false);
       if (plain && (key === 'l' || key === 'ArrowRight')) {
-        if (t.matches('.context-menu .pick-queue-item')) t.click();
+        if (t.matches('.context-menu :is(.pick-queue-item, .pick-playlist-item)')) t.click();
         return;
       }
       if (plain && (key === 'h' || key === 'ArrowLeft')) {

@@ -389,7 +389,6 @@ pub fn Shell() -> Element {
     crate::mpris::use_cover_art(offline.clone());
     crate::queue_store::use_queue_store(client, offline);
     use_album_order(catalog);
-    use_context_provider(|| crate::playlists::PlaylistCache(Signal::new(None)));
     use_context_provider(crate::keys::Keys::new);
     let current_view = view();
     let library_shown = current_view == View::Albums;
