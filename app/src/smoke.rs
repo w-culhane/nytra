@@ -851,7 +851,7 @@ async fn keyboard() -> Result<(), String> {
     wait_for(
         "the palette to filter",
         "[...document.querySelectorAll('.keys-palette-row span')].map(s => s.textContent)\
-            .join() === 'Open selected album'",
+            .join() === \"Open selected album,Open selected album's artist\"",
     )
     .await?;
     shot("02e-command-palette").await?;
@@ -891,7 +891,7 @@ async fn keyboard() -> Result<(), String> {
         ("Select track", true),
         ("Play album", true),
         ("Select album", false),
-        ("Search albums", false),
+        ("Search albums", true),
         ("Refresh library", false),
         ("Next sort order", false),
     ] {
@@ -1153,9 +1153,40 @@ async fn queue_controls() -> Result<(), String> {
     Ok(())
 }
 
-/// The queue panel lists every entry with the current one marked; dragging a
-/// row's grip moves it, × removes it, double-click plays it. Leaves the panel
-/// open.
+/// JS: the queue panel's list stands for `len` entries, the rows around what's
+/// in view rendered and spacers holding the place of the rest.
+fn queue_list_spans(len: usize) -> String {
+    format!(
+        "(() => {{ const l = document.querySelector('.queue-panel .queue-list'); \
+            if (!l) return false; \
+            const rows = l.querySelectorAll('.queue-row').length; \
+            const pad = [...l.querySelectorAll('.queue-spacer')]\
+                .reduce((sum, e) => sum + e.offsetHeight, 0); \
+            return rows > 0 && rows * 48 + pad === {len} * 48; }})()"
+    )
+}
+
+/// Scrolls the queue panel to its top and waits for the queue's first entry to
+/// be the first row there.
+async fn queue_list_top(q: &player::Queue) -> Result<(), String> {
+    let first = q.entries().first().ok_or("empty queue")?.id;
+    act("document.querySelector('.queue-list').scrollTop = 0; return true;").await?;
+    wait_for(
+        "the queue panel at its top",
+        &format!(
+            "document.querySelector('.queue-list').scrollTop === 0 \
+                && document.querySelector('.queue-row')?.dataset.entry === '{first}'"
+        ),
+    )
+    .await?;
+    // Let the rows in view settle before acting on them.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(())
+}
+
+/// The queue panel lists the queue (the rows around what's in view) with the
+/// current entry marked; dragging a row's grip moves it, × removes it,
+/// double-click plays it. Leaves the panel open.
 async fn queue_panel() -> Result<(), String> {
     let q = wait_for_queue("a queue of 3 or more", |q| {
         q.len() >= 3 && q.current().is_some()
@@ -1164,11 +1195,8 @@ async fn queue_panel() -> Result<(), String> {
     let cur = q.current_id().ok_or("nothing current")?;
     click(".np-volume .queue-toggle").await?;
     wait_for(
-        "queue panel with every entry",
-        &format!(
-            "document.querySelectorAll('.queue-panel .queue-row').length === {}",
-            q.len()
-        ),
+        "queue panel standing for every entry",
+        &queue_list_spans(q.len()),
     )
     .await?;
     wait_for(
@@ -1192,8 +1220,19 @@ async fn queue_panel() -> Result<(), String> {
         return Err("a press without a drag reordered the queue".into());
     }
 
-    // Drag the last entry, by its title, over the first row, and let go.
-    let last = q.entries().last().ok_or("empty queue")?.id;
+    // Drag the last entry listed, by its title, over the first row, and let go.
+    queue_list_top(&q).await?;
+    let shown = eval::<String>(
+        "const rows = document.querySelectorAll('.queue-row'); \
+         return rows[rows.length - 1].dataset.entry;",
+    )
+    .await?;
+    let last = q
+        .entries()
+        .iter()
+        .find(|e| e.id.to_string() == shown)
+        .ok_or("the last row is not a queue entry")?
+        .id;
     act("const rows = document.querySelectorAll('.queue-row'); \
          rows[rows.length - 1].querySelector('.queue-text').dispatchEvent(\
              new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
@@ -1267,16 +1306,13 @@ async fn queue_panel() -> Result<(), String> {
     });
     let q = wait_for_queue("40 more entries", |now| now.len() == q.len() + 40).await?;
     wait_for(
-        "the panel listing them",
-        &format!(
-            "document.querySelectorAll('.queue-row').length === {}",
-            q.len()
-        ),
+        "the panel standing for them too",
+        &queue_list_spans(q.len()),
     )
     .await?;
+    queue_list_top(&q).await?;
     act(
-        "const l = document.querySelector('.queue-list'); l.scrollTop = 0; \
-         const rows = l.querySelectorAll('.queue-row'); \
+        "const rows = document.querySelectorAll('.queue-list .queue-row'); \
          rows[0].querySelector('.queue-text').dispatchEvent(\
              new MouseEvent('mousedown', {bubbles: true, cancelable: true, button: 0})); \
          rows[1].dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return true;",
