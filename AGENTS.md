@@ -21,8 +21,9 @@ music client built as a 4-crate Rust workspace (Rust edition 2024):
   (`app/src/smoke.rs`).
 - **`packaging/`** — Shared Linux desktop/AppStream/icon installer
   (`packaging/linux/`), Nix package & Home Manager module (`packaging/nix/`),
-  Fedora RPM spec (`packaging/fedora/`), Arch PKGBUILD (`packaging/arch/`), and
-  SPDX license helper (`packaging/licenses.sh`).
+  Fedora RPM spec and `build-rpm.sh` (`packaging/fedora/`), Arch PKGBUILD and
+  `build-package.sh` (`packaging/arch/`), and SPDX license helper
+  (`packaging/licenses.sh`).
 
 ## Build, Test & Lint Commands
 
@@ -42,6 +43,9 @@ dbus-run-session -- cargo test --locked -p nytra controls_player_on_session_bus 
 # Offscreen UI smoke run (no window shown; writes PNGs to target/smoke/default/)
 cargo build && scripts/smoke.sh
 
+# The same with the NYTRA_* settings from a gitignored .env (e.g. a test server login)
+scripts/with-env.sh scripts/smoke.sh
+
 # Nix packaging & flake checks (remember to `git add` new files first)
 nix flake show
 nix build --no-link .#nytra
@@ -58,8 +62,8 @@ nix flake check
 - **Configuration, state & XDG paths:**
   - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional
     declarative account (`[account]`: `server`, `username`) and `[offline]`
-    settings (`kbps`: 96, 128, or 192). Never store passwords or auth tokens
-    here.
+    settings (`kbps`: 96, 128, or 192; `auto_sync`). Never store passwords or
+    auth tokens here.
   - System keyring via `oo7` (`app/src/account.rs`) — Stores the Subsonic
     `salt:token` secret (never the plaintext password). Keep tokens out of
     `Debug` output, logs, and errors (`subsonic::SavedLogin`, `subsonic::Client`,
@@ -106,6 +110,10 @@ nix flake check
 - **Crate dependency & license changes:** Regenerate the SPDX license expression
   with `packaging/licenses.sh` and update `License:` in
   `packaging/fedora/nytra.spec` and `license=` in `packaging/arch/PKGBUILD`.
+- **Version bumps:** The version lives in `[workspace.package]` in `Cargo.toml`.
+  Match it in `Version:` in `packaging/fedora/nytra.spec` and `pkgver=` in
+  `packaging/arch/PKGBUILD` (their build scripts refuse a mismatch), and add a
+  `<release>` to `packaging/linux/com.nytra.desktop.metainfo.xml`.
 - **Nix flake evaluation & fileset:** Nix flakes only see git-tracked
   files—stage new files with `git add` before running `nix build` or
   `nix flake check`. If the build needs new top-level paths, add them to
