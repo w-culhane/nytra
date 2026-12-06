@@ -917,8 +917,10 @@ input:focus-visible { outline: none; }
 .np-tl-seg { position: relative; flex: 1 1 0; min-width: 6px; height: 18px; padding: 0;
   display: flex; align-items: center; background: transparent; border-radius: 0;
   cursor: pointer; }
+.np-tl-row { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.np-tl-row > .np-tl-rail { flex: 1; min-width: 0; }
 .np-tl-rail.scrollable .np-tl-seg { min-width: 18px; }
-.np-tl-rail.scrollable .np-tl-seg.ellipsis, .np-tl-seg.ellipsis { flex: none; min-width: auto; }
+.np-tl-seg.ellipsis { flex: none; min-width: auto; }
 .np-tl-cap { display: inline-flex; align-items: center; height: 18px; padding: 0 7px;
   border-radius: 9px; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
   color: var(--muted); background: color-mix(in srgb, var(--text) 10%, transparent); }

@@ -101,7 +101,7 @@
   });
 
   document.addEventListener('pointerleave', event => {
-    if (event.target?.matches?.('.np-tl-rail')) hideTip();
+    if (event.target?.matches?.('.np-tl-row')) hideTip();
   }, true);
 
   // Show the timeline tooltip when tabbing through segments with the keyboard.

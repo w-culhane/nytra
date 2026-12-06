@@ -280,7 +280,9 @@ pub fn NowPlayingView() -> Element {
 /// playing view. Clicking any point seeks directly to that track and offset.
 #[component]
 fn QueueTimeline(queue: std::sync::Arc<Queue>) -> Element {
-    let Some(tl) = Timeline::from_queue(&queue) else {
+    let queues = use_context::<Signal<crate::queues::Queues>>();
+    let source = queues.read().active_slot().source.clone();
+    let Some(tl) = Timeline::from_queue_with_source(&queue, source.as_deref()) else {
         return rsx! {};
     };
     let total = fmt_duration(tl.total_secs.min(u64::from(u32::MAX)) as u32);
@@ -305,11 +307,25 @@ fn QueueTimeline(queue: std::sync::Arc<Queue>) -> Element {
                 }
                 span { class: "np-tl-label", "{tl.label}" }
             }
-            div { class: "np-tl-rail", class: if scrollable { "scrollable" },
-                for (i, seg) in tl.segments.into_iter().enumerate() {
+            div { class: "np-tl-row",
+                if let Some(cap) = tl.left_cap {
                     TimelineSegment {
-                        key: "{i}-{seg.start_secs}-{seg.duration_secs}",
-                        seg,
+                        seg: cap,
+                        current_track_secs: tl.current_track_secs,
+                    }
+                }
+                div { class: "np-tl-rail", class: if scrollable { "scrollable" },
+                    for (i, seg) in tl.segments.into_iter().enumerate() {
+                        TimelineSegment {
+                            key: "{i}-{seg.start_secs}-{seg.duration_secs}",
+                            seg,
+                            current_track_secs: tl.current_track_secs,
+                        }
+                    }
+                }
+                if let Some(cap) = tl.right_cap {
+                    TimelineSegment {
+                        seg: cap,
                         current_track_secs: tl.current_track_secs,
                     }
                 }

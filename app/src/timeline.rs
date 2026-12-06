@@ -171,6 +171,10 @@ impl Segment {
 pub struct Timeline {
     pub kind: TimelineKind,
     pub segments: Vec<Segment>,
+    /// Pinned summary cap for tracks hidden before the visible window.
+    pub left_cap: Option<Segment>,
+    /// Pinned summary cap for tracks hidden after the visible window.
+    pub right_cap: Option<Segment>,
     pub before_current_secs: u64,
     pub current_track_secs: u32,
     pub total_secs: u64,
@@ -181,20 +185,28 @@ pub struct Timeline {
 impl Timeline {
     /// Builds the contextual timeline for `queue`, or `None` when there is
     /// nothing playing or only a single track (already covered by the seek bar).
+    #[cfg(test)]
     pub fn from_queue(queue: &Queue) -> Option<Self> {
+        Self::from_queue_with_source(queue, None)
+    }
+
+    /// Like [`Self::from_queue`], using the active queue's `source` (e.g.
+    /// `"playlist:favourites"`) so playlists stay flat rather than guessing
+    /// multi-album structure from adjacent same-album tracks.
+    pub fn from_queue_with_source(queue: &Queue, source: Option<&str>) -> Option<Self> {
         let entries = queue.entries();
         if entries.len() <= 1 {
             return None;
         }
         let cur = queue.current_index()?;
+        let is_playlist = source.is_some_and(|s| s.starts_with("playlist:"));
         let runs = group_runs(entries);
-        // Treat as multi-album only when album runs actually dominate the queue
-        // (at least half the tracks live in multi-track album runs), so a mixed
-        // playlist with occasional adjacent same-album tracks stays a flat Queue.
+        // Treat as multi-album only when not a playlist and album runs actually
+        // dominate the queue (at least half the tracks live in multi-track album runs).
         let in_multi_track_runs: usize =
             runs.iter().filter(|r| r.len() > 1).map(AlbumRun::len).sum();
-        let has_album_structure = in_multi_track_runs * 2 >= entries.len();
-        let kind = if runs.len() == 1 && album_key(&entries[0]).is_some() {
+        let has_album_structure = !is_playlist && in_multi_track_runs * 2 >= entries.len();
+        let kind = if !is_playlist && runs.len() == 1 && album_key(&entries[0]).is_some() {
             TimelineKind::Album
         } else if runs.len() > 1 && has_album_structure {
             TimelineKind::Albums
@@ -310,7 +322,7 @@ impl Timeline {
             }
             TimelineKind::Queue => format!("{} of {n}", cur + 1),
         };
-        if segments.len() > MAX_SEGMENTS {
+        let (left_cap, right_cap) = if segments.len() > MAX_SEGMENTS {
             let cur_seg = segments
                 .iter()
                 .position(|s| s.standing == Standing::Current)
@@ -320,23 +332,20 @@ impl Timeline {
                 .saturating_sub(half)
                 .min(segments.len() - MAX_SEGMENTS);
             let end = start + MAX_SEGMENTS;
-            let mut windowed = Vec::with_capacity(MAX_SEGMENTS + 2);
-            if start > 0 {
-                let left_cap = collapse_ellipsis(&segments[..start], true);
-                windowed.push(left_cap);
-            }
-            windowed.extend(segments[start..end].iter().cloned());
-            if end < segments.len() {
-                let right_cap = collapse_ellipsis(&segments[end..], false);
-                windowed.push(right_cap);
-            }
-            segments = windowed;
-        }
+            let left = (start > 0).then(|| collapse_ellipsis(&segments[..start], true));
+            let right = (end < segments.len()).then(|| collapse_ellipsis(&segments[end..], false));
+            segments = segments.drain(start..end).collect();
+            (left, right)
+        } else {
+            (None, None)
+        };
         let scrollable = segments.len() > SCROLL_THRESHOLD;
 
         Some(Self {
             kind,
             segments,
+            left_cap,
+            right_cap,
             before_current_secs,
             current_track_secs,
             total_secs,
@@ -655,17 +664,40 @@ mod tests {
         assert_eq!(tl.kind, TimelineKind::Queue);
         assert_eq!(tl.total_secs, 15_000);
         assert_eq!(tl.before_current_secs, 7_500);
-        // 64 windowed segments + left cap + right cap.
-        assert_eq!(tl.segments.len(), MAX_SEGMENTS + 2);
-        assert_eq!(tl.segments.first().unwrap().ellipsis_badge(), Some("← 43"));
-        assert_eq!(tl.segments.last().unwrap().ellipsis_badge(), Some("43 →"));
+        // 64 windowed segments + pinned left/right end-caps.
+        assert_eq!(tl.segments.len(), MAX_SEGMENTS);
+        assert_eq!(
+            tl.left_cap.as_ref().and_then(Segment::ellipsis_badge),
+            Some("← 43")
+        );
+        assert_eq!(
+            tl.right_cap.as_ref().and_then(Segment::ellipsis_badge),
+            Some("43 →")
+        );
         // Clicking the start of the left cap seeks to track 0.
-        let (id, pos) = tl.segments.first().unwrap().seek_at(0.0).unwrap();
+        let (id, pos) = tl.left_cap.as_ref().unwrap().seek_at(0.0).unwrap();
         assert_eq!(id, q.entries()[0].id);
         assert_eq!(pos, Duration::ZERO);
         // Clicking halfway into the right cap jumps into the hidden tail.
-        let (id, _) = tl.segments.last().unwrap().seek_at(0.5).unwrap();
+        let (id, _) = tl.right_cap.as_ref().unwrap().seek_at(0.5).unwrap();
         let idx = q.entries().iter().position(|e| e.id == id).unwrap();
         assert!((107..150).contains(&idx), "jumped to {idx}");
+
+        // A playlist source with consecutive album runs still stays TimelineKind::Queue.
+        let mut album_heavy = Vec::new();
+        for a in 0..4 {
+            for t in 0..5 {
+                album_heavy.push(song(
+                    &format!("a{a}t{t}"),
+                    Some(&format!("a{a}")),
+                    Some(&format!("Album {a}")),
+                    Some(120),
+                ));
+            }
+        }
+        let q = queue_of(album_heavy, 2);
+        let tl = Timeline::from_queue_with_source(&q, Some("playlist:favourites")).unwrap();
+        assert_eq!(tl.kind, TimelineKind::Queue);
+        assert_eq!(tl.label, "3 of 20");
     }
 }
