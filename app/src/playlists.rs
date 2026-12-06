@@ -5,10 +5,10 @@ use subsonic::{Playlist, Song, StarKind};
 
 use crate::album;
 use crate::artist;
-use crate::favourites::FavouriteButton;
+use crate::favourites::{FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, LibrarySync, Server, cached_playlists, load_playlist, load_playlists, tracks_from,
+    self, LibrarySync, Server, cached_playlists, load_playlist_by_id, load_playlists, tracks_from,
     use_offline,
 };
 use crate::queue::{PlayFrom, Target, use_menus};
@@ -17,6 +17,49 @@ use crate::widgets::SearchField;
 use crate::{
     NavHistory, NowPlaying, Popup, Popups, View, fmt_duration, navigate, show_popup, use_client,
 };
+
+/// Identifies either the virtual Favourites playlist or a server playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaylistId {
+    Favourites,
+    Server(String),
+}
+
+impl PlaylistId {
+    /// Non-colliding key for DOM attributes (`data-playlist`) and Dioxus keys.
+    pub fn dom_key(&self) -> String {
+        match self {
+            Self::Favourites => "favourites".to_owned(),
+            Self::Server(id) => format!("id:{id}"),
+        }
+    }
+
+    pub fn from_dom_key(key: &str) -> Option<Self> {
+        if key == "favourites" {
+            Some(Self::Favourites)
+        } else {
+            key.strip_prefix("id:")
+                .map(|id| Self::Server(id.to_owned()))
+        }
+    }
+
+    pub fn queue_source(&self) -> String {
+        match self {
+            Self::Favourites => "playlist:favourites".to_owned(),
+            Self::Server(id) => format!("playlist:{id}"),
+        }
+    }
+}
+
+/// Whether the virtual Favourites playlist matches the playlist search query.
+pub fn matches_favourites(query: &str) -> bool {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return true;
+    }
+    const HAYSTACK: &str = "favourites favorites starred liked";
+    words.iter().all(|w| HAYSTACK.contains(w.as_str()))
+}
 
 /// Search query on the Playlists page, kept in context so it survives visiting a playlist.
 #[derive(Clone, Copy)]
@@ -119,8 +162,8 @@ pub fn PlaylistsView() -> Element {
     let cached = cache();
     let loaded_read = loaded.read();
     let playlists = match (&cached, &*loaded_read) {
-        (Some(list), _) => list,
-        (None, Some(Ok(list))) => list,
+        (Some(list), _) => list.as_slice(),
+        (None, Some(Ok(list))) => list.as_slice(),
         (None, Some(Err(_))) => {
             return rsx! { LoadFailed { what: "playlists", on_retry: move |_| loaded.restart() } };
         }
@@ -129,19 +172,28 @@ pub fn PlaylistsView() -> Element {
         }
     };
 
-    if playlists.is_empty() {
-        return rsx! {
-            div { class: "empty muted", "No playlists yet." }
-        };
-    }
-
     let q = query();
+    let show_favourites = matches_favourites(&q);
     let visible = filter_and_sort(playlists, &q);
-    if visible.is_empty() {
+    if !show_favourites && visible.is_empty() {
         return rsx! {
             div { class: "empty muted", "No playlists match “{q}”." }
         };
     }
+
+    let fav_count = use_context::<Favourites>().starred.read().songs.len();
+    let fav_key = PlaylistId::Favourites.dom_key();
+    let fav_overlays =
+        hovered.read().as_ref() == Some(&fav_key) || focused.read().as_ref() == Some(&fav_key);
+    let fav_target = Target::Playlist {
+        id: PlaylistId::Favourites,
+        name: "Favourites".into(),
+    };
+    let fav_byline = if fav_count == 1 {
+        "1 track".to_owned()
+    } else {
+        format!("{fav_count} tracks")
+    };
 
     let me = client.login().username.clone();
     let offline_now = (server.unreachable)();
@@ -149,17 +201,95 @@ pub fn PlaylistsView() -> Element {
     rsx! {
         div { class: "playlists-page",
             div { class: "artist-grid playlist-grid", class: if offline_now { "offline" },
+                if show_favourites {
+                    div {
+                        key: "{fav_key}",
+                        class: "card playlist-card favourites-card",
+                        tabindex: "-1",
+                        "data-playlist": "{fav_key}",
+                        "data-index": "0",
+                        onmouseenter: {
+                            let fav_key = fav_key.clone();
+                            move |_| hovered.set(Some(fav_key.clone()))
+                        },
+                        onmouseleave: {
+                            let fav_key = fav_key.clone();
+                            move |_| {
+                                if hovered.peek().as_ref() == Some(&fav_key) {
+                                    hovered.set(None);
+                                }
+                            }
+                        },
+                        onfocusin: {
+                            let fav_key = fav_key.clone();
+                            move |_| focused.set(Some(fav_key.clone()))
+                        },
+                        onfocusout: {
+                            let fav_key = fav_key.clone();
+                            move |_| {
+                                if focused.peek().as_ref() == Some(&fav_key) {
+                                    focused.set(None);
+                                }
+                            }
+                        },
+                        onclick: move |_| navigate(view, history, View::Playlist(PlaylistId::Favourites)),
+                        oncontextmenu: {
+                            let fav_target = fav_target.clone();
+                            move |e: MouseEvent| menus.open(&e, fav_target.clone())
+                        },
+                        div { class: "art",
+                            div { class: "cover favourites-cover",
+                                Svg { icon: Icon::Heart }
+                            }
+                            if fav_overlays && fav_count > 0 {
+                                button { class: "play-overlay", title: "Play",
+                                    onclick: {
+                                        let client = client.clone();
+                                        move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            spawn(play_playlist(
+                                                client.clone(),
+                                                popups,
+                                                PlaylistId::Favourites,
+                                                false,
+                                            ));
+                                        }
+                                    },
+                                    Svg { icon: Icon::Play }
+                                }
+                                button { class: "enqueue-overlay", title: "Add to queue",
+                                    onclick: {
+                                        let (client, fav_target) = (client.clone(), fav_target.clone());
+                                        move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            crate::queue::enqueue(client.clone(), fav_target.clone());
+                                        }
+                                    },
+                                    Svg { icon: Icon::AddToQueue }
+                                }
+                            }
+                        }
+                        div { class: "caption",
+                            div { class: "title", title: "Favourites", "Favourites" }
+                            div { class: "muted byline",
+                                span { class: "card-meta", "{fav_byline}" }
+                            }
+                        }
+                    }
+                }
                 for (idx, pl) in visible.into_iter().enumerate() {
                     {
-                        let id = pl.id.clone();
+                        let pl_id = PlaylistId::Server(pl.id.clone());
+                        let dom_key = pl_id.dom_key();
                         let name = pl.name.clone();
                         let cover = pl.cover_art.clone();
                         let target = Target::Playlist {
-                            id: id.clone(),
+                            id: pl_id.clone(),
                             name: name.clone(),
                         };
-                        let overlays = hovered.read().as_ref() == Some(&id)
-                            || focused.read().as_ref() == Some(&id);
+                        let overlays = hovered.read().as_ref() == Some(&dom_key)
+                            || focused.read().as_ref() == Some(&dom_key);
+                        let card_index = idx + usize::from(show_favourites);
                         let tracks_label = if pl.song_count == 1 {
                             "1 track".to_owned()
                         } else {
@@ -174,38 +304,38 @@ pub fn PlaylistsView() -> Element {
                         };
                         rsx! {
                             div {
-                                key: "{id}",
+                                key: "{dom_key}",
                                 class: "card playlist-card",
                                 tabindex: "-1",
-                                "data-playlist": "{id}",
-                                "data-index": "{idx}",
+                                "data-playlist": "{dom_key}",
+                                "data-index": "{card_index}",
                                 onmouseenter: {
-                                    let id = id.clone();
-                                    move |_| hovered.set(Some(id.clone()))
+                                    let dom_key = dom_key.clone();
+                                    move |_| hovered.set(Some(dom_key.clone()))
                                 },
                                 onmouseleave: {
-                                    let id = id.clone();
+                                    let dom_key = dom_key.clone();
                                     move |_| {
-                                        if hovered.peek().as_ref() == Some(&id) {
+                                        if hovered.peek().as_ref() == Some(&dom_key) {
                                             hovered.set(None);
                                         }
                                     }
                                 },
                                 onfocusin: {
-                                    let id = id.clone();
-                                    move |_| focused.set(Some(id.clone()))
+                                    let dom_key = dom_key.clone();
+                                    move |_| focused.set(Some(dom_key.clone()))
                                 },
                                 onfocusout: {
-                                    let id = id.clone();
+                                    let dom_key = dom_key.clone();
                                     move |_| {
-                                        if focused.peek().as_ref() == Some(&id) {
+                                        if focused.peek().as_ref() == Some(&dom_key) {
                                             focused.set(None);
                                         }
                                     }
                                 },
                                 onclick: {
-                                    let id = id.clone();
-                                    move |_| navigate(view, history, View::Playlist(id.clone()))
+                                    let pl_id = pl_id.clone();
+                                    move |_| navigate(view, history, View::Playlist(pl_id.clone()))
                                 },
                                 oncontextmenu: {
                                     let target = target.clone();
@@ -216,10 +346,10 @@ pub fn PlaylistsView() -> Element {
                                     if overlays {
                                         button { class: "play-overlay", title: "Play",
                                             onclick: {
-                                                let (client, id) = (client.clone(), id.clone());
+                                                let (client, pl_id) = (client.clone(), pl_id.clone());
                                                 move |e: MouseEvent| {
                                                     e.stop_propagation();
-                                                    spawn(play_playlist(client.clone(), popups, id.clone(), false));
+                                                    spawn(play_playlist(client.clone(), popups, pl_id.clone(), false));
                                                 }
                                             },
                                             Svg { icon: Icon::Play }
@@ -251,9 +381,10 @@ pub fn PlaylistsView() -> Element {
     }
 }
 
-/// Detail page for a single playlist: cover & metadata on the left, track list on the right.
+/// Detail page for a single playlist (or the virtual Favourites playlist):
+/// cover & metadata on the left, track list on the right.
 #[component]
-pub fn PlaylistDetail(id: String) -> Element {
+pub fn PlaylistDetail(id: PlaylistId) -> Element {
     let client = use_client();
     let view = use_context::<Signal<View>>();
     let history = use_context::<NavHistory>();
@@ -264,12 +395,18 @@ pub fn PlaylistDetail(id: String) -> Element {
     let offline = use_offline();
     let server = use_context::<Server>();
     let sync = use_context::<LibrarySync>();
+    let favourites = use_context::<Favourites>();
+    let is_favourites = id == PlaylistId::Favourites;
 
     let mut loaded = use_resource({
         let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
         move || {
+            // Live-update Favourites whenever a song is starred or unstarred.
+            if id == PlaylistId::Favourites {
+                let _ = (favourites.starred)();
+            }
             let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
-            async move { load_playlist(&client, &offline, Some(server), &id).await }
+            async move { load_playlist_by_id(&client, &offline, Some(server), &id).await }
         }
     });
 
@@ -306,10 +443,7 @@ pub fn PlaylistDetail(id: String) -> Element {
     let files = files.read();
     let tracks = tracks_from(&client, &p.entry, &files);
     let offline_now = (server.unreachable)();
-    let (name, source) = (
-        p.playlist.name.clone(),
-        Some(format!("playlist:{}", p.playlist.id)),
-    );
+    let (name, source) = (p.playlist.name.clone(), Some(id.queue_source()));
     let play_from = {
         let (tracks, name, source) = (tracks.clone(), name.clone(), source.clone());
         move |start: usize| crate::queues::play(tracks.clone(), start, None, &name, source.clone())
@@ -368,7 +502,13 @@ pub fn PlaylistDetail(id: String) -> Element {
                 }
             }
             div { class: "album-side",
-                Cover { cover: p.playlist.cover_art.clone(), size: 600, placeholder: 300 }
+                if is_favourites {
+                    div { class: "cover favourites-cover",
+                        Svg { icon: Icon::Heart }
+                    }
+                } else {
+                    Cover { cover: p.playlist.cover_art.clone(), size: 600, placeholder: 300 }
+                }
                 div { class: "album-info",
                     div { class: "album-heading",
                         div { class: "album-kicker",
@@ -408,7 +548,7 @@ pub fn PlaylistDetail(id: String) -> Element {
                             onclick: {
                                 let (client, id, name) = (
                                     client.clone(),
-                                    p.playlist.id.clone(),
+                                    id.clone(),
                                     p.playlist.name.clone(),
                                 );
                                 move |_| {
@@ -429,7 +569,13 @@ pub fn PlaylistDetail(id: String) -> Element {
             }
             section { class: "panel album-tracks",
                 if p.entry.is_empty() {
-                    div { class: "empty muted", "This playlist is empty." }
+                    div { class: "empty muted",
+                        if is_favourites {
+                            "No favourite songs yet. Star a song to add it here."
+                        } else {
+                            "This playlist is empty."
+                        }
+                    }
                 } else {
                     table { class: "tracks remix-tracks playlist-tracks", class: if offline_now { "offline" },
                         colgroup {
@@ -447,7 +593,7 @@ pub fn PlaylistDetail(id: String) -> Element {
                                 let is_saved = files.get(i).is_some_and(Option::is_some);
                                 let unavailable = offline_now && !is_saved;
                                 let is_playing = playing_id.as_deref() == Some(s.id.as_str());
-                                let target = one_playlist_track(&tracks, i, s, &p.playlist.id);
+                                let target = one_playlist_track(&tracks, i, s, &id);
                                 let (title_parts, extra_remixer) = artist::title_with_remixers(s);
                                 let album_id = s.album_id.clone();
                                 let album_name = s.album.clone().unwrap_or_default();
@@ -556,12 +702,17 @@ pub fn PlaylistDetail(id: String) -> Element {
     }
 }
 
-fn one_playlist_track(tracks: &[player::Track], i: usize, song: &Song, playlist: &str) -> Target {
+fn one_playlist_track(
+    tracks: &[player::Track],
+    i: usize,
+    song: &Song,
+    playlist: &PlaylistId,
+) -> Target {
     Target::Tracks {
         tracks: tracks.get(i).cloned().into_iter().collect(),
         name: song.title.clone(),
         from: Some(PlayFrom::Playlist {
-            playlist: playlist.to_owned(),
+            playlist: playlist.clone(),
             index: i,
         }),
     }
@@ -599,5 +750,21 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(matched, ["Zebra"]);
+    }
+
+    #[test]
+    fn playlist_id_dom_key_round_trips_without_collision() {
+        assert_eq!(
+            PlaylistId::from_dom_key(&PlaylistId::Favourites.dom_key()),
+            Some(PlaylistId::Favourites)
+        );
+        // Even a server playlist literally named/id'd "favourites" cannot collide.
+        let server = PlaylistId::Server("favourites".into());
+        assert_ne!(server.dom_key(), PlaylistId::Favourites.dom_key());
+        assert_eq!(PlaylistId::from_dom_key(&server.dom_key()), Some(server));
+        assert!(matches_favourites(""));
+        assert!(matches_favourites("fav"));
+        assert!(matches_favourites("liked"));
+        assert!(!matches_favourites("ambient"));
     }
 }

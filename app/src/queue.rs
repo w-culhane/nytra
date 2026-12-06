@@ -10,7 +10,8 @@ use player::{Command, Entry, EntryId, Place, PlayerHandle, Track};
 use subsonic::{Client, StarKind};
 
 use crate::icons::{Icon, Svg};
-use crate::offline::{Offline, Server, load_album, load_playlist, to_tracks};
+use crate::offline::{Offline, Server, load_album, load_playlist_by_id, to_tracks};
+use crate::playlists::PlaylistId;
 use crate::queues::{QueueId, Queues};
 use crate::{NowPlaying, Popup, Popups, show_popup, use_player};
 
@@ -26,15 +27,15 @@ pub enum Target {
     },
     /// An album, loaded when picked.
     Album { id: String, name: String },
-    /// A playlist, loaded when picked.
-    Playlist { id: String, name: String },
+    /// A playlist (or virtual Favourites playlist), loaded when picked.
+    Playlist { id: PlaylistId, name: String },
 }
 
 /// A track's place in its album or playlist, for "Play from here".
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayFrom {
     Album { album: String, index: usize },
-    Playlist { playlist: String, index: usize },
+    Playlist { playlist: PlaylistId, index: usize },
 }
 
 /// An open menu, at window coordinates. `picking`: showing the queues to add
@@ -118,7 +119,7 @@ pub async fn add(
 ) {
     let source = match &target {
         Target::Album { id, .. } => Some(format!("album:{id}")),
-        Target::Playlist { id, .. } => Some(format!("playlist:{id}")),
+        Target::Playlist { id, .. } => Some(id.queue_source()),
         Target::Tracks { .. } => None,
     };
     let (tracks, name) = match target {
@@ -136,7 +137,7 @@ pub async fn add(
         Target::Playlist { id, name } => {
             let offline = try_consume_context::<Offline>().unwrap_or_default();
             let server = try_consume_context::<Server>();
-            match load_playlist(&client, &offline, server, &id).await {
+            match load_playlist_by_id(&client, &offline, server, &id).await {
                 Ok(p) => (to_tracks(&client, &offline, &p.entry), name),
                 Err(e) => {
                     return show_popup(popups, Popup::load("Couldn't load this playlist", &e));
@@ -219,13 +220,13 @@ async fn play_from(client: Client, popups: Popups, at: PlayFrom) {
             }
         }
         PlayFrom::Playlist { playlist, index } => {
-            match load_playlist(&client, &offline, server, &playlist).await {
+            match load_playlist_by_id(&client, &offline, server, &playlist).await {
                 Ok(p) => crate::queues::play(
                     to_tracks(&client, &offline, &p.entry),
                     index,
                     None,
                     &p.playlist.name,
-                    Some(format!("playlist:{}", p.playlist.id)),
+                    Some(playlist.queue_source()),
                 ),
                 Err(e) => show_popup(popups, Popup::load("Couldn't load this playlist", &e)),
             }

@@ -1130,6 +1130,88 @@ pub async fn load_playlist(
     }
 }
 
+/// Builds the virtual Favourites playlist from starred songs: from the saved
+/// library once metadata is synced (or while offline), else from the server.
+pub async fn load_favourites_playlist(
+    client: &Client,
+    offline: &Offline,
+    server: Option<Server>,
+) -> Result<PlaylistWithSongs, subsonic::Error> {
+    let synthesize = |entry: Vec<Song>| {
+        let duration = entry.iter().filter_map(|s| s.duration).sum();
+        let song_count = entry.len() as u32;
+        PlaylistWithSongs {
+            playlist: Playlist {
+                id: String::new(),
+                name: "Favourites".into(),
+                song_count,
+                duration,
+                ..Default::default()
+            },
+            entry,
+        }
+    };
+    let unreachable = server.is_some_and(|s| *s.unreachable.peek());
+    if let Some(store) = offline.0.clone() {
+        let local = tokio::task::spawn_blocking(move || {
+            if store.metadata_synced() || unreachable {
+                store
+                    .starred_songs()
+                    .inspect_err(|e| tracing::warn!("starred songs: {e}"))
+                    .ok()
+            } else {
+                None
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(songs) = local {
+            return Ok(synthesize(songs));
+        }
+    }
+    match client.starred_songs().await {
+        Ok(mut songs) => {
+            if let Some(mut server) = server {
+                server.unreachable.set(false);
+            }
+            songs.sort_by(|a, b| b.starred.cmp(&a.starred).then_with(|| a.id.cmp(&b.id)));
+            Ok(synthesize(songs))
+        }
+        Err(e) => {
+            if e.is_unreachable() {
+                if let Some(mut server) = server {
+                    server.unreachable.set(true);
+                }
+                if let Some(store) = offline.0.clone()
+                    && let Ok(Ok(songs)) =
+                        tokio::task::spawn_blocking(move || store.starred_songs()).await
+                {
+                    return Ok(synthesize(songs));
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Loads either the virtual Favourites playlist or a server playlist.
+pub async fn load_playlist_by_id(
+    client: &Client,
+    offline: &Offline,
+    server: Option<Server>,
+    id: &crate::playlists::PlaylistId,
+) -> Result<PlaylistWithSongs, subsonic::Error> {
+    match id {
+        crate::playlists::PlaylistId::Favourites => {
+            load_favourites_playlist(client, offline, server).await
+        }
+        crate::playlists::PlaylistId::Server(id) => {
+            load_playlist(client, offline, server, id).await
+        }
+    }
+}
+
 /// Everything shown on an artist page: the artist with their own releases,
 /// tracks by other artists they remixed, and albums where they are credited
 /// on at least one track.

@@ -15,7 +15,7 @@ use crate::catalog::{self, Catalog};
 use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Background, LibrarySync, Offline, Server, load_album, load_artist, load_playlist,
+    self, Background, LibrarySync, Offline, Server, load_album, load_artist, load_playlist_by_id,
     to_tracks, tracks_from, use_offline,
 };
 use crate::queue::{Target, use_menus};
@@ -410,7 +410,10 @@ pub fn Shell() -> Element {
                     View::Albums => rsx! {},
                     View::Playlists => rsx! { crate::playlists::PlaylistsView {} },
                     View::Album(id) => rsx! { AlbumDetail { key: "{id}", id } },
-                    View::Playlist(id) => rsx! { crate::playlists::PlaylistDetail { key: "{id}", id } },
+                    View::Playlist(id) => {
+                        let key = id.dom_key();
+                        rsx! { crate::playlists::PlaylistDetail { key: "{key}", id } }
+                    }
                     View::Artist(id) => rsx! { ArtistDetail { key: "{id}", id } },
                     View::Settings => rsx! { crate::settings::Settings {} },
                 }
@@ -1348,11 +1351,16 @@ pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuff
     }
 }
 
-/// Plays playlist `id`: in playlist order, or shuffled from anywhere in it.
-pub(crate) async fn play_playlist(client: Client, popups: Popups, id: String, shuffle: bool) {
+/// Plays playlist `id` (or the virtual Favourites playlist): in order, or shuffled.
+pub(crate) async fn play_playlist(
+    client: Client,
+    popups: Popups,
+    id: crate::playlists::PlaylistId,
+    shuffle: bool,
+) {
     let offline = try_consume_context::<Offline>().unwrap_or_default();
     let server = try_consume_context::<Server>();
-    match load_playlist(&client, &offline, server, &id).await {
+    match load_playlist_by_id(&client, &offline, server, &id).await {
         Ok(p) => {
             if p.entry.is_empty() {
                 return;
@@ -1367,7 +1375,7 @@ pub(crate) async fn play_playlist(client: Client, popups: Popups, id: String, sh
                 start,
                 Some(shuffle),
                 &p.playlist.name,
-                Some(format!("playlist:{}", p.playlist.id)),
+                Some(id.queue_source()),
             );
         }
         Err(e) => show_popup(popups, Popup::load("Couldn't load this playlist", &e)),

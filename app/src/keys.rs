@@ -794,7 +794,7 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Selection {
     album: Option<String>,
-    playlist: Option<String>,
+    playlist: Option<crate::playlists::PlaylistId>,
     track: Option<usize>,
     entry: Option<player::EntryId>,
     up_next: Option<player::EntryId>,
@@ -805,8 +805,8 @@ struct Selection {
 enum Pick {
     Album(String),
     Track(String, usize),
-    Playlist(String),
-    PlaylistTrack(String, usize),
+    Playlist(crate::playlists::PlaylistId),
+    PlaylistTrack(crate::playlists::PlaylistId, usize),
 }
 
 /// Keyboard state for the signed-in shell (provided by `views::Shell`).
@@ -947,7 +947,10 @@ impl Ctx {
         if !*keys.help.peek() && keys.palette.peek().is_none() {
             keys.selection.set(Selection {
                 album: stroke.album.clone(),
-                playlist: stroke.playlist.clone(),
+                playlist: stroke
+                    .playlist
+                    .as_deref()
+                    .and_then(crate::playlists::PlaylistId::from_dom_key),
                 track: stroke.track,
                 entry: stroke.entry,
                 up_next: stroke.up_next,
@@ -1019,9 +1022,15 @@ impl Ctx {
     }
 
     /// Track `i` of playlist `id`, saying why not if it can't be loaded.
-    async fn playlist_track(&self, id: &str, i: usize) -> Option<(subsonic::Song, Offline)> {
+    async fn playlist_track(
+        &self,
+        id: &crate::playlists::PlaylistId,
+        i: usize,
+    ) -> Option<(subsonic::Song, Offline)> {
         let offline = try_consume_context::<Offline>().unwrap_or_default();
-        match crate::offline::load_playlist(&self.client, &offline, Some(self.server), id).await {
+        match crate::offline::load_playlist_by_id(&self.client, &offline, Some(self.server), id)
+            .await
+        {
             Ok(mut p) => (i < p.entry.len()).then(|| (p.entry.swap_remove(i), offline)),
             Err(e) => {
                 crate::show_popup(
@@ -1054,65 +1063,70 @@ impl Ctx {
     /// Adds `pick` to `dest`, or with `None`, opens its menu at the selection
     /// (as right-clicking it would).
     async fn add(self, pick: Pick, dest: Option<Dest>) {
-        let target =
-            match pick {
-                Pick::Album(id) => {
-                    let name = match &*self.catalog.peek() {
-                        Catalog::Ready(albums) => {
-                            albums.iter().find(|a| a.id == id).map(|a| a.name.clone())
-                        }
-                        _ => None,
-                    };
-                    Target::Album {
-                        name: name.unwrap_or_else(|| "album".into()),
-                        id,
+        let target = match pick {
+            Pick::Album(id) => {
+                let name = match &*self.catalog.peek() {
+                    Catalog::Ready(albums) => {
+                        albums.iter().find(|a| a.id == id).map(|a| a.name.clone())
                     }
+                    _ => None,
+                };
+                Target::Album {
+                    name: name.unwrap_or_else(|| "album".into()),
+                    id,
                 }
-                Pick::Playlist(id) => {
-                    let name =
+            }
+            Pick::Playlist(id) => {
+                let name = match &id {
+                    crate::playlists::PlaylistId::Favourites => Some("Favourites".to_owned()),
+                    crate::playlists::PlaylistId::Server(server_id) => {
                         self.playlist_cache.0.peek().as_ref().and_then(|list| {
-                            list.iter().find(|p| p.id == id).map(|p| p.name.clone())
-                        });
-                    Target::Playlist {
-                        name: name.unwrap_or_else(|| "playlist".into()),
-                        id,
+                            list.iter()
+                                .find(|p| p.id == *server_id)
+                                .map(|p| p.name.clone())
+                        })
                     }
+                };
+                Target::Playlist {
+                    name: name.unwrap_or_else(|| "playlist".into()),
+                    id,
                 }
-                Pick::Track(id, i) => {
-                    let Some((song, offline)) = self.track(&id, i).await else {
-                        return;
-                    };
-                    Target::Tracks {
-                        tracks: crate::offline::to_tracks(
-                            &self.client,
-                            &offline,
-                            std::slice::from_ref(&song),
-                        ),
-                        name: song.title.clone(),
-                        from: Some(crate::queue::PlayFrom::Album {
-                            album: id,
-                            index: i,
-                        }),
-                    }
+            }
+            Pick::Track(id, i) => {
+                let Some((song, offline)) = self.track(&id, i).await else {
+                    return;
+                };
+                Target::Tracks {
+                    tracks: crate::offline::to_tracks(
+                        &self.client,
+                        &offline,
+                        std::slice::from_ref(&song),
+                    ),
+                    name: song.title.clone(),
+                    from: Some(crate::queue::PlayFrom::Album {
+                        album: id,
+                        index: i,
+                    }),
                 }
-                Pick::PlaylistTrack(id, i) => {
-                    let Some((song, offline)) = self.playlist_track(&id, i).await else {
-                        return;
-                    };
-                    Target::Tracks {
-                        tracks: crate::offline::to_tracks(
-                            &self.client,
-                            &offline,
-                            std::slice::from_ref(&song),
-                        ),
-                        name: song.title.clone(),
-                        from: Some(crate::queue::PlayFrom::Playlist {
-                            playlist: id,
-                            index: i,
-                        }),
-                    }
+            }
+            Pick::PlaylistTrack(id, i) => {
+                let Some((song, offline)) = self.playlist_track(&id, i).await else {
+                    return;
+                };
+                Target::Tracks {
+                    tracks: crate::offline::to_tracks(
+                        &self.client,
+                        &offline,
+                        std::slice::from_ref(&song),
+                    ),
+                    name: song.title.clone(),
+                    from: Some(crate::queue::PlayFrom::Playlist {
+                        playlist: id,
+                        index: i,
+                    }),
                 }
-            };
+            }
+        };
         match dest {
             Some(dest) => {
                 crate::queue::add(

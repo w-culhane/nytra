@@ -535,6 +535,11 @@ input:focus-visible { outline: none; }
 .playlist-tracks col.art-col { width: 48px; }
 .playlist-tracks col.artist { width: 20%; }
 .playlist-tracks col.album-col { width: 22%; }
+/* Synthetic heart artwork for the virtual Favourites playlist. */
+.favourites-cover { display: flex; align-items: center; justify-content: center;
+  aspect-ratio: 1; width: 100%; border-radius: var(--r-art); color: #fff;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #e11d48)); }
+.favourites-cover .icon { width: 38%; height: 38%; fill: currentColor; }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 .album-artist { font-size: 17px; }
 .album-artist-link { height: auto; padding: 0; background: transparent; display: inline;

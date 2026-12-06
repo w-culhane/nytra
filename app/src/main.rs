@@ -119,7 +119,7 @@ pub enum View {
     Albums,
     Playlists,
     Album(String),
-    Playlist(String),
+    Playlist(playlists::PlaylistId),
     Artist(String),
     Settings,
 }
