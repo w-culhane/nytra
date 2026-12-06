@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use subsonic::{Album, AlbumWithSongs, Client, Song};
+use subsonic::{Album, AlbumWithSongs, Artist, ArtistWithAlbums, Client, Song};
 use tokio::io::AsyncWriteExt;
 
 pub mod stars;
@@ -43,7 +43,7 @@ const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # Nytra can download this media again from the server.\n";
 /// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -317,7 +317,18 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 3);
+    if version < 4 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE artist (
+                 id TEXT PRIMARY KEY,
+                 json TEXT NOT NULL
+             );
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+    }
+    debug_assert_eq!(SCHEMA_VERSION, 4);
     Ok(())
 }
 
@@ -452,6 +463,96 @@ impl Store {
             out.push(serde_json::from_str(&json?)?);
         }
         Ok(out)
+    }
+
+    /// The saved artist list, in no particular order.
+    pub fn artists(&self) -> Result<Vec<Artist>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT json FROM artist")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for json in rows {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
+    /// An artist with their saved albums, if the artist has been saved.
+    pub fn artist(&self, id: &str) -> Result<Option<ArtistWithAlbums>> {
+        let db = self.db();
+        let Some(json) = db
+            .query_row("SELECT json FROM artist WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let artist: Artist = serde_json::from_str(&json)?;
+        let album = Self::albums_by_artist(&db, id)?;
+        Ok(Some(ArtistWithAlbums { artist, album }))
+    }
+
+    /// Synthesizes an artist from their saved albums when the `artist` table
+    /// hasn't been synced yet (e.g. offline right after upgrading the schema).
+    pub fn artist_from_albums(&self, id: &str) -> Result<Option<ArtistWithAlbums>> {
+        let db = self.db();
+        let album = Self::albums_by_artist(&db, id)?;
+        if album.is_empty() {
+            return Ok(None);
+        }
+        let name = album
+            .iter()
+            .find_map(|a| a.artist.clone())
+            .unwrap_or_else(|| id.to_owned());
+        let artist = Artist {
+            id: id.to_owned(),
+            name,
+            album_count: album.len() as u32,
+            cover_art: None,
+            starred: None,
+        };
+        Ok(Some(ArtistWithAlbums { artist, album }))
+    }
+
+    fn albums_by_artist(db: &Connection, artist_id: &str) -> Result<Vec<Album>> {
+        let mut stmt =
+            db.prepare("SELECT json FROM album WHERE json_extract(json, '$.artistId') = ?1")?;
+        let mut out = Vec::new();
+        for json in stmt.query_map([artist_id], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
+    /// Saves an artist and any of their albums not yet in the library; stars
+    /// changed here and not sent yet stay as they are.
+    pub fn save_artist(&self, artist: &ArtistWithAlbums) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let stars = stars::pending_overlay(&tx)?;
+        let a = &artist.artist;
+        let json = match stars::overlaid(a, &stars, StarKind::Artist, &a.id) {
+            Some(a) => serde_json::to_string(&a)?,
+            None => serde_json::to_string(a)?,
+        };
+        tx.execute(
+            "INSERT INTO artist (id, json) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET json = excluded.json",
+            params![a.id, json],
+        )?;
+        let mut insert_album =
+            tx.prepare("INSERT OR IGNORE INTO album (id, json, has_songs) VALUES (?1, ?2, 0)")?;
+        for alb in &artist.album {
+            let json = match stars::overlaid(alb, &stars, StarKind::Album, &alb.id) {
+                Some(alb) => serde_json::to_string(&alb)?,
+                None => serde_json::to_string(alb)?,
+            };
+            insert_album.execute(params![alb.id, json])?;
+        }
+        drop(insert_album);
+        tx.commit()?;
+        Ok(())
     }
 
     /// An album with its songs, if they have been saved.

@@ -25,7 +25,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use rusqlite::{OptionalExtension, params};
-use subsonic::{Album, Client, Song, StarKind};
+use subsonic::{Album, Artist, Client, Song, StarKind};
 
 use crate::stars::{overlaid, pending_overlay};
 use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, estimated_media_bytes, now};
@@ -366,7 +366,8 @@ impl Store {
         if client.scan_status().await?.scanning {
             return Err(Error::Scanning);
         }
-        let total = client.album_count().await?;
+        let artists = client.artists().await?;
+        let total = artists.iter().map(|a| a.album_count as usize).sum();
         progress(SyncProgress::Albums { done: 0, total });
         let albums = client
             .all_albums(|done| {
@@ -401,7 +402,7 @@ impl Store {
             return Err(Error::Scanning);
         }
         progress(SyncProgress::Saving);
-        let changes = self.apply_listing(&albums, songs)?;
+        let changes = self.apply_listing(&artists, &albums, songs)?;
         tracing::info!(?changes, "library metadata synced");
         Ok(MetadataReport { changes, albums })
     }
@@ -592,7 +593,12 @@ impl Store {
     /// Makes the saved library match a complete listing of the server's.
     /// Files of songs that are gone or whose audio changed are deleted, as are
     /// covers no album uses anymore.
-    pub fn apply_listing(&self, albums: &[Album], songs: Vec<Song>) -> Result<Changes> {
+    pub fn apply_listing(
+        &self,
+        artists: &[Artist],
+        albums: &[Album],
+        songs: Vec<Song>,
+    ) -> Result<Changes> {
         let album_ids: HashSet<&str> = albums.iter().map(|a| a.id.as_str()).collect();
         // Each album's songs in order: disc, then track (the listing's order is
         // the server's, not the album's).
@@ -719,6 +725,28 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM album WHERE id NOT IN (SELECT id FROM listed_album);
              DELETE FROM listed; DELETE FROM listed_album;",
+        )?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS listed_artist (id TEXT PRIMARY KEY); DELETE FROM listed_artist;",
+        )?;
+        {
+            let mut artist_upsert = tx.prepare(
+                "INSERT INTO artist (id, json) VALUES (?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET json = excluded.json",
+            )?;
+            let mut listed = tx.prepare("INSERT OR IGNORE INTO listed_artist (id) VALUES (?1)")?;
+            for artist in artists {
+                let json = match overlaid(artist, &stars, StarKind::Artist, &artist.id) {
+                    Some(a) => serde_json::to_string(&a)?,
+                    None => serde_json::to_string(artist)?,
+                };
+                artist_upsert.execute(params![artist.id, json])?;
+                listed.execute([&artist.id])?;
+            }
+        }
+        tx.execute_batch(
+            "DELETE FROM artist WHERE id NOT IN (SELECT id FROM listed_artist);
+             DELETE FROM listed_artist;",
         )?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('last_metadata_sync', ?1)
@@ -946,6 +974,7 @@ mod tests {
         let (store, dir) = temp_store("sync-calibration");
         store
             .apply_listing(
+                &[],
                 &[album("a", "2024", 1)],
                 vec![song("a1", "a", 1, "One", 100)],
             )
@@ -984,7 +1013,7 @@ mod tests {
             song("b1", "b", 1, "Only", 300),
         ];
         assert!(!store.metadata_synced());
-        let changes = store.apply_listing(&albums, songs.clone()).unwrap();
+        let changes = store.apply_listing(&[], &albums, songs.clone()).unwrap();
         assert!(store.metadata_synced());
         assert_eq!(
             changes,
@@ -1006,7 +1035,7 @@ mod tests {
         remastered.duration = Some(201);
         fixed.year = Some(1999);
         let changes = store
-            .apply_listing(&albums[..1], vec![fixed, remastered])
+            .apply_listing(&[], &albums[..1], vec![fixed, remastered])
             .unwrap();
         assert_eq!(
             changes,
@@ -1157,7 +1186,7 @@ mod tests {
             song("fine", "a", 4, "Fine", 60),
         ];
         store
-            .apply_listing(&[album("a", "2024", 4)], songs)
+            .apply_listing(&[], &[album("a", "2024", 4)], songs)
             .unwrap();
         let mut waited = false;
         let report = store
@@ -1195,7 +1224,11 @@ mod tests {
         let (url, seen) = flaky_server(|id| (id == "s1").then_some(Flake::Vanish)).await;
         let (store, dir) = temp_store("sync-vanish");
         store
-            .apply_listing(&[album("a", "2024", 1)], vec![song("s1", "a", 1, "S1", 60)])
+            .apply_listing(
+                &[],
+                &[album("a", "2024", 1)],
+                vec![song("s1", "a", 1, "S1", 60)],
+            )
             .unwrap();
         let started = tokio::time::Instant::now();
         let e = store
@@ -1219,7 +1252,7 @@ mod tests {
             song("n1", "new", 1, "n1", 60),
             song("n2", "new", 2, "n2", 60),
         ];
-        store.apply_listing(&albums, songs.clone()).unwrap();
+        store.apply_listing(&[], &albums, songs.clone()).unwrap();
         fake_file(&store, &songs[2]);
         let names = |jobs: Vec<Job>| -> Vec<String> {
             jobs.into_iter()
@@ -1262,7 +1295,7 @@ mod tests {
         let (store, dir) = temp_store("sync-remove");
         let songs = vec![song("a1", "a", 1, "a1", 60), song("a2", "a", 2, "a2", 60)];
         store
-            .apply_listing(&[album("a", "2024", 2)], songs.clone())
+            .apply_listing(&[], &[album("a", "2024", 2)], songs.clone())
             .unwrap();
         fake_file(&store, &songs[0]);
         fake_file(&store, &songs[1]);
@@ -1301,7 +1334,7 @@ mod tests {
         let (store, dir) = temp_store("sync-missing");
         let songs = vec![song("a1", "a", 1, "a1", 60), song("a2", "a", 2, "a2", 60)];
         store
-            .apply_listing(&[album("a", "2024", 2)], songs.clone())
+            .apply_listing(&[], &[album("a", "2024", 2)], songs.clone())
             .unwrap();
         fake_file(&store, &songs[0]);
         fake_file(&store, &songs[1]);

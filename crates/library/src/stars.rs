@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
-use subsonic::{Album, Client, Song, StarKind};
+use subsonic::{Album, Artist, Client, Song, StarKind};
 
 use crate::{Result, Store};
 
@@ -53,17 +53,18 @@ pub struct StarReport {
 /// Everything starred in the saved library, unsent changes included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Starred {
+    pub artists: HashSet<String>,
     pub albums: HashSet<String>,
     /// Starred songs, each with its album.
     pub songs: HashMap<String, String>,
 }
 
-/// The saved songs and albums by kind; artists aren't saved.
+/// The saved songs, albums and artists by kind.
 fn table(kind: StarKind) -> Option<&'static str> {
     match kind {
         StarKind::Song => Some("song"),
         StarKind::Album => Some("album"),
-        StarKind::Artist => None,
+        StarKind::Artist => Some("artist"),
     }
 }
 
@@ -79,6 +80,12 @@ impl HasStar for Song {
 }
 
 impl HasStar for Album {
+    fn starred_mut(&mut self) -> &mut Option<String> {
+        &mut self.starred
+    }
+}
+
+impl HasStar for Artist {
     fn starred_mut(&mut self) -> &mut Option<String> {
         &mut self.starred
     }
@@ -160,7 +167,7 @@ impl Store {
         match kind {
             StarKind::Song => patch::<Song>(&tx, "song", id, at.as_deref())?,
             StarKind::Album => patch::<Album>(&tx, "album", id, at.as_deref())?,
-            StarKind::Artist => {}
+            StarKind::Artist => patch::<Artist>(&tx, "artist", id, at.as_deref())?,
         }
         // Each change gets a seq above every other record's. Only the sender
         // deletes records, one at a time, so a seq it holds is never reused
@@ -241,11 +248,16 @@ impl Store {
         Ok(report)
     }
 
-    /// The saved library's starred albums and songs (unsent changes included,
-    /// as they're saved at once).
+    /// The saved library's starred artists, albums and songs (unsent changes
+    /// included, as they're saved at once).
     pub fn starred(&self) -> Result<Starred> {
         let db = self.db();
         let mut starred = Starred::default();
+        let mut artists =
+            db.prepare("SELECT id FROM artist WHERE json_extract(json, '$.starred') IS NOT NULL")?;
+        for id in artists.query_map([], |r| r.get::<_, String>(0))? {
+            starred.artists.insert(id?);
+        }
         let mut albums =
             db.prepare("SELECT id FROM album WHERE json_extract(json, '$.starred') IS NOT NULL")?;
         for id in albums.query_map([], |r| r.get::<_, String>(0))? {
@@ -398,24 +410,46 @@ mod tests {
     fn a_listing_keeps_unsent_changes() {
         let (store, dir) = temp_store("stars-listing");
         let a = album("a", &["s1", "s2"]);
+        let artist = Artist {
+            id: "ar1".into(),
+            name: "Artist".into(),
+            album_count: 1,
+            cover_art: None,
+            starred: None,
+        };
         store
-            .apply_listing(std::slice::from_ref(&a.album), a.song.clone())
+            .apply_listing(
+                std::slice::from_ref(&artist),
+                std::slice::from_ref(&a.album),
+                a.song.clone(),
+            )
             .unwrap();
         store.set_starred(StarKind::Song, "s1", true).unwrap();
         store.set_starred(StarKind::Album, "a", true).unwrap();
-        // The server's listing predates both changes.
+        store.set_starred(StarKind::Artist, "ar1", true).unwrap();
+        // The server's listing predates all three changes.
         let changes = store
-            .apply_listing(std::slice::from_ref(&a.album), a.song.clone())
+            .apply_listing(
+                std::slice::from_ref(&artist),
+                std::slice::from_ref(&a.album),
+                a.song.clone(),
+            )
             .unwrap();
         assert_eq!(changes.updated, 0, "an unsent star counted as a change");
         assert!(store.is_starred(StarKind::Song, "s1").unwrap());
         assert!(store.is_starred(StarKind::Album, "a").unwrap());
+        assert!(store.is_starred(StarKind::Artist, "ar1").unwrap());
+        assert!(store.starred().unwrap().artists.contains("ar1"));
         // Once sent, the server's word goes again.
         for p in store.pending_stars().unwrap() {
             store.star_sent(&p).unwrap();
         }
         store
-            .apply_listing(std::slice::from_ref(&a.album), a.song.clone())
+            .apply_listing(
+                std::slice::from_ref(&artist),
+                std::slice::from_ref(&a.album),
+                a.song.clone(),
+            )
             .unwrap();
         assert_eq!(store.starred().unwrap(), Starred::default());
         std::fs::remove_dir_all(dir).unwrap();
