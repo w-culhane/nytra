@@ -525,24 +525,40 @@ input:focus-visible { outline: none; }
 .row-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
 
 /* ---- Artist page ------------------------------------------------------- */
-.artist-page { display: flex; flex-direction: column; gap: 28px; padding-bottom: 16px;
+.artist-page { display: flex; flex-direction: column; gap: 20px; padding-bottom: 16px;
   --album-tag-tint: 12%; }
 .artist-header { display: flex; align-items: flex-end; gap: 24px; min-width: 0; }
-.artist-art { flex: none; width: clamp(140px, 16vw, 200px); }
+.artist-art { flex: none; width: clamp(128px, 14vw, 180px); }
 .artist-art .cover { border-radius: 50%; box-shadow: 0 8px 28px rgb(0 0 0 / .35); }
 .artist-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .artist-info h1 { font-size: clamp(26px, 3.2vw, 40px); font-weight: 600; line-height: 1.12;
   overflow-wrap: anywhere; }
 .artist-facts { font-size: 13px; }
 .artist-info .actions { padding-top: 2px; }
-.artist-sections { display: flex; flex-direction: column; gap: 28px; }
 .artist-section { display: flex; flex-direction: column; gap: 10px; }
 .artist-section-heading { display: flex; align-items: baseline; gap: 8px;
   font-size: 18px; font-weight: 600; margin: 0; }
 .artist-section-count { font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.artist-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.artist-filter { height: 28px; padding: 0 12px; border-radius: 14px; font-size: 13px; font-weight: 500;
+  gap: 6px; color: var(--text);
+  background: color-mix(in srgb, var(--text) 10%, transparent); }
+.artist-filter:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 18%, transparent);
+  filter: none; }
+.artist-filter[aria-selected="true"] { background: var(--accent); color: var(--on-accent); }
+.artist-filter[aria-selected="true"]:hover:not(:disabled) { background: var(--accent);
+  filter: brightness(1.08); }
+.artist-filter-count { font-size: 12px; opacity: .72; font-variant-numeric: tabular-nums; }
+.artist-filter-sep { width: 1px; height: 16px; margin: 0 4px;
+  background: color-mix(in srgb, var(--text) 18%, transparent); }
+.card-kind.album { color: var(--type-album); }
+.card-kind.ep { color: var(--type-ep); }
+.card-kind.single { color: var(--type-single); }
+.card-kind.compilation { color: var(--type-compilation); }
+.card-kind.soundtrack { color: var(--type-soundtrack); }
 @media (max-width: 640px) {
   .artist-header { flex-direction: column; align-items: flex-start; gap: 16px; }
-  .artist-art { width: 128px; }
+  .artist-art { width: 120px; }
 }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 11px;

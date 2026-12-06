@@ -178,12 +178,14 @@ pub fn sort_appearances(albums: &[Album]) -> Vec<&Album> {
 
 /// One section of an artist's discography.
 pub struct Section<'a> {
+    pub group: Group,
     pub heading: &'static str,
     pub albums: Vec<&'a Album>,
 }
 
+/// Release-type bucket for an artist's own discography.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Albums,
     Eps,
     Singles,
@@ -194,7 +196,7 @@ enum Group {
 }
 
 impl Group {
-    fn of(album: &Album) -> Self {
+    pub fn of(album: &Album) -> Self {
         if album::is_remix(album) {
             return Self::Remixes;
         }
@@ -205,6 +207,20 @@ impl Group {
             Some("Compilation") => Self::Compilations,
             Some("Soundtrack") => Self::Soundtracks,
             _ => Self::Other,
+        }
+    }
+
+    /// Singular label and CSS class for showing the release kind on a card in
+    /// the unified "All" discography grid.
+    pub fn card_kind(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Albums => Some(("Album", "album")),
+            Self::Eps => Some(("EP", "ep")),
+            Self::Singles => Some(("Single", "single")),
+            Self::Remixes => Some(("Remix", "remix")),
+            Self::Compilations => Some(("Compilation", "compilation")),
+            Self::Soundtracks => Some(("Soundtrack", "soundtrack")),
+            Self::Other => None,
         }
     }
 
@@ -221,6 +237,79 @@ impl Group {
             Self::Other => "Other",
         }
     }
+}
+
+/// Which subset of releases is shown on an artist page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// All of the artist's own releases, newest first.
+    All,
+    /// One release-type bucket of the artist's own releases.
+    Group(Group),
+    /// Releases by other artists that this artist remixed.
+    Remixed,
+    /// Releases by other artists that this artist appears on.
+    AppearsOn,
+}
+
+/// One selectable tab in the artist page's filter bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tab {
+    pub filter: Filter,
+    pub label: &'static str,
+    pub count: usize,
+    /// True for auxiliary tabs (`Remixed`, `Appears on`), separated from the
+    /// artist's own discography tabs.
+    pub auxiliary: bool,
+}
+
+/// Builds the filter tabs for an artist page and picks the default active tab.
+///
+/// Includes `"All"` only when the artist has 2+ release-type sections of their
+/// own. Auxiliary tabs (`Remixed`, `Appears on`) follow when non-empty.
+pub fn tabs(sections: &[Section<'_>], remixed: usize, appears_on: usize) -> Vec<Tab> {
+    let mut out = Vec::new();
+    let own_total: usize = sections.iter().map(|s| s.albums.len()).sum();
+    if sections.len() > 1 {
+        out.push(Tab {
+            filter: Filter::All,
+            label: "All",
+            count: own_total,
+            auxiliary: false,
+        });
+    }
+    for sec in sections {
+        out.push(Tab {
+            filter: Filter::Group(sec.group),
+            label: sec.heading,
+            count: sec.albums.len(),
+            auxiliary: false,
+        });
+    }
+    if remixed > 0 {
+        out.push(Tab {
+            filter: Filter::Remixed,
+            label: "Remixed",
+            count: remixed,
+            auxiliary: true,
+        });
+    }
+    if appears_on > 0 {
+        out.push(Tab {
+            filter: Filter::AppearsOn,
+            label: "Appears on",
+            count: appears_on,
+            auxiliary: true,
+        });
+    }
+    out
+}
+
+/// All of the artist's own releases, ordered newest first (for the `"All"` view).
+pub fn all_newest_first(albums: &[Album]) -> Vec<&Album> {
+    let mut list: Vec<&Album> = albums.iter().collect();
+    list.sort_by(|a, b| newest_first(a, b));
+    list
 }
 
 /// When the music first came out: original release date, else edition date,
@@ -265,6 +354,7 @@ pub fn sections(albums: &[Album]) -> Vec<Section<'_>> {
         .map(|(g, mut list)| {
             list.sort_by(|a, b| newest_first(a, b));
             Section {
+                group: g,
                 heading: g.heading(any_typed),
                 albums: list,
             }
@@ -364,6 +454,44 @@ mod tests {
         assert_eq!(secs.len(), 1);
         assert_eq!(secs[0].heading, "Albums");
         assert_eq!(secs[0].albums[0].name, "Second");
+    }
+
+    #[test]
+    fn builds_tabs_with_all_only_for_multiple_release_types() {
+        let single_type = vec![make_album("LP", Some(2022), &["album"], &[])];
+        let secs = sections(&single_type);
+        let t = tabs(&secs, 0, 2);
+        assert_eq!(
+            t.iter()
+                .map(|t| (t.label, t.count, t.auxiliary))
+                .collect::<Vec<_>>(),
+            vec![("Albums", 1, false), ("Appears on", 2, true)]
+        );
+
+        let multi_type = vec![
+            make_album("LP", Some(2020), &["album"], &[]),
+            make_album("An EP", Some(2023), &["ep"], &[]),
+            make_album("A Single", Some(2024), &["single"], &[]),
+        ];
+        let secs = sections(&multi_type);
+        let t = tabs(&secs, 1, 0);
+        assert_eq!(
+            t.iter()
+                .map(|t| (t.label, t.count, t.auxiliary))
+                .collect::<Vec<_>>(),
+            vec![
+                ("All", 3, false),
+                ("Albums", 1, false),
+                ("EPs", 1, false),
+                ("Singles", 1, false),
+                ("Remixed", 1, true),
+            ]
+        );
+        let newest: Vec<_> = all_newest_first(&multi_type)
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(newest, ["A Single", "An EP", "LP"]);
     }
 
     #[test]

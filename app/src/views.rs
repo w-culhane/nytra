@@ -781,6 +781,10 @@ fn AlbumCard(
     /// Shown in the byline when `credits` is empty (on an artist page).
     #[props(default)]
     year: Option<u32>,
+    /// Optional `(label, css_class)` shown alongside `year` in the unified
+    /// artist discography view (e.g. `("EP", "ep")`).
+    #[props(default)]
+    release_kind: Option<(&'static str, &'static str)>,
     cover: Option<String>,
     starred: bool,
     saved: bool,
@@ -868,8 +872,18 @@ fn AlbumCard(
                                 stop_propagation: true,
                             }
                         }
-                    } else if let Some(y) = year {
-                        span { "{y}" }
+                    } else if year.is_some() || release_kind.is_some() {
+                        span { class: "card-meta",
+                            if let Some(y) = year {
+                                "{y}"
+                            }
+                            if year.is_some() && release_kind.is_some() {
+                                " · "
+                            }
+                            if let Some((label, kind_class)) = release_kind {
+                                span { class: "card-kind {kind_class}", "{label}" }
+                            }
+                        }
                     } else {
                         span {}
                     }
@@ -1284,6 +1298,7 @@ fn ArtistDetail(id: String) -> Element {
     let starred = (use_context::<Favourites>().starred)();
     let hovered = use_signal(|| None::<String>);
     let focused = use_signal(|| None::<String>);
+    let mut filter = use_signal(|| None::<artist::Filter>);
     let mut loaded = use_resource({
         let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
         move || {
@@ -1350,7 +1365,26 @@ fn ArtistDetail(id: String) -> Element {
         }
     };
 
-    let mut card_index = 0usize;
+    let tabs = artist::tabs(&sections, remixed.len(), appearances.len());
+    let active_filter = filter()
+        .filter(|f| tabs.iter().any(|t| t.filter == *f))
+        .or_else(|| tabs.first().map(|t| t.filter));
+    let (own_tabs, aux_tabs): (Vec<_>, Vec<_>) = tabs.iter().copied().partition(|t| !t.auxiliary);
+    let (visible_albums, show_credits, show_kind) = match active_filter {
+        Some(artist::Filter::All) => (artist::all_newest_first(&a.album), false, true),
+        Some(artist::Filter::Group(g)) => (
+            sections
+                .iter()
+                .find(|s| s.group == g)
+                .map(|s| s.albums.clone())
+                .unwrap_or_default(),
+            false,
+            false,
+        ),
+        Some(artist::Filter::Remixed) => (remixed, true, false),
+        Some(artist::Filter::AppearsOn) => (appearances, true, false),
+        None => (Vec::new(), false, false),
+    };
 
     rsx! {
         div { class: "artist-page",
@@ -1389,103 +1423,61 @@ fn ArtistDetail(id: String) -> Element {
                     }
                 }
             }
-            if sections.is_empty() && remixed.is_empty() && appearances.is_empty() {
+            if tabs.is_empty() {
                 p { class: "empty muted", "No releases in your library." }
             } else {
-                div { class: "artist-sections",
-                    for sec in sections {
-                        section { key: "{sec.heading}", class: "artist-section",
-                            h2 { class: "artist-section-heading",
-                                "{sec.heading}"
-                                span { class: "muted artist-section-count", "{sec.albums.len()}" }
+                section { class: "artist-section",
+                    if tabs.len() > 1 {
+                        div { class: "artist-filters", role: "tablist", aria_label: "Release types",
+                            for tab in own_tabs.iter().copied() {
+                                button {
+                                    key: "{tab.label}",
+                                    class: "artist-filter",
+                                    role: "tab",
+                                    aria_selected: if active_filter == Some(tab.filter) { "true" } else { "false" },
+                                    onclick: move |_| filter.set(Some(tab.filter)),
+                                    "{tab.label}"
+                                    span { class: "artist-filter-count", "{tab.count}" }
+                                }
                             }
-                            div { class: "artist-grid", class: if offline_now { "offline" },
-                                for alb in sec.albums {
-                                    {
-                                        let idx = card_index;
-                                        card_index += 1;
-                                        rsx! {
-                                            AlbumCard {
-                                                key: "{alb.id}",
-                                                index: idx,
-                                                overlays: hovered.read().as_ref() == Some(&alb.id)
-                                                    || focused.read().as_ref() == Some(&alb.id),
-                                                hovered,
-                                                focused,
-                                                id: alb.id.clone(),
-                                                name: alb.name.clone(),
-                                                year: album::year(alb),
-                                                cover: alb.cover_art.clone(),
-                                                starred: starred.albums.contains(&alb.id),
-                                                saved: saved.contains(&alb.id),
-                                            }
-                                        }
-                                    }
+                            if !own_tabs.is_empty() && !aux_tabs.is_empty() {
+                                span { class: "artist-filter-sep", aria_hidden: "true" }
+                            }
+                            for tab in aux_tabs.iter().copied() {
+                                button {
+                                    key: "{tab.label}",
+                                    class: "artist-filter",
+                                    role: "tab",
+                                    aria_selected: if active_filter == Some(tab.filter) { "true" } else { "false" },
+                                    onclick: move |_| filter.set(Some(tab.filter)),
+                                    "{tab.label}"
+                                    span { class: "artist-filter-count", "{tab.count}" }
                                 }
                             }
                         }
-                    }
-                    if !remixed.is_empty() {
-                        section { class: "artist-section",
-                            h2 { class: "artist-section-heading",
-                                "Remixed"
-                                span { class: "muted artist-section-count", "{remixed.len()}" }
-                            }
-                            div { class: "artist-grid", class: if offline_now { "offline" },
-                                for alb in remixed {
-                                    {
-                                        let idx = card_index;
-                                        card_index += 1;
-                                        rsx! {
-                                            AlbumCard {
-                                                key: "{alb.id}",
-                                                index: idx,
-                                                overlays: hovered.read().as_ref() == Some(&alb.id)
-                                                    || focused.read().as_ref() == Some(&alb.id),
-                                                hovered,
-                                                focused,
-                                                id: alb.id.clone(),
-                                                name: alb.name.clone(),
-                                                credits: artist::album_credits(alb),
-                                                cover: alb.cover_art.clone(),
-                                                starred: starred.albums.contains(&alb.id),
-                                                saved: saved.contains(&alb.id),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    } else {
+                        h2 { class: "artist-section-heading",
+                            "{tabs[0].label}"
+                            span { class: "muted artist-section-count", "{tabs[0].count}" }
                         }
                     }
-                    if !appearances.is_empty() {
-                        section { class: "artist-section",
-                            h2 { class: "artist-section-heading",
-                                "Appears on"
-                                span { class: "muted artist-section-count", "{appearances.len()}" }
-                            }
-                            div { class: "artist-grid", class: if offline_now { "offline" },
-                                for alb in appearances {
-                                    {
-                                        let idx = card_index;
-                                        card_index += 1;
-                                        rsx! {
-                                            AlbumCard {
-                                                key: "{alb.id}",
-                                                index: idx,
-                                                overlays: hovered.read().as_ref() == Some(&alb.id)
-                                                    || focused.read().as_ref() == Some(&alb.id),
-                                                hovered,
-                                                focused,
-                                                id: alb.id.clone(),
-                                                name: alb.name.clone(),
-                                                credits: artist::album_credits(alb),
-                                                cover: alb.cover_art.clone(),
-                                                starred: starred.albums.contains(&alb.id),
-                                                saved: saved.contains(&alb.id),
-                                            }
-                                        }
-                                    }
-                                }
+                    div { class: "artist-grid", class: if offline_now { "offline" },
+                        for (idx, alb) in visible_albums.into_iter().enumerate() {
+                            AlbumCard {
+                                key: "{alb.id}",
+                                index: idx,
+                                overlays: hovered.read().as_ref() == Some(&alb.id)
+                                    || focused.read().as_ref() == Some(&alb.id),
+                                hovered,
+                                focused,
+                                id: alb.id.clone(),
+                                name: alb.name.clone(),
+                                credits: if show_credits { artist::album_credits(alb) } else { Vec::new() },
+                                year: if show_credits { None } else { album::year(alb) },
+                                release_kind: if show_kind { artist::Group::of(alb).card_kind() } else { None },
+                                cover: alb.cover_art.clone(),
+                                starred: starred.albums.contains(&alb.id),
+                                saved: saved.contains(&alb.id),
                             }
                         }
                     }
