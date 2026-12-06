@@ -844,7 +844,10 @@ input:focus-visible { outline: none; }
 .np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
 .np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
 .np-view-artist { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.np-view-remixer { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Remixers the title doesn't name, after the artist. */
+.np-view-remixer::before { content: "·"; margin: 0 .4em; }
+/* A remixer's name in the title wraps with it. */
+.np-view-title .np-view-artist-link { cursor: pointer; border-radius: var(--r-control); }
 .np-view-artist-link { height: auto; padding: 0; background: transparent; display: inline;
   color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
 .np-view-artist-link:hover:not(:disabled) { text-decoration: underline; background: transparent; }

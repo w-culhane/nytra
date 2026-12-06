@@ -1785,13 +1785,44 @@ pub(crate) fn ArtistCredits(
     #[props(default)] stop_propagation: bool,
     #[props(default)] stop_double_click: bool,
     #[props(default)] close_now_playing: bool,
+    /// Links that wrap mid-name with the text around them (a button never
+    /// breaks across lines): for names inside a title that wraps.
+    #[props(default)]
+    wraps: bool,
 ) -> Element {
     let view = use_context::<Signal<View>>();
     let history = use_context::<NavHistory>();
     let mut np_open = use_context::<crate::now_playing::NowPlayingOpen>().0;
+    let mut open_artist = move |id: &str| {
+        navigate(view, history, View::Artist(id.to_owned()));
+        if close_now_playing {
+            np_open.set(false);
+        }
+    };
     rsx! {
         for (i, part) in parts.into_iter().enumerate() {
             match part {
+                artist::CreditPart::Artist { id, name } if wraps => rsx! {
+                    span {
+                        key: "{i}-{id}",
+                        class: "link {class}",
+                        role: "link",
+                        tabindex: "0",
+                        title: "Open {name}",
+                        onkeydown: {
+                            let id = id.clone();
+                            move |e: KeyboardEvent| {
+                                if e.key() == Key::Named(NamedKey::Enter) {
+                                    e.prevent_default();
+                                    e.stop_propagation();
+                                    open_artist(&id);
+                                }
+                            }
+                        },
+                        onclick: move |_| open_artist(&id),
+                        "{name}"
+                    }
+                },
                 artist::CreditPart::Artist { id, name } => rsx! {
                     button {
                         key: "{i}-{id}",
@@ -1806,10 +1837,7 @@ pub(crate) fn ArtistCredits(
                             if stop_propagation {
                                 e.stop_propagation();
                             }
-                            navigate(view, history, View::Artist(id.clone()));
-                            if close_now_playing {
-                                np_open.set(false);
-                            }
+                            open_artist(&id);
                         },
                         "{name}"
                     }

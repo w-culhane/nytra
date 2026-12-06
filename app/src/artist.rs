@@ -195,18 +195,6 @@ pub fn remixer_refs(song: &Song) -> Vec<ArtistRef> {
     remixers
 }
 
-/// Credited remixers on a song (from OpenSubsonic `contributors` with role
-/// `"remixer"`), formatted as `"remix by …"` with clickable artist links.
-pub fn remixer_credits(song: &Song) -> Option<Vec<CreditPart>> {
-    let remixers = remixer_refs(song);
-    if remixers.is_empty() {
-        return None;
-    }
-    let mut parts = vec![CreditPart::Text("remix by ".to_owned())];
-    parts.extend(credits(None, None, None, &remixers));
-    Some(parts)
-}
-
 /// Splits a song title so any `remixer` contributor already named in the title
 /// (e.g. `"C O S M (Daniel Avery remix)"`) becomes a clickable artist link in
 /// place, avoiding a duplicate `"remix by …"` suffix. Any remixer not named in
@@ -739,16 +727,6 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(
-            remixer_credits(&song),
-            Some(vec![
-                CreditPart::Text("remix by ".into()),
-                CreditPart::Artist {
-                    id: "r1".into(),
-                    name: "Daniel Avery".into(),
-                },
-            ])
-        );
         // When the remixer is already named in the title, link in place with no suffix.
         assert_eq!(
             title_with_remixers(&song),

@@ -12,6 +12,7 @@ use player::{Command, Entry, Queue, Repeat};
 
 use subsonic::Client;
 
+use crate::artist::CreditPart;
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server};
 use crate::timeline::{Segment, Standing, Timeline};
@@ -86,16 +87,42 @@ pub(crate) fn up_next(queue: &player::Queue) -> Vec<Entry> {
     up_next_window(queue).0
 }
 
-/// A title up to its last word, and that word: the heart is kept with it.
-fn split_last_word(title: &str) -> (&str, &str) {
-    let title = title.trim_end();
-    match title.rfind(char::is_whitespace) {
-        Some(i) => {
-            let w = i + title[i..].chars().next().map_or(1, char::len_utf8);
-            (&title[..w], &title[w..])
-        }
-        None => ("", title),
+/// A title's parts up to its last word, and that word: the heart is kept with
+/// it. A linked artist's name is never split, so a title ending in one (or in
+/// one and a bracket, as `"… (Burial)"`) keeps the whole name as its last word.
+fn split_last_word(mut parts: Vec<CreditPart>) -> (Vec<CreditPart>, Vec<CreditPart>) {
+    if let Some(CreditPart::Text(t)) = parts.last_mut() {
+        t.truncate(t.trim_end().len());
     }
+    let mut tail = Vec::new();
+    while let Some(part) = parts.pop() {
+        let CreditPart::Text(t) = part else {
+            tail.push(part);
+            continue;
+        };
+        let word = t
+            .rfind(char::is_whitespace)
+            .map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8));
+        if word < t.len() {
+            tail.push(CreditPart::Text(t[word..].to_owned()));
+        }
+        if word > 0 {
+            parts.push(CreditPart::Text(t[..word].to_owned()));
+            break;
+        }
+    }
+    tail.reverse();
+    (parts, tail)
+}
+
+/// How many characters the parts show.
+fn shown_len(parts: &[CreditPart]) -> usize {
+    parts
+        .iter()
+        .map(|p| match p {
+            CreditPart::Text(t) | CreditPart::Artist { name: t, .. } => t.chars().count(),
+        })
+        .sum()
 }
 
 /// The title shown whole, smaller the longer it is, so a long one doesn't
@@ -140,7 +167,14 @@ pub fn NowPlayingView() -> Element {
         return rsx! {};
     };
     let song = t.song;
-    let (title_head, title_last) = split_last_word(&song.title);
+    // Remixers the title names link from it; any others follow the artist.
+    let (title_parts, extra_remixer) = crate::artist::title_with_remixers(&song);
+    let (title_head, title_last) = split_last_word(title_parts);
+    let title_end = if shown_len(&title_last) <= 24 {
+        "np-view-title-end"
+    } else {
+        ""
+    };
     let (next, more_in_queue) = up_next_window(&queue);
     let window = dioxus::desktop::use_window();
     let (w_drag, w_dbl) = (window.clone(), window);
@@ -194,10 +228,20 @@ pub fn NowPlayingView() -> Element {
                             // The heart follows the title's last word, kept on its
                             // line, however the title wraps.
                             h1 { class: "np-view-title {title_size(&song.title)}",
-                                "{title_head}"
+                                ArtistCredits {
+                                    parts: title_head,
+                                    class: "np-view-artist-link",
+                                    close_now_playing: true,
+                                    wraps: true,
+                                }
                                 // A word too long for a line may still break.
-                                span { class: if title_last.chars().count() <= 24 { "np-view-title-end" },
-                                    "{title_last}"
+                                span { class: title_end,
+                                    ArtistCredits {
+                                        parts: title_last,
+                                        class: "np-view-artist-link",
+                                        close_now_playing: true,
+                                        wraps: true,
+                                    }
                                     crate::favourites::FavouriteButton { kind: library::StarKind::Song,
                                         id: song.id.clone(), album: song.album_id.clone(),
                                         class: "icon-button flat np-view-favourite" }
@@ -209,13 +253,13 @@ pub fn NowPlayingView() -> Element {
                                     class: "np-view-artist-link",
                                     close_now_playing: true,
                                 }
-                            }
-                            if let Some(remixer) = crate::artist::remixer_credits(&song) {
-                                div { class: "np-view-remixer muted",
-                                    ArtistCredits {
-                                        parts: remixer,
-                                        class: "np-view-artist-link",
-                                        close_now_playing: true,
+                                if let Some(remixer) = extra_remixer {
+                                    span { class: "np-view-remixer muted",
+                                        ArtistCredits {
+                                            parts: remixer,
+                                            class: "np-view-artist-link",
+                                            close_now_playing: true,
+                                        }
                                     }
                                 }
                             }
@@ -502,14 +546,68 @@ mod tests {
         v.iter().map(|e| e.track.song.id.as_str()).collect()
     }
 
+    fn text(s: &str) -> CreditPart {
+        CreditPart::Text(s.into())
+    }
+
+    fn link(name: &str) -> CreditPart {
+        CreditPart::Artist {
+            id: name.into(),
+            name: name.into(),
+        }
+    }
+
     #[test]
     fn the_title_splits_before_its_last_word() {
+        let split = |t: &str| split_last_word(vec![text(t)]);
         assert_eq!(
-            split_last_word("Tomorrow's Here Today"),
-            ("Tomorrow's Here ", "Today")
+            split("Tomorrow's Here Today"),
+            (vec![text("Tomorrow's Here ")], vec![text("Today")])
         );
-        assert_eq!(split_last_word("Solitude"), ("", "Solitude"));
-        assert_eq!(split_last_word("Feijão  Dois "), ("Feijão  ", "Dois"));
+        assert_eq!(split("Solitude"), (vec![], vec![text("Solitude")]));
+        assert_eq!(
+            split("Feijão  Dois "),
+            (vec![text("Feijão  ")], vec![text("Dois")])
+        );
+    }
+
+    #[test]
+    fn a_linked_remixer_stays_whole_in_the_last_word() {
+        // The link is mid-title: only the text after it splits.
+        assert_eq!(
+            split_last_word(vec![
+                text("C O S M ("),
+                link("Daniel Avery"),
+                text(" remix)")
+            ]),
+            (
+                vec![text("C O S M ("), link("Daniel Avery"), text(" ")],
+                vec![text("remix)")]
+            )
+        );
+        // The link ends the title: it and the brackets around it are the word.
+        let parts = vec![
+            text("Glitter ("),
+            link("Factory Floor"),
+            text(" & "),
+            link("Burial"),
+            text(")"),
+        ];
+        assert_eq!(
+            split_last_word(parts),
+            (
+                vec![text("Glitter ("), link("Factory Floor"), text(" & ")],
+                vec![link("Burial"), text(")")]
+            )
+        );
+        assert_eq!(
+            split_last_word(vec![text("Glitter ("), link("Burial"), text(")")]),
+            (
+                vec![text("Glitter ")],
+                vec![text("("), link("Burial"), text(")")]
+            )
+        );
+        assert_eq!(shown_len(&[text("("), link("Feijão"), text(")")]), 8);
     }
 
     #[test]
