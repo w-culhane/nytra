@@ -280,6 +280,10 @@ pub fn Login() -> Element {
         });
     };
 
+    let focus_server = server.peek().is_empty();
+    let focus_user = !focus_server && username.peek().is_empty();
+    let focus_pass = !focus_server && !focus_user;
+
     rsx! {
         Toolbar {}
         main { class: "page login",
@@ -290,13 +294,29 @@ pub fn Login() -> Element {
                 }
                 label { "Server"
                     input { placeholder: "https://music.example.com", value: "{server}",
+                        onmounted: move |e| async move {
+                            if focus_server {
+                                _ = e.set_focus(true).await;
+                            }
+                        },
                         oninput: move |e| server.set(e.value()) }
                 }
                 label { "Username"
-                    input { value: "{username}", oninput: move |e| username.set(e.value()) }
+                    input { value: "{username}",
+                        onmounted: move |e| async move {
+                            if focus_user {
+                                _ = e.set_focus(true).await;
+                            }
+                        },
+                        oninput: move |e| username.set(e.value()) }
                 }
                 label { "Password"
                     input { r#type: "password", value: "{password}",
+                        onmounted: move |e| async move {
+                            if focus_pass {
+                                _ = e.set_focus(true).await;
+                            }
+                        },
                         oninput: move |e| password.set(e.value()) }
                 }
                 button { class: "primary", r#type: "submit", disabled: busy(),
@@ -1256,7 +1276,10 @@ fn NowPlayingBar() -> Element {
                 if let Some(t) = &track {
                     // The cover and title open the now playing view.
                     button { class: "np-open", title: "Now playing",
-                        onclick: move |_| view_open.set(true),
+                        onclick: move |_| {
+                            _ = dioxus::document::eval("window.__keys?.saveNp();");
+                            view_open.set(true);
+                        },
                         Cover { cover: t.song.cover_art.clone(), size: 96, album: t.song.album_id.clone() }
                         div { class: "np-text",
                             div { class: "title", title: "{t.song.title}", "{t.song.title}" }

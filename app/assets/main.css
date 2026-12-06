@@ -150,7 +150,8 @@ input:focus-visible { outline: none; }
   margin-top: -4px; border-radius: 50%; background: var(--text); opacity: 0; }
 /* Only a usable slider shows its thumb (not the idle seek bar). */
 .slider:not(:disabled):hover::-webkit-slider-thumb,
-.slider:not(:disabled):active::-webkit-slider-thumb { opacity: 1; }
+.slider:not(:disabled):active::-webkit-slider-thumb,
+.slider:not(:disabled):focus-visible::-webkit-slider-thumb { opacity: 1; }
 .slider:disabled { cursor: default; }
 
 ::-webkit-scrollbar { width: 8px; }
@@ -241,9 +242,10 @@ input:focus-visible { outline: none; }
 .queue-option .queue-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .queue-option.highlighted .queue-count, .queue-option:hover .queue-count { color: inherit; }
 .queue-option.active .queue-name { color: var(--accent); font-weight: 600; }
-.queue-option:hover { background: var(--accent); color: var(--on-accent); }
-.queue-option.active:hover { background: transparent; color: inherit; cursor: default; }
-.queue-option.active:hover .queue-name { color: var(--accent); }
+.queue-option:hover, .queue-option.highlighted { background: var(--accent); color: var(--on-accent); }
+.queue-option.active.highlighted .queue-name { color: var(--on-accent); }
+.queue-option.active:hover:not(.highlighted) { background: transparent; color: inherit; cursor: default; }
+.queue-option.active:hover:not(.highlighted) .queue-name { color: var(--accent); }
 .queue-option.waiting { opacity: .5; }
 .queue-option .remove-queue { width: 24px; height: 24px; color: inherit; }
 .queue-option .remove-queue .icon { width: 13px; height: 13px; }
@@ -715,8 +717,12 @@ input:focus-visible { outline: none; }
 /* Rows off screen skip layout and painting, as in the queue panel. */
 .np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
   gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
-  content-visibility: auto; contain-intrinsic-size: auto 46px; }
+  scroll-margin: 6px; content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .np-view-next-row:hover { background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent); }
+.np-view-next-row:focus { outline: none; }
+:is(.np-view-next-row:focus-visible, .keyboard .np-view-next-row:focus) {
+  background: color-mix(in srgb, var(--text) var(--wash-row-hover), transparent);
+  box-shadow: inset 0 0 0 2px var(--accent); }
 .np-view-next-text > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-view-next-text .muted { font-size: 12px; }
 .np-view-next-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }

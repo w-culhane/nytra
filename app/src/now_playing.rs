@@ -135,6 +135,7 @@ pub fn NowPlayingView() -> Element {
                 if e.key() == Key::Named(NamedKey::Escape) {
                     e.prevent_default();
                     open.set(false);
+                    _ = dioxus::document::eval("window.__keys?.restoreNp();");
                 }
             },
             // The cover's colours as gradients (app/assets/backdrop.js), from
@@ -155,7 +156,10 @@ pub fn NowPlayingView() -> Element {
                 button { class: "icon-button flat np-view-close", title: "Close now playing",
                     onmousedown: |e| e.stop_propagation(),
                     ondoubleclick: |e| e.stop_propagation(),
-                    onclick: move |_| open.set(false),
+                    onclick: move |_| {
+                        open.set(false);
+                        _ = dioxus::document::eval("window.__keys?.restoreNp();");
+                    },
                     Svg { icon: Icon::ChevronDown }
                 }
                 div { class: "drag-space" }
@@ -205,7 +209,9 @@ pub fn NowPlayingView() -> Element {
                             h2 { "Up next" }
                             ol {
                                 for e in next {
-                                    li { key: "{e.id}", class: "np-view-next-row", "data-entry": "{e.id}",
+                                    li { key: "{e.id}", class: "np-view-next-row",
+                                        "data-entry": "{e.id}",
+                                        tabindex: "-1",
                                         title: "Play now",
                                         onclick: {
                                             let player = player.clone();

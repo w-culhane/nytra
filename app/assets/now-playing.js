@@ -103,4 +103,32 @@
   document.addEventListener('pointerleave', event => {
     if (event.target?.matches?.('.np-tl-rail')) hideTip();
   }, true);
+
+  // Show the timeline tooltip when tabbing through segments with the keyboard.
+  document.addEventListener('focusin', event => {
+    const seg = event.target?.closest?.('.np-tl-seg');
+    if (!seg) return;
+    const tl = seg.closest('.np-tl');
+    const tip = tl?.querySelector('.np-tl-tip');
+    if (!tl || !tip) return;
+    const segRect = seg.getBoundingClientRect();
+    const dur = Number(seg.dataset.dur) || 0;
+    tip.querySelector('.np-tl-tip-title').textContent = seg.dataset.title || '';
+    tip.querySelector('.np-tl-tip-time').textContent = dur > 0 ? fmt(dur) : '';
+    const subEl = tip.querySelector('.np-tl-tip-sub');
+    const sub = seg.dataset.sub || '';
+    subEl.textContent = sub;
+    subEl.hidden = !sub;
+    tip.classList.add('visible');
+    const tlRect = tl.getBoundingClientRect();
+    const tipW = tip.offsetWidth;
+    const pad = 12;
+    const rawX = segRect.left + segRect.width / 2 - tlRect.left;
+    const clampedX = Math.max(tipW / 2 + pad, Math.min(tlRect.width - tipW / 2 - pad, rawX));
+    tip.style.left = `${clampedX}px`;
+  });
+
+  document.addEventListener('focusout', event => {
+    if (event.target?.closest?.('.np-tl-seg')) hideTip();
+  });
 })();

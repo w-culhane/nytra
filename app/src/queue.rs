@@ -373,6 +373,7 @@ pub fn MenuLayer() -> Element {
                     button { class: "menu-item shuffle-item", role: "menuitem",
                         onclick: item(Act::Play { shuffle: true }),
                         span { class: "menu-item-text", "Shuffle" }
+                        span { class: "menu-item-key", "P" }
                     }
                     button { class: "menu-item open-item", role: "menuitem",
                         onclick: item(Act::Open),
@@ -417,6 +418,7 @@ pub fn MenuLayer() -> Element {
                     button { class: "menu-item new-queue-item", role: "menuitem",
                         onclick: item(Act::Add(Dest::New)),
                         span { class: "menu-item-text", "Add to new queue" }
+                        span { class: "menu-item-key", "N" }
                     }
                 }
                 if let Some((kind, id, album)) = favourite {
@@ -720,6 +722,7 @@ fn QueueSwitcher() -> Element {
     let queues = use_context::<Signal<Queues>>();
     let np = use_context::<Signal<NowPlaying>>();
     let mut open = use_signal(|| false);
+    let mut highlighted = use_signal(|| 0_usize);
     let qs = queues.read();
     let active = qs.active();
     let name = qs.active_slot().name.clone();
@@ -738,17 +741,100 @@ fn QueueSwitcher() -> Element {
         })
         .collect();
     drop(qs);
+    let n = rows.len();
+    let active_idx = rows.iter().position(|(id, ..)| *id == active).unwrap_or(0);
+    let current_hi = highlighted().min(n.saturating_sub(1));
+    let keys_rows: Vec<(QueueId, bool)> = rows.iter().map(|(id, _, _, can)| (*id, *can)).collect();
 
     rsx! {
         div { class: "dropdown queue-switcher", class: if open() { "open" },
             button { class: "dropdown-field", r#type: "button", title: "Switch queue",
                 aria_haspopup: "listbox",
                 aria_expanded: "{open}",
-                onclick: move |_| open.toggle(),
+                onclick: move |_| {
+                    highlighted.set(active_idx);
+                    open.toggle();
+                },
                 onkeydown: move |e: KeyboardEvent| {
-                    if e.key() == Key::Named(NamedKey::Escape) && open() {
-                        e.prevent_default();
-                        open.set(false);
+                    let step = |from: usize, down: bool| -> usize {
+                        if n == 0 {
+                            0
+                        } else if down {
+                            (from + 1) % n
+                        } else {
+                            (from + n - 1) % n
+                        }
+                    };
+                    match e.key() {
+                        Key::Named(NamedKey::ArrowDown) => {
+                            e.prevent_default();
+                            if open() {
+                                highlighted.set(step(current_hi, true));
+                            } else {
+                                highlighted.set(active_idx);
+                                open.set(true);
+                            }
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            e.prevent_default();
+                            if open() {
+                                highlighted.set(step(current_hi, false));
+                            } else {
+                                highlighted.set(active_idx);
+                                open.set(true);
+                            }
+                        }
+                        Key::Character(ref c) if open() && c == "j" => {
+                            e.prevent_default();
+                            highlighted.set(step(current_hi, true));
+                        }
+                        Key::Character(ref c) if open() && c == "k" => {
+                            e.prevent_default();
+                            highlighted.set(step(current_hi, false));
+                        }
+                        Key::Named(NamedKey::Home) if open() => {
+                            e.prevent_default();
+                            highlighted.set(0);
+                        }
+                        Key::Named(NamedKey::End) if open() => {
+                            e.prevent_default();
+                            highlighted.set(n.saturating_sub(1));
+                        }
+                        Key::Named(NamedKey::Enter) if open() => {
+                            e.prevent_default();
+                            if let Some(&(id, can)) = keys_rows.get(current_hi) {
+                                open.set(false);
+                                if can {
+                                    crate::queues::switch_to(id);
+                                }
+                            }
+                        }
+                        Key::Character(ref c) if c == " " && open() => {
+                            e.prevent_default();
+                            if let Some(&(id, can)) = keys_rows.get(current_hi) {
+                                open.set(false);
+                                if can {
+                                    crate::queues::switch_to(id);
+                                }
+                            }
+                        }
+                        Key::Named(NamedKey::Delete) if open() => {
+                            e.prevent_default();
+                            if let Some(&(id, _)) = keys_rows.get(current_hi) {
+                                crate::queues::remove(id);
+                            }
+                        }
+                        Key::Character(ref c) if open() && c == "x" => {
+                            e.prevent_default();
+                            if let Some(&(id, _)) = keys_rows.get(current_hi) {
+                                crate::queues::remove(id);
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) if open() => {
+                            e.prevent_default();
+                            open.set(false);
+                        }
+                        _ => {}
                     }
                 },
                 span { class: "dropdown-label", "{name}" }
@@ -757,14 +843,16 @@ fn QueueSwitcher() -> Element {
             if open() {
                 div { class: "dropdown-backdrop", onclick: move |_| open.set(false) }
                 div { class: "dropdown-menu queue-menu", role: "listbox",
-                    for (id, name, count, can) in rows {
+                    for (i, (id, name, count, can)) in rows.into_iter().enumerate() {
                         div { key: "{id}",
                             class: "option queue-option",
                             class: if id == active { "active" },
+                            class: if i == current_hi { "highlighted" },
                             class: if id != active && !can { "waiting" },
                             role: "option",
                             aria_selected: "{id == active}",
                             "data-queue": "{id}",
+                            onmouseenter: move |_| highlighted.set(i),
                             onclick: move |_| {
                                 open.set(false);
                                 if can {

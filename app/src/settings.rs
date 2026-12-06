@@ -409,7 +409,16 @@ fn StorageSettings() -> Element {
                             }
                         }
                         div { class: "actions",
-                            button { class: "cancel-remove", onclick: move |_| confirming.set(false), "Cancel" }
+                            button { class: "cancel-remove",
+                                onmounted: |e| async move { _ = e.set_focus(true).await; },
+                                onclick: move |_| {
+                                    confirming.set(false);
+                                    _ = dioxus::document::eval(
+                                        "window.__keys?.focus('.storage-settings .remove-downloads', false);",
+                                    );
+                                },
+                                "Cancel"
+                            }
                             button { class: "danger confirm-remove", disabled: busy, onclick: remove, "Remove" }
                         }
                     } else {

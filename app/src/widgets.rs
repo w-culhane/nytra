@@ -58,6 +58,18 @@ pub fn Dropdown(
                             pick(step(selected, down));
                         }
                     }
+                    Key::Character(ref c) if open() && (c == "j" || c == "k") => {
+                        e.prevent_default();
+                        highlighted.set(step(highlighted(), c == "j"));
+                    }
+                    Key::Named(NamedKey::Home) if open() => {
+                        e.prevent_default();
+                        highlighted.set(0);
+                    }
+                    Key::Named(NamedKey::End) if open() => {
+                        e.prevent_default();
+                        highlighted.set(n.saturating_sub(1));
+                    }
                     Key::Named(NamedKey::Enter) if open() => {
                         e.prevent_default();
                         pick(highlighted());
