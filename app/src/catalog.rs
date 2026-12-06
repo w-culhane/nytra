@@ -244,16 +244,32 @@ fn released(album: &Album) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Text as search compares it: lowercased, with typographic apostrophes as the
-/// one on the keyboard, so typing `n'to` finds `N’to`.
+/// Text as search compares it: lowercased, without accents (`rufus` finds
+/// `RÜFÜS`), and with typographic apostrophes as the one on the keyboard
+/// (`n'to` finds `N’to`).
 fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '‘' | '’' | 'ʼ' | '′' => '\'',
-            c => c,
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
+    let decomposed = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text);
+    let mut out = String::with_capacity(decomposed.len());
+    for c in decomposed.chars().flat_map(char::to_lowercase) {
+        match c {
+            // Combining marks, split from their letters by the decomposition.
+            '\u{300}'..='\u{36f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}' => {}
+            '‘' | '’' | 'ʼ' | '′' => out.push('\''),
+            // Letters that are whole characters, not a letter and a mark.
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'đ' | 'ð' => out.push('d'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Indices into `albums` in display order: those matching every word of `query`
@@ -379,6 +395,26 @@ mod tests {
         // By the name the artist is listed under now.
         assert_eq!(found("nto"), ["Hungry 5", "Skydancer"]);
         assert_eq!(found("nto worakls"), ["Hungry 5"]);
+    }
+
+    #[test]
+    fn search_ignores_accents() {
+        let albums = vec![
+            album("Atlas", "RÜFÜS", None, None),
+            album("Ágætis byrjun", "Sigur Rós", None, None),
+            album("Trøllabundin", "Eivør", None, None),
+        ];
+        let found = |query: &str| -> Vec<&str> {
+            arrange(&albums, Sort::Name.into(), query, None, None)
+                .into_iter()
+                .map(|i| albums[i].name.as_str())
+                .collect()
+        };
+        assert_eq!(found("rufus"), ["Atlas"]);
+        assert_eq!(found("RÜFÜS"), ["Atlas"]);
+        assert_eq!(found("sigur ros agaetis"), ["Ágætis byrjun"]);
+        assert_eq!(found("eivor trolla"), ["Trøllabundin"]);
+        assert_eq!(fold("Straße İstanbul"), "strasse istanbul");
     }
 
     #[test]

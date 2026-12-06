@@ -3189,6 +3189,7 @@ dependencies = [
  "futures-util",
  "gio",
  "gtk",
+ "icu_normalizer",
  "library",
  "mpris-server",
  "mundy",

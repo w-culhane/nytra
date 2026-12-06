@@ -24,6 +24,9 @@ mundy = { version = "0.2.3", default-features = false, features = ["async-io", "
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["time", "fs"] }
 url.workspace = true
+# Accent-insensitive search (catalog::fold). Already in the tree through url,
+# with these features, so it adds no crate.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
 # Offscreen UI snapshots (see src/smoke.rs). Versions must match what wry links.
 [target.'cfg(target_os = "linux")'.dependencies]
