@@ -329,6 +329,9 @@ input:focus-visible { outline: none; }
 .storage-row + .storage-row { border-top: 1px solid var(--border); padding-top: 12px; }
 .storage-row button { flex: none; }
 .settings-section > header .error { color: var(--danger); }
+/* A setting fixed by a read-only config.toml: a muted lock after its name. */
+.locked { display: inline-flex; vertical-align: -0.1em; margin-left: 0.4em; color: var(--muted); }
+.locked .icon { width: 0.85em; height: 0.85em; }
 /* Automatic sync: a checkbox under Sync, set off from it like a storage row. */
 .auto-sync { display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer;
   border-top: 1px solid var(--border); padding-top: 12px; }

@@ -13,6 +13,7 @@ use library::{DownloadSize, TrackDownload, Usage};
 use crate::catalog::Catalog;
 use crate::config;
 use crate::favourites::Favourites;
+use crate::icons::{Icon, Svg};
 use crate::offline::{
     self, Background, DownloadActivity, Held, LibrarySync, MetadataStep, Server, SyncState,
     use_offline,
@@ -123,7 +124,6 @@ fn OfflineSettings() -> Element {
     let read_only = config::is_read_only();
     let mut auto_note = auto_sync_note(
         auto(),
-        read_only,
         usage.as_ref().map(|u| local_songs(&state, u) > 0),
         (sync.held)().as_ref(),
     );
@@ -203,7 +203,12 @@ fn OfflineSettings() -> Element {
                     },
                 }
                 div {
-                    strong { "Keep in sync automatically" }
+                    strong {
+                        "Keep in sync automatically"
+                        if read_only {
+                            Locked {}
+                        }
+                    }
                     span { class: "muted", title: "{auto_note}", "{auto_note}" }
                 }
             }
@@ -220,7 +225,18 @@ fn QualitySettings() -> Element {
     let sync = use_context::<LibrarySync>();
     let catalog = use_context::<Signal<Catalog>>();
     let mut kbps = use_signal(|| config::offline().kbps);
-    let mut saved = use_signal(|| None::<Result<(), String>>);
+    // How the last choice saved, numbered so that "Saved" clears itself.
+    let mut saved = use_signal(|| None::<(u64, Result<(), String>)>);
+    use_effect(move || {
+        if let Some((n, Ok(()))) = *saved.read() {
+            spawn(async move {
+                tokio::time::sleep(SAVED_FOR).await;
+                if saved.peek().as_ref().is_some_and(|(m, _)| *m == n) {
+                    saved.set(None);
+                }
+            });
+        }
+    });
     if offline.store().is_none() {
         return rsx! {};
     }
@@ -232,19 +248,20 @@ fn QualitySettings() -> Element {
     let current = kbps();
     let read_only = config::is_read_only();
     let whole = library_size(usage.as_ref(), album_seconds, current);
-    let status = if read_only {
-        "Managed externally".to_owned()
-    } else {
-        match saved() {
-            Some(Ok(())) => "Saved".to_owned(),
-            Some(Err(e)) => format!("Not saved: {e}"),
-            None => String::new(),
-        }
+    let status = match saved() {
+        Some((_, Ok(()))) => "Saved".to_owned(),
+        Some((_, Err(e))) => format!("Not saved: {e}"),
+        None => String::new(),
     };
     rsx! {
         section { class: "settings-section quality-settings",
             header {
-                h2 { "Download quality" }
+                h2 {
+                    "Download quality"
+                    if read_only {
+                        Locked {}
+                    }
+                }
                 span { class: "muted", title: "{status}", "{status}" }
             }
             div { class: "choice-cards", role: "radiogroup", aria_label: "Download quality",
@@ -265,7 +282,8 @@ fn QualitySettings() -> Element {
                                 }
                                 kbps.set(choice);
                                 let result = config::set_offline(config::OfflineConfig { kbps: choice, ..config::offline() });
-                                saved.set(Some(result.map_err(|e| e.to_string())));
+                                let n = saved.peek().as_ref().map_or(0, |(n, _)| n + 1);
+                                saved.set(Some((n, result.map_err(|e| e.to_string()))));
                                 // The size left to download depends on the bitrate.
                                 if !sync.state.peek().running() {
                                     spawn(sync.refresh_usage(offline.clone()));
@@ -425,10 +443,25 @@ fn StorageSettings() -> Element {
     }
 }
 
+/// How long "Saved" stays after choosing a download quality.
+const SAVED_FOR: Duration = Duration::from_secs(3);
+
+/// Beside a setting's name when `config.toml` is read-only, so it can't be
+/// changed here; the tooltip says why.
+#[component]
+fn Locked() -> Element {
+    let why = "Set in config.toml, which is read-only";
+    rsx! {
+        span { class: "locked", role: "img", aria_label: why, title: why,
+            Svg { icon: Icon::Lock }
+        }
+    }
+}
+
 /// Under the automatic sync switch: what it does, or why it's waiting.
 /// `started`: whether anything is downloaded (unknown until measured).
-fn auto_sync_note(on: bool, read_only: bool, started: Option<bool>, held: Option<&Held>) -> String {
-    let note = if !on {
+fn auto_sync_note(on: bool, started: Option<bool>, held: Option<&Held>) -> String {
+    if !on {
         "Off: new music downloads only when you press Sync.".to_owned()
     } else if started == Some(false) {
         "Starts after your first Sync, and stops if you remove the downloads.".to_owned()
@@ -447,11 +480,6 @@ fn auto_sync_note(on: bool, read_only: bool, started: Option<bool>, held: Option
                 offline::AUTO_SYNC_EVERY.as_secs() / 3600
             ),
         }
-    };
-    if read_only {
-        format!("{note} Set in config.toml.")
-    } else {
-        note
     }
 }
 

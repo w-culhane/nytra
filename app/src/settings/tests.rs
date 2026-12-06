@@ -330,7 +330,7 @@ fn sizes_the_library_at_each_bitrate() {
 
 #[test]
 fn says_what_automatic_sync_does_or_awaits() {
-    let note = |on, started, held| auto_sync_note(on, false, started, held);
+    let note = auto_sync_note;
     assert!(note(false, Some(true), None).starts_with("Off"));
     assert!(note(true, Some(false), None).starts_with("Starts after your first Sync"));
     assert_eq!(
@@ -351,5 +351,4 @@ fn says_what_automatic_sync_does_or_awaits() {
         ),
         "Waiting for room: needs ~3.0 GB, 2.0 GB free."
     );
-    assert!(auto_sync_note(true, true, Some(true), None).ends_with("Set in config.toml."));
 }
