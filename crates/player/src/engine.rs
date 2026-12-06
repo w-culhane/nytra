@@ -270,6 +270,16 @@ impl Engine {
                     self.load(id);
                 }
             }
+            Command::JumpTo { id, position } => {
+                if self.queue.current_id() == Some(id)
+                    && matches!(self.state, PlaybackState::Playing | PlaybackState::Paused)
+                {
+                    self.seek(position);
+                } else if self.queue.get(id).is_some() {
+                    self.resume = (!position.is_zero()).then_some((id, position));
+                    self.load(id);
+                }
+            }
             Command::Restore(saved) => self.restore(saved),
             Command::Switch { token, to, play } => {
                 let position = self.resume_point();

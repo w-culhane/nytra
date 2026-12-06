@@ -81,6 +81,12 @@ pub enum Command {
     },
     /// Play this entry now.
     Jump(EntryId),
+    /// Play this entry starting at `position` (or seek directly if it is
+    /// already playing or paused).
+    JumpTo {
+        id: EntryId,
+        position: Duration,
+    },
     /// Stop and empty the queue.
     Clear,
     /// Replace the queue with a saved one, stopped: Play starts the current
