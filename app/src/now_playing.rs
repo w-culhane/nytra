@@ -5,15 +5,18 @@
 //! bar's cover or title; Escape or the button at the top closes it, as does
 //! playback ending with nothing left queued.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
-use player::{Command, Entry, Repeat};
+use player::{Command, Entry, Queue, Repeat};
 
 use subsonic::Client;
 
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server};
+use crate::timeline::{Segment, Standing, Timeline};
 use crate::views::{Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls};
-use crate::{NowPlaying, View, fmt_duration, use_player};
+use crate::{NowPlaying, Position, View, fmt_duration, use_player};
 
 /// The size the view's cover is fetched at: 600 px (the album page's, and
 /// downloaded albums') shows sharp at the size it's drawn, up to about 600 px;
@@ -101,11 +104,16 @@ pub fn NowPlayingView() -> Element {
             open.set(false);
         }
     });
-    // Each new song starts up next from the top, where what follows it is.
+    // Each new song starts up next from the top, where what follows it is, and
+    // keeps the active timeline segment centered if the timeline scrolls.
     let current = use_memo(move || np.read().queue.current_id());
     use_effect(move || {
         current();
-        _ = dioxus::document::eval("document.querySelector('.np-view-next ol')?.scrollTo(0, 0);");
+        _ = dioxus::document::eval(
+            "document.querySelector('.np-view-next ol')?.scrollTo(0, 0); \
+             document.querySelector('.np-tl-rail.scrollable .np-tl-seg.current')\
+               ?.scrollIntoView({ block: 'nearest', inline: 'center' });",
+        );
     });
     if !open() {
         return rsx! {};
@@ -215,6 +223,128 @@ pub fn NowPlayingView() -> Element {
                             }
                         }
                     }
+                }
+            }
+            QueueTimeline { queue }
+        }
+    }
+}
+
+/// Chronological progress across the queue/album, along the bottom of the now
+/// playing view. Clicking any point seeks directly to that track and offset.
+#[component]
+fn QueueTimeline(queue: std::sync::Arc<Queue>) -> Element {
+    let Some(tl) = Timeline::from_queue(&queue) else {
+        return rsx! {};
+    };
+    let total = fmt_duration(tl.total_secs.min(u64::from(u32::MAX)) as u32);
+    let scrollable = tl.scrollable;
+
+    rsx! {
+        section { class: "np-tl", aria_label: "Queue progress",
+            div { class: "np-tl-tip", "aria-hidden": "true",
+                div { class: "np-tl-tip-head",
+                    span { class: "np-tl-tip-title" }
+                    span { class: "np-tl-tip-time" }
+                }
+                div { class: "np-tl-tip-sub muted" }
+            }
+            div { class: "np-tl-meta muted",
+                span { class: "np-tl-times",
+                    TimelineElapsed {
+                        before_current_secs: tl.before_current_secs,
+                        current_track_secs: tl.current_track_secs,
+                    }
+                    " / {total}"
+                }
+                span { class: "np-tl-label", "{tl.label}" }
+            }
+            div { class: "np-tl-rail", class: if scrollable { "scrollable" },
+                for (i, seg) in tl.segments.into_iter().enumerate() {
+                    TimelineSegment {
+                        key: "{i}-{seg.start_secs}-{seg.duration_secs}",
+                        seg,
+                        current_track_secs: tl.current_track_secs,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TimelineElapsed(before_current_secs: u64, current_track_secs: u32) -> Element {
+    let Position(position) = use_context::<Position>();
+    let elapsed = crate::timeline::elapsed_secs(before_current_secs, current_track_secs, position())
+        .min(u64::from(u32::MAX)) as u32;
+    rsx! { span { class: "np-tl-elapsed", {fmt_duration(elapsed)} } }
+}
+
+#[component]
+fn TimelineCurrentFill(current_track_secs: u32) -> Element {
+    let Position(position) = use_context::<Position>();
+    let fill = crate::timeline::fill_fraction(current_track_secs, position());
+    rsx! {
+        span { class: "np-tl-fill", style: "transform: scaleX({fill:.4});" }
+    }
+}
+
+#[component]
+fn TimelineSegment(seg: Segment, current_track_secs: u32) -> Element {
+    let player = use_player();
+    let mut el = use_signal(|| None::<Rc<MountedData>>);
+    let standing_class = match seg.standing {
+        Standing::Played => "played",
+        Standing::Current => "current",
+        Standing::Upcoming => "upcoming",
+    };
+    let group_class = if seg.group_start { "group-start" } else { "" };
+    let album_class = if seg.is_collapsed_album() {
+        "album"
+    } else {
+        ""
+    };
+    let title = seg.title().to_owned();
+    let subtitle = seg.subtitle();
+    let dur = seg.duration_secs;
+    let start = seg.start_secs;
+    let weight = seg.weight;
+    let is_current = seg.standing == Standing::Current;
+
+    rsx! {
+        button {
+            class: "np-tl-seg {standing_class} {group_class} {album_class}",
+            r#type: "button",
+            style: "flex-grow: {weight};",
+            aria_label: "{title}",
+            "data-title": "{title}",
+            "data-sub": "{subtitle}",
+            "data-dur": "{dur}",
+            "data-start": "{start}",
+            onmounted: move |m| el.set(Some(m.data())),
+            onclick: move |e: MouseEvent| {
+                let click_x = e.client_coordinates().x;
+                let seg = seg.clone();
+                let player = player.clone();
+                spawn(async move {
+                    let frac = if let Some(node) = el.peek().clone()
+                        && let Ok(rect) = node.get_client_rect().await
+                        && rect.width() > 0.0
+                    {
+                        ((click_x - rect.min_x()) / rect.width()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if let Some((id, position)) = seg.seek_at(frac) {
+                        player.send(Command::JumpTo { id, position });
+                    }
+                });
+            },
+            span { class: "np-tl-bar",
+                if is_current {
+                    TimelineCurrentFill { current_track_secs }
+                } else if seg.standing == Standing::Played {
+                    span { class: "np-tl-fill full" }
                 }
             }
         }

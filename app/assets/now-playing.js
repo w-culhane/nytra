@@ -41,5 +41,66 @@
     drag = undefined;
     const group = document.querySelector('.np-view-side[data-controls-position] > ' + details);
     if (group) release(group);
+    hideTip();
   });
+
+  // Chronological timeline hover tooltip and pointer hairline (no Rust re-renders on move).
+  const fmt = secs => {
+    const s = Math.max(0, Math.floor(secs));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = n => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  };
+
+  let activeSeg = null;
+  const hideTip = () => {
+    if (activeSeg) {
+      activeSeg.style.removeProperty('--hover-x');
+      activeSeg = null;
+    }
+    const tip = document.querySelector('.np-tl-tip.visible');
+    if (tip) tip.classList.remove('visible');
+  };
+
+  document.addEventListener('pointermove', event => {
+    const seg = event.target.closest?.('.np-tl-seg');
+    if (!seg) {
+      if (activeSeg) hideTip();
+      return;
+    }
+    const tl = seg.closest('.np-tl');
+    const tip = tl?.querySelector('.np-tl-tip');
+    if (!tl || !tip) return;
+    if (activeSeg && activeSeg !== seg) activeSeg.style.removeProperty('--hover-x');
+    activeSeg = seg;
+
+    const segRect = seg.getBoundingClientRect();
+    const frac = segRect.width > 0
+      ? Math.max(0, Math.min(1, (event.clientX - segRect.left) / segRect.width))
+      : 0;
+    seg.style.setProperty('--hover-x', `${(frac * 100).toFixed(2)}%`);
+
+    const dur = Number(seg.dataset.dur) || 0;
+    const at = Math.floor(Math.min(0.999, frac) * dur);
+    tip.querySelector('.np-tl-tip-title').textContent = seg.dataset.title || '';
+    tip.querySelector('.np-tl-tip-time').textContent = dur > 0 ? `${fmt(at)} / ${fmt(dur)}` : '';
+    const subEl = tip.querySelector('.np-tl-tip-sub');
+    const sub = seg.dataset.sub || '';
+    subEl.textContent = sub;
+    subEl.hidden = !sub;
+
+    tip.classList.add('visible');
+    const tlRect = tl.getBoundingClientRect();
+    const tipW = tip.offsetWidth;
+    const pad = 12;
+    const rawX = event.clientX - tlRect.left;
+    const clampedX = Math.max(tipW / 2 + pad, Math.min(tlRect.width - tipW / 2 - pad, rawX));
+    tip.style.left = `${clampedX}px`;
+  });
+
+  document.addEventListener('pointerleave', event => {
+    if (event.target?.matches?.('.np-tl-rail')) hideTip();
+  }, true);
 })();

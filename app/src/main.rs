@@ -15,6 +15,7 @@ mod queue_store;
 mod queues;
 mod settings;
 mod smoke;
+mod timeline;
 mod views;
 mod volume;
 mod widgets;

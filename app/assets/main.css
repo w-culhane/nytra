@@ -666,7 +666,7 @@ input:focus-visible { outline: none; }
    repaints it, album backdrop and all, as up next scrolls). Hidden, not
    removed, so the page keeps its place. */
 .app:has(.np-view) :is(.toolbar, .workspace, .now-playing) { visibility: hidden; }
-.np-view-bar, .np-view-main { position: relative; z-index: 1; }
+.np-view-bar, .np-view-main, .np-tl { position: relative; z-index: 1; }
 .np-view-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: var(--edge) var(--edge) 0; }
 .np-view-bar .icon-button.flat { color: var(--text); }
 .np-view-close .icon { width: 20px; height: 20px; }
@@ -674,7 +674,9 @@ input:focus-visible { outline: none; }
 /* Cover and details side by side, centred; stacked in a narrow window. */
 .np-view-main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
   gap: clamp(24px, 5vw, 72px); padding: 12px clamp(24px, 6vw, 96px) clamp(24px, 6vh, 64px); }
+.np-view:has(.np-tl) .np-view-main { padding-bottom: clamp(12px, 3vh, 28px); }
 .np-view-art { flex: none; width: min(56vh, 44vw); }
+.np-view:has(.np-tl) .np-view-art { width: min(50vh, 42vw); }
 .np-view-art .cover { box-shadow: 0 12px 48px rgb(0 0 0 / .45); }
 /* Up next fills the space below the song and controls and scrolls within the column. */
 .np-view-side { flex: 0 1 var(--np-side-width); min-width: 0; align-self: stretch; display: flex; flex-direction: column;
@@ -735,6 +737,52 @@ input:focus-visible { outline: none; }
   .np-view-side { flex: none; width: min(var(--np-side-width), 100%); align-self: center; padding-top: 0; }
   .np-view-next ol { overflow: visible; }
 }
+
+/* ---- Now playing chronological timeline -------------------------------- */
+.np-tl { flex: none; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px clamp(24px, 6vw, 96px) clamp(14px, 2.8vh, 26px);
+  background: linear-gradient(to top,
+    color-mix(in srgb, var(--bg) var(--wash-safe-fade, 96.64%), transparent) 65%, transparent); }
+.np-tl-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  font-size: 12px; font-variant-numeric: tabular-nums; }
+.np-tl-rail { display: flex; align-items: center; gap: 3px; width: 100%; }
+.np-tl-rail.scrollable { overflow-x: auto; scrollbar-width: none; }
+.np-tl-rail.scrollable::-webkit-scrollbar { display: none; }
+.np-tl-seg { position: relative; flex: 1 1 0; min-width: 6px; height: 18px; padding: 0;
+  display: flex; align-items: center; background: transparent; border-radius: 0;
+  cursor: pointer; }
+.np-tl-rail.scrollable .np-tl-seg { min-width: 18px; }
+.np-tl-seg.group-start { margin-left: 8px; }
+.np-tl-seg:hover:not(:disabled) { filter: none; }
+.np-tl-seg:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; border-radius: 3px; }
+.np-tl-bar { position: relative; width: 100%; height: 4px; border-radius: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--slider-track) 45%, transparent);
+  transition: height 0.1s ease; }
+.np-tl-seg.album .np-tl-bar { height: 5px;
+  background: color-mix(in srgb, var(--slider-track) 35%, transparent); }
+.np-tl-seg:hover .np-tl-bar, .np-tl-seg:focus-visible .np-tl-bar { height: 7px; }
+.np-tl-fill { position: absolute; inset: 0; background: var(--slider-fill);
+  transform-origin: left center; pointer-events: none; }
+.np-tl-fill.full { transform: scaleX(1); }
+.np-tl-seg.album.played .np-tl-fill { opacity: 0.72; }
+/* Hover hairline showing the exact seek point inside the segment. */
+.np-tl-seg:hover .np-tl-bar::after { content: ""; position: absolute; top: 0; bottom: 0;
+  left: var(--hover-x, 0%); width: 2px; margin-left: -1px; background: var(--text);
+  box-shadow: 0 0 0 1px var(--bg); pointer-events: none; }
+/* Floating hover tooltip (positioned by app/assets/now-playing.js). */
+.np-tl-tip { position: absolute; bottom: calc(100% + 2px); left: 50%;
+  transform: translateX(-50%); max-width: min(380px, calc(100vw - 32px));
+  padding: 6px 10px; border-radius: var(--r-control);
+  background: var(--tile); border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgb(0 0 0 / .35); pointer-events: none;
+  opacity: 0; visibility: hidden; transition: opacity 0.08s ease;
+  display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.np-tl-tip.visible { opacity: 1; visibility: visible; }
+.np-tl-tip-head { display: flex; align-items: baseline; gap: 10px; }
+.np-tl-tip-title { font-weight: 600; color: var(--text); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.np-tl-tip-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.np-tl-tip-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- Queue menu and messages ------------------------------------------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 60; }
