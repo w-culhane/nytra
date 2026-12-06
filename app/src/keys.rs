@@ -1,4 +1,4 @@
-//! Keyboard shortcuts, after soltra's: one list of contextual commands drives
+//! Keyboard shortcuts: one list of contextual commands drives
 //! the keys, the help pane (`?`, or the toolbar's help button) and the command
 //! palette (`:`), so the three always agree on what can be done where.
 //!
@@ -541,7 +541,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
     c
 }
 
-/// The help pane's rows: soltra's, with pairs of keys on one row.
+/// The help pane's rows, with pairs of keys on one row.
 pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
     use Command::*;
     // Help says what the keys do on a selection, whether or not there is one.
@@ -1813,7 +1813,7 @@ fn palette_commands(state: &State, query: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// soltra's command palette: type to filter, ↑↓ (or Ctrl+J/K) to pick, Enter to run.
+/// The command palette: type to filter, ↑↓ (or Ctrl+J/K) to pick, Enter to run.
 #[component]
 fn CommandPalette() -> Element {
     let ctx = use_ctx();
@@ -1896,7 +1896,7 @@ fn CommandPalette() -> Element {
                     },
                 }
                 div { class: "keys-palette-rows",
-                    // A window of rows around the chosen one, as soltra's.
+                    // A window of rows around the chosen one.
                     for (i, (command, keys, label)) in entries.into_iter().enumerate() {
                         if i.abs_diff(index) <= 5 {
                             button { key: "{label}", class: "keys-palette-row",
@@ -1994,7 +1994,7 @@ mod tests {
             ..press("q")
         };
         assert_eq!(routes(&ctrl, &s), Action::Run(Quit));
-        // As in soltra, q quits and w shows the queue, but not from a field.
+        // q quits and w shows the queue, but not from a field.
         assert_eq!(routes(&press("q"), &s), Action::Run(Quit));
         assert_eq!(routes(&press("w"), &s), Action::Run(Queue));
         let in_field = Stroke {

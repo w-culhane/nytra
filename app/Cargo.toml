@@ -14,12 +14,12 @@ tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-util = "0.3"
-# Desktop light/dark preference and accent color (same as soltra).
 # Saved login: the token goes to the system keyring (Secret Service). It and
 # mpris-server use zbus 6 (on async-io); mundy is still on zbus 5, so both build
 # until it moves.
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 toml = "1"
+# Desktop light/dark preference and accent color.
 mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["time", "fs"] }

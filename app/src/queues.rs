@@ -1,4 +1,4 @@
-//! Several play queues, as Musicolet has. The player plays one queue at a
+//! Several play queues. The player plays one queue at a
 //! time; the others are kept here, each as it was left: songs, current song,
 //! how far into it, shuffle and repeat. Switching hands the player another
 //! queue and gets the one it was playing back (`Command::Switch`).

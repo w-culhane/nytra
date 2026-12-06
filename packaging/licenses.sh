@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Prints the SPDX license expression of the Linux binary: Nytra's own license
 # AND every distinct license of the crates compiled into it (from Cargo.lock).
-# Packages that bundle the crates (vendored) declare this, e.g. the Fedora
-# spec's License: field, which build-rpm.sh checks against it.
+# Packages that bundle the crates declare this: the Fedora spec's License:
+# field (which build-rpm.sh checks against it) and the Arch PKGBUILD's license=.
 #
 #   packaging/licenses.sh
 set -euo pipefail

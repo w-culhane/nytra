@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
 <title id="title">Nytra icon</title>
-<desc id="desc">A moon lit from the right with a star in its sky; its rim ripples like a sound wave. Night, to Soltra's sun.</desc>
+<desc id="desc">A moon lit from the right with a star in its sky; its rim ripples like a sound wave.</desc>
 <defs><linearGradient id="night" x1="70" y1="70" x2="442" y2="442" gradientUnits="userSpaceOnUse">
   <stop stop-color="#4338CA"/><stop offset="0.55" stop-color="#7C3AED"/><stop offset="1" stop-color="#DB2777"/>
 </linearGradient>

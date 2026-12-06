@@ -1,22 +1,22 @@
-/* Look follows ../soltra (iced's stock dark palette, flat controls, small radii,
-   tight spacing, system accent on the primary action only). */
+/* The look: a neutral dark palette, flat controls, small radii, tight spacing,
+   and the system accent on the primary action only. */
 :root {
   --bg: #2b2d31;        /* keep in sync with Look::background in look.rs */
   --panel: #323539;
   --tile: #43474e;
   --control: #595c61;   /* flat icon buttons on hover */
-  --button: #888a90;    /* secondary.base: secondary text buttons */
-  --button-text: #1d1e1f; /* secondary.base text (iced picks dark on this gray) */
-  --button-hover: #979ba4; /* secondary.strong */
+  --button: #888a90;    /* secondary text buttons */
+  --button-text: #1d1e1f; /* their text: dark reads best on this gray */
+  --button-hover: #979ba4; /* ... hovered */
   --text: #e6e6e6;
   --muted: #a3a5aa;
   /* --accent / --on-accent come from the desktop (look.rs). */
   --focus: #fef993;
   --danger: #e5534b;
   --scroll: #5d626d;
-  --border: #50545d;    /* iced background.strong: field borders */
-  /* soltra's button::depressed (a selected toggle, e.g. Settings while in
-     Settings): background.weakest as gray, darkened ×0.76, a rim darkened
+  --border: #50545d;    /* field borders */
+  /* A depressed button (a selected toggle, e.g. Settings while in
+     Settings): --panel as gray, darkened ×0.76, a rim darkened
      ×0.55 again, and a fine white highlight below (12%). */
   --depressed: #282828;
   --depressed-rim: #161616;
@@ -36,8 +36,8 @@
   --gap: 4px;           /* inside panels */
   --control-h: 31px;
   /* Album grid: the narrowest a card gets, and the space between columns.
-     queue-fit.js reads both to size the queue panel. Cards are soltra's
-     tiles, padded by --card-pad, so covers are 2 × that narrower and further
+     queue-fit.js reads both to size the queue panel. Cards are tiles,
+     padded by --card-pad, so covers are 2 × that narrower and further
      apart (170px at least, 14px apart, as before tiles). */
   --card-pad: 6px;
   --card-min: 182px;
@@ -48,20 +48,20 @@
 }
 
 :root:has(.app.light) {
-  /* iced's light palette (Extended::generate of Palette::LIGHT). */
+  /* The light palette. */
   --bg: #ffffff;        /* keep in sync with Look::background in look.rs */
-  --panel: #f5f5f5;     /* background.weakest */
-  --tile: #dedede;      /* background.weak */
-  --control: #c5c5c5;   /* background.stronger */
-  --button: #969696;    /* secondary.base */
+  --panel: #f5f5f5;
+  --tile: #dedede;
+  --control: #c5c5c5;
+  --button: #969696;
   --button-text: #000000;
-  --button-hover: #7d7d7d; /* secondary.strong: darker in light mode */
+  --button-hover: #7d7d7d; /* darker in light mode */
   --text: #000000;
   --muted: #595959;
   --focus: #b38600;
   --danger: #c3423f;
-  --scroll: #bebebe;    /* background.strongest */
-  --border: #cecece;    /* background.strong */
+  --scroll: #bebebe;
+  --border: #cecece;
   --depressed: #d3d3d3; /* as dark, darkened ×0.86, highlight 70% */
   --depressed-rim: #747474;
   --depressed-highlight: rgb(255 255 255 / .7);
@@ -93,15 +93,15 @@ h1, h2 { font-weight: 500; margin: 0; }
 button { font: inherit; color: var(--button-text); background: var(--button); border: 0;
   border-radius: var(--r-control); height: var(--control-h); padding: 0 14px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-/* iced button::secondary: hover swaps in secondary.strong (only buttons painted
+/* Secondary buttons: hover swaps in --button-hover (only buttons painted
    with --button change); accent and danger buttons brighten. */
 button:hover:not(:disabled) { --button: var(--button-hover); }
 :is(.primary, .danger, .play-overlay):hover:not(:disabled) { filter: brightness(1.12); }
 button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); color: var(--on-accent); }
-/* iced button::danger (palette.danger), for actions that undo something. */
+/* Danger buttons, for actions that undo something. */
 button.danger { background: #c3423f; color: #ffffff; }
-/* Icon buttons are secondary buttons too, as in soltra: dark glyph on gray. */
+/* Icon buttons are secondary buttons too: dark glyph on gray. */
 .icon-button { width: var(--control-h); padding: 0; }
 .icon-button.flat { background: transparent; color: var(--muted); }
 /* Pressed: the page it opens is the one shown. */
@@ -111,7 +111,7 @@ button.danger { background: #c3423f; color: #ffffff; }
   box-shadow: inset 0 0 0 1px var(--depressed-rim), 0 1px 0 var(--depressed-highlight); }
 .icon-button.flat:hover:not(:disabled) { background: var(--control); color: var(--text); filter: none; }
 
-/* iced text_input: base background, strong border; text-colored border on
+/* Text fields: page background, --border border; text-colored border on
    hover, accent when focused. */
 input { font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--border); border-radius: var(--r-control);
@@ -123,7 +123,7 @@ input:focus { outline: none; border-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 input:focus-visible { outline: none; }
 
-/* iced pick_list: weak background, strong border, accent border on hover/open;
+/* Dropdowns: tile background, --border border, accent border on hover/open;
    menu flush below with the highlighted option in the accent. */
 .dropdown { position: relative; }
 .dropdown-field { width: 100%; justify-content: space-between; gap: 6px; padding: 0 8px 0 10px;
@@ -178,8 +178,8 @@ input:focus-visible { outline: none; }
   margin: calc(-1 * var(--edge)) calc(-1 * var(--edge)) 0;
   padding: var(--edge) var(--edge) 0; }
 /* .tools blocks drags for its controls, so it is only as wide as they are and
-   .drag-space takes the rest. A growing group (search fills the width, as in
-   soltra) leaves a fixed gap to drag by; actions sit right, by the controls. */
+   .drag-space takes the rest. A growing group (search fills the
+   width) leaves a fixed gap to drag by; actions sit right, by the controls. */
 .toolbar .tools { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .toolbar .tools.grow { flex: 1 1 auto; }
 .toolbar .drag-space { flex: 1 0 48px; align-self: stretch; }
@@ -220,14 +220,14 @@ input:focus-visible { outline: none; }
 .search input { width: 100%; }
 /* Typed text stops short of the clear button. */
 .search.searching input { padding-right: 30px; }
-/* soltra's clear: × in the text color on a faint backing of the same color. */
+/* The clear button: × in the text color on a faint backing of the same color. */
 .search .clear { position: absolute; right: 4px; width: 18px; height: 18px; padding: 2px;
   border-radius: 4px; color: var(--text); background: color-mix(in srgb, var(--text) 12%, transparent); }
 .search .clear:hover { background: color-mix(in srgb, var(--text) 25%, transparent); filter: none; }
 .search .clear:active { background: color-mix(in srgb, var(--text) 35%, transparent); }
 .search .clear .icon { width: 14px; height: 14px; }
 /* The sort picker, wide enough for the longest order name so the toolbar
-   holds still, and beside it its direction (soltra's). */
+   holds still, and beside it its direction. */
 .sort { display: flex; gap: 2px; }
 .sort-by { width: 150px; }
 .sort .favourites-only { margin-left: 4px; }
@@ -312,7 +312,7 @@ input:focus-visible { outline: none; }
 .login button { margin-top: 6px; }
 .login .note { margin: 0; font-size: 13px; color: var(--muted); }
 
-/* Settings follows soltra's: one centred column of sections, each a plain
+/* Settings: one centred column of sections, each a plain
    heading (with any status at its far end) over a bordered card. */
 .settings-page { width: 100%; max-width: 720px; margin-inline: auto; padding: 24px 0;
   display: flex; flex-direction: column; gap: 36px; }
@@ -325,7 +325,7 @@ input:focus-visible { outline: none; }
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 .settings-section .card.problem { border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 15%, var(--panel)); }
-/* soltra's option cards: raised, outlined in the accent when chosen. */
+/* Option cards: raised, outlined in the accent when chosen. */
 .choice-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .choice-card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; height: auto;
   padding: 14px; text-align: left; color: var(--text); background: var(--panel);
@@ -420,7 +420,7 @@ input:focus-visible { outline: none; }
 /* The cover, and over its corner the overlays, in one cell. */
 .card .art { display: grid; }
 .card .art > * { grid-area: 1 / 1; }
-/* soltra's tiles: hovered, a card shows its tile (background.weak); selected
+/* Tiles: hovered, a card shows its tile (--tile); selected
    from the keyboard (html.keyboard: keys in use, app/assets/keys.js), the
    tile and a 2px accent border at its edge, in its padding, clear of the
    cover and text. */
@@ -472,12 +472,12 @@ input:focus-visible { outline: none; }
 :is(.play-overlay, .enqueue-overlay):focus-visible { animation: overlay-in .12s; }
 @keyframes overlay-in { from { opacity: 0; transform: translateY(4px); } }
 
-/* soltra's loading screen: centered, max 480px wide, 12px apart. */
+/* The loading screen: centered, max 480px wide, 12px apart. */
 .library-loading { flex: 1; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 12px; padding: 16px; }
 .library-loading h2 { font-size: 20px; }
 .library-loading .count { margin: 0; min-height: 1.35em; font-variant-numeric: tabular-nums; }
-/* iced progress_bar: strong track, accent bar, radius 2; girth 16 as in soltra. */
+/* Progress bar: --border track, accent bar, radius 2, 16px thick. */
 .progress { width: 100%; max-width: 480px; height: 16px; border-radius: 2px;
   background: var(--border); overflow: hidden; }
 .progress .bar { height: 100%; background: var(--accent); transition: width .2s ease-out; }
@@ -996,12 +996,12 @@ input:focus-visible { outline: none; }
 .np-volume { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .np-volume .slider { width: 110px; }
 
-/* ---- Popup (soltra's: the window gives way to one bordered panel) ------ */
+/* ---- Popup (the window gives way to one bordered panel) ---------------- */
 .popup-layer { position: fixed; inset: 0; z-index: 100; background: var(--bg);
   display: flex; flex-direction: column; padding: var(--edge); gap: var(--section); }
 .popup-center { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
   padding: 24px; }
-/* iced container::bordered_box: weakest background, weak border, radius 5. */
+/* A bordered box: --panel background, --tile border, radius 5. */
 .popup { max-width: 760px; width: 100%; padding: 24px; display: flex; flex-direction: column;
   gap: 16px; background: var(--panel); border: 1px solid var(--tile); border-radius: 5px;
   -webkit-user-select: text; user-select: text; }
@@ -1013,7 +1013,7 @@ input:focus-visible { outline: none; }
   justify-content: center; gap: 10px; }
 .load-failed p { margin: 0; }
 
-/* ---- Keyboard help and command palette (soltra's; app/src/keys.rs) ------ */
+/* ---- Keyboard help and command palette (app/src/keys.rs) --------------- */
 .help-control { position: relative; display: flex; }
 .keys-backdrop { position: fixed; inset: 0; z-index: 56; }
 /* Drops from the help button, over the now playing view and menus' layer. */
@@ -1024,7 +1024,7 @@ input:focus-visible { outline: none; }
   box-shadow: 0 4px 16px rgb(0 0 0 / .35); }
 .keys-head { display: flex; align-items: center; gap: 12px; }
 .keys-head h2 { flex: 1; font-size: 16px; }
-/* Only as tall as its rows, up to soltra's 380px. */
+/* Only as tall as its rows, up to 380px. */
 .keys-rows { max-height: min(380px, calc(100vh - 140px)); overflow-y: auto;
   display: grid; grid-template-columns: 150px 1fr; gap: 10px 12px; font-size: 13px; }
 .keys-row { display: contents; }

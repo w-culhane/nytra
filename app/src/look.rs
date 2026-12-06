@@ -1,5 +1,5 @@
 //! Desktop look: the light/dark preference and accent color the system reports
-//! (via the XDG desktop portal on Linux), applied live — same approach as soltra.
+//! (via the XDG desktop portal on Linux), applied live.
 //!
 //! `NYTRA_LOOK=light|dark` and `NYTRA_ACCENT=#rrggbb` override the system, e.g. to
 //! capture both themes in smoke runs.
@@ -11,7 +11,7 @@ use mundy::{ColorScheme, Interest, Preferences};
 
 /// How long startup waits for the desktop before falling back to defaults.
 const TIMEOUT: Duration = Duration::from_millis(200);
-/// iced's stock primary, used when the desktop states no accent (as soltra does).
+/// The accent used when the desktop states none.
 const DEFAULT_ACCENT: [u8; 3] = [0x58, 0x65, 0xf2];
 /// WCAG's minimum for large text and controls: white text on the accent while it
 /// stays legible, otherwise black.

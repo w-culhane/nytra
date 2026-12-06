@@ -1,6 +1,6 @@
 //! The whole album library, from the offline library (or the server when
-//! nothing is saved yet), sorted and searched locally — instant, like soltra's
-//! library.
+//! nothing is saved yet), sorted and searched locally, so both are
+//! instant.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -199,7 +199,7 @@ impl Sort {
     }
 }
 
-/// A sort and whether it runs against its natural direction (as soltra's).
+/// A sort and whether it runs against its natural direction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SortOrder {
     pub by: Sort,

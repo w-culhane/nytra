@@ -1,13 +1,13 @@
-//! Reusable controls styled after iced's stock widgets (as soltra uses them).
+//! Reusable controls: the dropdown and the search field.
 
 use dioxus::prelude::*;
 
 use crate::icons::{Icon, Svg};
 
-/// iced-style pick list: a field showing the current choice and a menu below it.
+/// A pick list: a field showing the current choice and a menu below it.
 ///
 /// Mouse: click to open, click an option or outside to close; the wheel over the
-/// closed field cycles options (as in soltra). Keyboard: Enter/Space opens and
+/// closed field cycles options. Keyboard: Enter/Space opens and
 /// picks, arrows move (or cycle when closed), Escape closes.
 #[component]
 pub fn Dropdown(
@@ -115,7 +115,7 @@ pub fn Dropdown(
     }
 }
 
-/// Text field with soltra's clear button, which appears once there is text.
+/// Text field with a clear button, which appears once there is text.
 /// Escape also clears.
 #[component]
 pub fn SearchField(value: String, placeholder: String, on_input: EventHandler<String>) -> Element {

@@ -1,4 +1,4 @@
-//! Screens and widgets. Layout follows soltra: one toolbar row on top (which is
+//! Screens and widgets. The layout: one toolbar row on top (which is
 //! also the window's drag area and holds the window controls), the page below,
 //! and a now-playing panel at the bottom. No sidebar.
 
@@ -35,7 +35,7 @@ use crate::{
 /// gaps, the strip along the top window edge, and any free space.
 ///
 /// With `grow`, `children` take the free width (a search field that resizes with
-/// the window, as in soltra), so there is no free space left to drag by.
+/// the window), so there is no free space left to drag by.
 #[component]
 fn Toolbar(
     children: Element,
@@ -171,7 +171,7 @@ pub fn ResizeHandles() -> Element {
 
 // ---- Popup -----------------------------------------------------------------
 
-/// soltra's popup: the window gives way to one centered, bordered panel with a
+/// The popup: the window gives way to one centered, bordered panel with a
 /// heading, the details and the choices; "Close · Esc" has focus. It covers the
 /// page instead of replacing it, so closing returns exactly where you were.
 #[component]
@@ -485,7 +485,7 @@ fn LibraryTools() -> Element {
         query,
         favourites,
     } = library();
-    // A new order starts from the top, as soltra's.
+    // A new order starts from the top.
     let mut set_order = move |o: catalog::SortOrder| {
         library.write().order = o;
         _ = dioxus::document::eval("document.querySelector('main.page')?.scrollTo(0, 0);");
@@ -498,7 +498,7 @@ fn LibraryTools() -> Element {
                 placeholder: "Search albums…",
                 on_input: move |q| library.write().query = q,
             }
-            // The order, and its direction (soltra's toggle: the arrow shows
+            // The order, and its direction (a toggle: the arrow shows
             // which way it runs; hover says so in words); then the filter.
             div { class: "sort",
                 Dropdown {
@@ -650,7 +650,7 @@ fn ProgressRing(progress: Option<f64>) -> Element {
 // ---- Album grid ------------------------------------------------------------
 
 /// The albums shown, as indices into the catalog, in order: searched,
-/// filtered and sorted locally (instant, as soltra's library).
+/// filtered and sorted locally (so instantly).
 #[derive(Clone, Copy)]
 pub struct AlbumOrder(pub Memo<Vec<usize>>);
 
@@ -947,7 +947,7 @@ fn AlbumCard(
     }
 }
 
-/// soltra's first-load screen: centered title, a bar filling as albums arrive,
+/// The first-load screen: centered title, a bar filling as albums arrive,
 /// and the count.
 #[component]
 fn LibraryLoading(done: usize, total: Option<usize>, covers: Option<(usize, usize)>) -> Element {

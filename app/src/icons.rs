@@ -57,7 +57,7 @@ impl Icon {
             Self::Refresh => {
                 r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#
             }
-            // arrow-up-narrow-wide, arrow-down-wide-narrow (as soltra's)
+            // arrow-up-narrow-wide, arrow-down-wide-narrow
             Self::SortAscending => {
                 r#"<path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M11 12h4"/><path d="M11 16h7"/><path d="M11 20h10"/>"#
             }
@@ -108,11 +108,11 @@ impl Icon {
             Self::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             // square (filled by CSS)
             Self::Stop => r#"<rect x="5" y="5" width="14" height="14" rx="2"/>"#,
-            // triangle-alert
-            // soltra's ui/help (drawn for it in Lucide's style).
+            // Not Lucide's: a question mark in a circle, drawn in its style.
             Self::Help => {
                 r#"<circle cx="12" cy="12" r="10"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4"/><path d="M12 17h.01"/>"#
             }
+            // triangle-alert
             Self::Warning => {
                 r#"<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
             }

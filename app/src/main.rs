@@ -49,9 +49,9 @@ const KEYS_JS: &str = include_str!("../assets/keys.js");
 /// (and the native background) already match it.
 static INITIAL_LOOK: std::sync::OnceLock<look::Look> = std::sync::OnceLock::new();
 
-/// Desktop application ID (matches soltra's `com.soltra.desktop`). GNOME on
-/// Wayland finds the window's icon and launcher through it; it must equal the
-/// installed `.desktop` file's name (packaging, later).
+/// Desktop application ID. GNOME on Wayland finds the window's icon and
+/// launcher through it; it must equal the installed `.desktop` file's name
+/// (`packaging/linux/`).
 pub const APP_ID: &str = "com.nytra.desktop";
 
 fn main() {

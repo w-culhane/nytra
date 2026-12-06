@@ -327,7 +327,7 @@ async fn shot(name: &str) -> Result<(), String> {
 /// The toolbar is the window's titlebar: empty space in it must reach the header's
 /// drag handler, not land inside a control group that swallows presses.
 async fn check_toolbar_drag_area() -> Result<(), String> {
-    // Also checks soltra's layout: search grows, the status slot follows the
+    // Also checks the layout: search grows, the status slot follows the
     // sort menu directly, actions sit by the window controls, and the status
     // slot's empty space drags too.
     let problem = eval::<String>(
@@ -562,7 +562,7 @@ async fn scenario() -> Result<(), String> {
         return Ok(());
     }
     click(".login button[type=submit]").await?;
-    // The whole library loads first, behind soltra's loading screen.
+    // The whole library loads first, behind the loading screen.
     wait_for(
         "library loading screen with a count",
         "/ of \\d+ albums$/.test(document.querySelector('.library-loading .count')?.textContent ?? '')",
@@ -2386,7 +2386,7 @@ async fn seek_holds_steady() -> Result<(), String> {
     Ok(())
 }
 
-/// A track that fails shows soltra's popup and stops playback; Escape closes it;
+/// A track that fails shows the popup and stops playback; Escape closes it;
 /// "Play next" continues with the rest of the queue.
 async fn playback_error() -> Result<(), String> {
     use dioxus::prelude::*;

@@ -217,8 +217,8 @@ fn OfflineSettings() -> Element {
     }
 }
 
-/// The bitrate of downloaded songs, as cards side by side (soltra's Proton
-/// choice), each with the size the whole library would be at it.
+/// The bitrate of downloaded songs, as cards side by side, each
+/// with the size the whole library would be at it.
 #[component]
 fn QualitySettings() -> Element {
     let offline = use_offline();
