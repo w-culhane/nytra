@@ -341,9 +341,13 @@ input:focus-visible { outline: none; }
 .settings-page .offline-why { overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .settings-page .progress { max-width: none; height: 6px; }
 .settings-page .sync-details { display: grid; gap: 6px; min-width: 0; }
-.settings-page .offline-local { font-size: 15px; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.settings-page .offline-local strong { font-size: 22px; font-weight: 600; }
+/* The storage meter: one size of label at each end of the bar. */
+.offline-meter { display: grid; gap: 6px; min-width: 0; }
+.offline-meter-labels { display: flex; align-items: baseline; gap: 16px; min-width: 0;
+  font-size: 14px; font-variant-numeric: tabular-nums; }
+.offline-meter-labels span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.offline-meter-labels .offline-local { font-weight: 600; }
+.offline-meter-labels .offline-total { margin-left: auto; }
 /* The status lines keep their height in every phase, including when idle. */
 .settings-page .sync-details p { min-width: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
@@ -364,7 +368,8 @@ input:focus-visible { outline: none; }
   .sync-track-progress.indeterminate .bar { animation: none; }
 }
 .settings-page .actions { align-items: center; gap: 12px; }
-.settings-page .sync-now { flex: none; inline-size: 8em; white-space: nowrap; }
+/* Sync and Stop side by side are one width. */
+.offline-settings .actions button { flex: none; inline-size: 8em; white-space: nowrap; }
 .settings-page dl { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 0; }
 .settings-page dl > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .settings-page dt { font-weight: 600; }

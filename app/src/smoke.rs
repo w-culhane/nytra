@@ -2293,14 +2293,15 @@ async fn remove_downloads() -> Result<(), String> {
     wait_for(
         "nothing removed on Cancel",
         "document.querySelector('.storage-settings .remove-downloads') \
-            && !/^0 bytes/.test(document.querySelector('.offline-local')?.textContent)",
+            && !/^Nothing/.test(document.querySelector('.offline-local')?.textContent)",
     )
     .await?;
     click(".storage-settings .remove-downloads").await?;
     click(".storage-settings .confirm-remove").await?;
     wait_for(
         "downloads removed, the songs still listed",
-        "/^0 bytes of ~/.test(document.querySelector('.offline-local')?.textContent) \
+        "document.querySelector('.offline-local')?.textContent === 'Nothing downloaded yet' \
+            && /^About [\\d.]+ GB at \\d+ kbps$/.test(document.querySelector('.offline-total')?.textContent) \
             && /^0 of [\\d,]+ songs downloaded$/.test(document.querySelector('.offline-settings .sync-status')?.textContent) \
             && document.querySelector('.offline-settings .sync-transfer')?.textContent === 'Not synced yet' \
             && document.querySelector('.storage-settings .remove-downloads').disabled",
@@ -2657,7 +2658,8 @@ async fn sync_and_play(places: &str) -> Result<(), String> {
     click("button[title=Settings]").await?;
     wait_for(
         "local size of the estimated synced size shown",
-        "/^\\d[\\d.]* [KM]B of ~[\\d.]+ GB$/.test(document.querySelector('.offline-local')?.textContent) \
+        "/^\\d[\\d.]* [KM]B downloaded$/.test(document.querySelector('.offline-local')?.textContent) \
+            && /^About [\\d.]+ GB at \\d+ kbps$/.test(document.querySelector('.offline-total')?.textContent) \
             && document.querySelector('.offline-settings .progress') \
             && document.querySelector('.offline-settings .sync-now').textContent === 'Sync'",
     )

@@ -44,6 +44,18 @@ fn formats_sizes() {
 }
 
 #[test]
+fn labels_the_storage_meter() {
+    assert_eq!(downloaded_label(None), "…");
+    assert_eq!(downloaded_label(Some(0)), "Nothing downloaded yet");
+    assert_eq!(downloaded_label(Some(15_000_000)), "15 MB downloaded");
+    assert_eq!(library_label(None, 128), "");
+    assert_eq!(
+        library_label(Some(24_467_888_000), 128),
+        "About 24 GB at 128 kbps"
+    );
+}
+
+#[test]
 fn formats_time_left() {
     let eta = |s| fmt_eta(Duration::from_secs(s));
     assert_eq!(eta(59), "Less than a minute left");

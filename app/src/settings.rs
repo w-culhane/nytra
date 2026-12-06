@@ -122,6 +122,8 @@ fn OfflineSettings() -> Element {
     let synced = library_size(usage.as_ref(), album_seconds, config::offline().kbps);
     let local = local_bytes(&state, usage.as_ref());
     let pct = fill_percent(local, synced);
+    let local_label = downloaded_label(local);
+    let total_label = library_label(synced, config::offline().kbps);
     let status = status_line(phase.as_ref(), skipped.as_ref(), usage.as_ref(), &activity);
     let transfer = transfer_line(&state, usage.as_ref(), &activity, now());
     let read_only = config::is_read_only();
@@ -155,15 +157,17 @@ fn OfflineSettings() -> Element {
                 span { class: "sync-transfer muted", title: "{transfer}", "{transfer}" }
             }
             div { class: "card",
-            p { class: "offline-local",
-                strong { {local.map_or("…".into(), fmt_bytes)} }
-                if let Some(synced) = synced {
-                    span { class: "muted", " of ~{fmt_bytes(synced)}" }
+            // A storage meter: what's downloaded and the whole library's size
+            // label the bar's two ends, in one size.
+            div { class: "offline-meter",
+                div { class: "offline-meter-labels",
+                    span { class: "offline-local", title: "{local_label}", "{local_label}" }
+                    span { class: "offline-total muted", title: "{total_label}", "{total_label}" }
                 }
-            }
-            div { class: "progress", role: "progressbar", aria_label: "Offline storage",
-                aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
-                div { class: "bar", style: "width: {pct}%" }
+                div { class: "progress", role: "progressbar", aria_label: "Offline storage",
+                    aria_valuemin: "0", aria_valuemax: "100", aria_valuenow: "{pct:.0}",
+                    div { class: "bar", style: "width: {pct}%" }
+                }
             }
             div { class: "sync-details",
                 p { class: "sync-status muted", title: "{status}", "{status}" }
@@ -694,6 +698,23 @@ fn library_size(usage: Option<&Usage>, album_seconds: Option<u64>, kbps: u32) ->
         Some(u) if u.metadata_synced => Some(u.bytes + u.remaining),
         _ => album_seconds.map(|s| s * u64::from(kbps) * 125),
     }
+}
+
+/// The meter's left end: how much is on disk.
+fn downloaded_label(local: Option<u64>) -> String {
+    match local {
+        None => "…".into(),
+        Some(0) => "Nothing downloaded yet".into(),
+        Some(bytes) => format!("{} downloaded", fmt_bytes(bytes)),
+    }
+}
+
+/// The meter's right end: the whole library's (estimated) size, and at
+/// which download quality, as the quality cards show it.
+fn library_label(synced: Option<u64>, kbps: u32) -> String {
+    synced.map_or_else(String::new, |bytes| {
+        format!("About {} at {kbps} kbps", fmt_bytes(bytes))
+    })
 }
 
 /// On disk: during downloads from the bytes the sync reports (no disk walk).
