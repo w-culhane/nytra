@@ -303,6 +303,11 @@ impl Client {
             .await
     }
 
+    pub async fn starred_songs(&self) -> Result<Vec<Song>> {
+        let starred: Starred2 = self.call("getStarred2", Some("starred2"), &[]).await?;
+        Ok(starred.song)
+    }
+
     pub async fn album_list(
         &self,
         kind: AlbumListType,

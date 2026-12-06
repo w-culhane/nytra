@@ -318,3 +318,9 @@ pub struct PlaylistWithSongs {
     #[serde(default)]
     pub entry: Vec<Song>,
 }
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(crate) struct Starred2 {
+    #[serde(default)]
+    pub song: Vec<Song>,
+}

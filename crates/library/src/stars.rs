@@ -273,6 +273,22 @@ impl Store {
         Ok(starred)
     }
 
+    /// Every starred song in the saved library, most recently starred first.
+    pub fn starred_songs(&self) -> Result<Vec<Song>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT json FROM song
+             WHERE json_extract(json, '$.starred') IS NOT NULL
+             ORDER BY json_extract(json, '$.starred') DESC, id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for json in rows {
+            out.push(serde_json::from_str(&json?)?);
+        }
+        Ok(out)
+    }
+
     /// Whether the saved song or album is starred.
     pub fn is_starred(&self, kind: StarKind, id: &str) -> Result<bool> {
         let Some(table) = table(kind) else {
@@ -335,6 +351,31 @@ mod tests {
         assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso8601(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(iso8601(1_795_035_845), "2026-11-18T21:04:05Z");
+    }
+
+    #[test]
+    fn lists_starred_songs_newest_first() {
+        let (store, dir) = temp_store("starred-songs-order");
+        let mut alb = album("a", &["s1", "s2", "s3"]);
+        alb.song[0].starred = Some("2025-01-01T00:00:00Z".into());
+        alb.song[1].starred = Some("2025-06-01T00:00:00Z".into());
+        store.save_album(&alb).unwrap();
+        let ids: Vec<String> = store
+            .starred_songs()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["s2", "s1"]);
+        store.set_starred(StarKind::Song, "s1", false).unwrap();
+        let ids: Vec<String> = store
+            .starred_songs()
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["s2"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
