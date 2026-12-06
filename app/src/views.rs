@@ -751,8 +751,7 @@ fn AlbumGrid(shown: bool) -> Element {
                         focused,
                         id: album.id.clone(),
                         name: album.name.clone(),
-                        artist: album.artist.clone(),
-                        artist_id: album.artist_id.clone(),
+                        credits: artist::album_credits(album),
                         cover: album.cover_art.clone(),
                         starred: starred.albums.contains(&album.id),
                         saved: saved.contains(&album.id),
@@ -778,9 +777,8 @@ fn AlbumCard(
     focused: Signal<Option<String>>,
     id: String,
     name: String,
-    artist: Option<String>,
-    #[props(default)] artist_id: Option<String>,
-    /// Shown in the byline when `artist` is `None` (on an artist page).
+    #[props(default)] credits: Vec<artist::CreditPart>,
+    /// Shown in the byline when `credits` is empty (on an artist page).
     #[props(default)]
     year: Option<u32>,
     cover: Option<String>,
@@ -862,19 +860,14 @@ fn AlbumCard(
             div { class: "caption",
                 div { class: "title", title: "{name}", "{name}" }
                 div { class: "muted byline",
-                    if let (Some(artist), Some(aid)) = (&artist, &artist_id) {
-                        button { class: "link card-artist", title: "Open {artist}",
-                            onclick: {
-                                let aid = aid.clone();
-                                move |e: MouseEvent| {
-                                    e.stop_propagation();
-                                    navigate(view, history, View::Artist(aid.clone()));
-                                }
-                            },
-                            "{artist}"
+                    if !credits.is_empty() {
+                        span { class: "card-artists",
+                            ArtistCredits {
+                                parts: credits,
+                                class: "card-artist",
+                                stop_propagation: true,
+                            }
                         }
-                    } else if let Some(artist) = artist {
-                        span { "{artist}" }
                     } else if let Some(y) = year {
                         span { "{y}" }
                     } else {
@@ -940,8 +933,6 @@ pub(crate) fn count(n: usize) -> String {
 #[component]
 fn AlbumDetail(id: String) -> Element {
     let client = use_client();
-    let view = use_context::<Signal<View>>();
-    let history = use_context::<NavHistory>();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let menus = use_menus();
@@ -1057,17 +1048,16 @@ fn AlbumDetail(id: String) -> Element {
                             }
                         }
                         h1 { "{a.album.name}" }
-                        if let Some(artist) = &a.album.artist {
-                            if let Some(aid) = &a.album.artist_id {
-                                button { class: "link album-artist", title: "Open {artist}",
-                                    onclick: {
-                                        let aid = aid.clone();
-                                        move |_| navigate(view, history, View::Artist(aid.clone()))
-                                    },
-                                    "{artist}"
+                        {
+                            let credits = artist::album_credits(&a.album);
+                            if !credits.is_empty() {
+                                rsx! {
+                                    div { class: "album-artist",
+                                        ArtistCredits { parts: credits, class: "album-artist-link" }
+                                    }
                                 }
                             } else {
-                                div { class: "album-artist", "{artist}" }
+                                rsx! {}
                             }
                         }
                     }
@@ -1122,7 +1112,7 @@ fn AlbumDetail(id: String) -> Element {
                                 index: i,
                                 song: s.clone(),
                                 album_id: a.album.id.clone(),
-                                guest: if artist_column { None } else { album::guest(s, a.album.artist.as_deref()) },
+                                guest: if artist_column { None } else { artist::guest_credits(s, &a.album) },
                                 artist_column,
                                 playing: playing_id.as_deref() == Some(s.id.as_str()),
                                 saved: files.get(i).is_some_and(Option::is_some),
@@ -1183,7 +1173,7 @@ fn TrackRow(
     index: usize,
     song: Song,
     album_id: String,
-    guest: Option<String>,
+    guest: Option<Vec<artist::CreditPart>>,
     artist_column: bool,
     playing: bool,
     /// Downloaded: plays without the server.
@@ -1196,8 +1186,6 @@ fn TrackRow(
     /// Its add-to-queue button.
     on_enqueue: EventHandler<()>,
 ) -> Element {
-    let view = use_context::<Signal<View>>();
-    let history = use_context::<NavHistory>();
     rsx! {
         // Selectable from the keyboard (j/k), not a Tab stop.
         tr { class: if playing { "playing" }, class: if unavailable { "unavailable" },
@@ -1213,23 +1201,22 @@ fn TrackRow(
             }
             td { class: "title",
                 "{song.title}"
-                if let Some(guest) = &guest {
-                    span { class: "guest muted", "{guest}" }
+                if let Some(guest) = guest {
+                    span { class: "guest muted",
+                        ArtistCredits {
+                            parts: guest,
+                            class: "row-artist",
+                            stop_double_click: true,
+                        }
+                    }
                 }
             }
             if artist_column {
                 td { class: "muted artist",
-                    if let (Some(artist), Some(aid)) = (&song.artist, &song.artist_id) {
-                        button { class: "link row-artist", title: "Open {artist}",
-                            ondoubleclick: |e| e.stop_propagation(),
-                            onclick: {
-                                let aid = aid.clone();
-                                move |_| navigate(view, history, View::Artist(aid.clone()))
-                            },
-                            "{artist}"
-                        }
-                    } else {
-                        {song.artist.clone().unwrap_or_default()}
+                    ArtistCredits {
+                        parts: artist::song_credits(&song),
+                        class: "row-artist",
+                        stop_double_click: true,
                     }
                 }
             }
@@ -1303,27 +1290,34 @@ fn ArtistDetail(id: String) -> Element {
     });
 
     let binding = loaded.read();
-    let a = match &*binding {
+    let data = match &*binding {
         None => return rsx! { div { class: "page-loading muted", "Loading artist…" } },
         Some(Err(_)) => {
             return rsx! { LoadFailed { what: "this artist", on_retry: move |_| loaded.restart() } };
         }
-        Some(Ok(a)) => a,
+        Some(Ok(data)) => data,
     };
+    let a = &data.artist;
 
     let offline_now = (server.unreachable)();
     let sections = artist::sections(&a.album);
+    let appearances = artist::sort_appearances(&data.appears_on);
     let ordered_ids: Vec<String> = sections
         .iter()
         .flat_map(|s| s.albums.iter().map(|alb| alb.id.clone()))
         .collect();
     // Prefer the artist's own cover art, falling back to their newest release's cover.
-    let hero_cover = a.artist.cover_art.clone().or_else(|| {
-        sections
-            .iter()
-            .flat_map(|s| &s.albums)
-            .find_map(|alb| alb.cover_art.clone())
-    });
+    let hero_cover = a
+        .artist
+        .cover_art
+        .clone()
+        .or_else(|| {
+            sections
+                .iter()
+                .flat_map(|s| &s.albums)
+                .find_map(|alb| alb.cover_art.clone())
+        })
+        .or_else(|| appearances.iter().find_map(|alb| alb.cover_art.clone()));
     let summary = artist::summary(&a.album);
     let genres = artist::genres(&a.album, 5);
     let play = |shuffle: bool| {
@@ -1360,7 +1354,9 @@ fn ArtistDetail(id: String) -> Element {
                 }
                 div { class: "artist-info",
                     h1 { "{a.artist.name}" }
-                    div { class: "artist-facts muted", "{summary}" }
+                    if !a.album.is_empty() {
+                        div { class: "artist-facts muted", "{summary}" }
+                    }
                     if !genres.is_empty() {
                         div { class: "tags",
                             for g in genres {
@@ -1382,7 +1378,7 @@ fn ArtistDetail(id: String) -> Element {
                     }
                 }
             }
-            if sections.is_empty() {
+            if sections.is_empty() && appearances.is_empty() {
                 p { class: "empty muted", "No releases in your library." }
             } else {
                 div { class: "artist-sections",
@@ -1407,7 +1403,6 @@ fn ArtistDetail(id: String) -> Element {
                                                 focused,
                                                 id: alb.id.clone(),
                                                 name: alb.name.clone(),
-                                                artist: None,
                                                 year: album::year(alb),
                                                 cover: alb.cover_art.clone(),
                                                 starred: starred.albums.contains(&alb.id),
@@ -1419,7 +1414,85 @@ fn ArtistDetail(id: String) -> Element {
                             }
                         }
                     }
+                    if !appearances.is_empty() {
+                        section { class: "artist-section",
+                            h2 { class: "artist-section-heading",
+                                "Appears on"
+                                span { class: "muted artist-section-count", "{appearances.len()}" }
+                            }
+                            div { class: "artist-grid", class: if offline_now { "offline" },
+                                for alb in appearances {
+                                    {
+                                        let idx = card_index;
+                                        card_index += 1;
+                                        rsx! {
+                                            AlbumCard {
+                                                key: "{alb.id}",
+                                                index: idx,
+                                                overlays: hovered.read().as_ref() == Some(&alb.id)
+                                                    || focused.read().as_ref() == Some(&alb.id),
+                                                hovered,
+                                                focused,
+                                                id: alb.id.clone(),
+                                                name: alb.name.clone(),
+                                                credits: artist::album_credits(alb),
+                                                cover: alb.cover_art.clone(),
+                                                starred: starred.albums.contains(&alb.id),
+                                                saved: saved.contains(&alb.id),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// Renders one or more artist credits (with their original joiners) as
+/// individual clickable links to each artist's page.
+#[component]
+pub(crate) fn ArtistCredits(
+    parts: Vec<artist::CreditPart>,
+    class: &'static str,
+    #[props(default)] stop_propagation: bool,
+    #[props(default)] stop_double_click: bool,
+    #[props(default)] close_now_playing: bool,
+) -> Element {
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
+    let mut np_open = use_context::<crate::now_playing::NowPlayingOpen>().0;
+    rsx! {
+        for (i, part) in parts.into_iter().enumerate() {
+            match part {
+                artist::CreditPart::Artist { id, name } => rsx! {
+                    button {
+                        key: "{i}-{id}",
+                        class: "link {class}",
+                        title: "Open {name}",
+                        ondoubleclick: move |e: MouseEvent| {
+                            if stop_double_click {
+                                e.stop_propagation();
+                            }
+                        },
+                        onclick: move |e: MouseEvent| {
+                            if stop_propagation {
+                                e.stop_propagation();
+                            }
+                            navigate(view, history, View::Artist(id.clone()));
+                            if close_now_playing {
+                                np_open.set(false);
+                            }
+                        },
+                        "{name}"
+                    }
+                },
+                artist::CreditPart::Text(text) => rsx! {
+                    span { key: "{i}", class: "artist-sep", "{text}" }
+                },
             }
         }
     }

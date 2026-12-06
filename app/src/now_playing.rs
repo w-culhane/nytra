@@ -15,7 +15,9 @@ use subsonic::Client;
 use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server};
 use crate::timeline::{Segment, Standing, Timeline};
-use crate::views::{Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls};
+use crate::views::{
+    ArtistCredits, Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls,
+};
 use crate::{NavHistory, NowPlaying, Position, View, fmt_duration, navigate, use_player};
 
 /// The size the view's cover is fetched at: 600 px (the album page's, and
@@ -187,19 +189,12 @@ pub fn NowPlayingView() -> Element {
                                         class: "icon-button flat np-view-favourite" }
                                 }
                             }
-                            if let (Some(artist), Some(id)) = (&song.artist, &song.artist_id) {
-                                button { class: "link np-view-artist", title: "Open {artist}",
-                                    onclick: {
-                                        let id = id.clone();
-                                        move |_| {
-                                            navigate(view, history, View::Artist(id.clone()));
-                                            open.set(false);
-                                        }
-                                    },
-                                    "{artist}"
+                            div { class: "np-view-artist",
+                                ArtistCredits {
+                                    parts: crate::artist::song_credits(&song),
+                                    class: "np-view-artist-link",
+                                    close_now_playing: true,
                                 }
-                            } else {
-                                div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
                             }
                             if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
                                 button { class: "link np-view-album", title: "Open the album",

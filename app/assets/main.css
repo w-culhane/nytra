@@ -430,9 +430,10 @@ input:focus-visible { outline: none; }
 /* The artist, then the saved badge, which stays whole when the name is cut. */
 .caption .byline { display: flex; justify-content: center; align-items: center; gap: 5px; }
 .caption .byline > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.card-artists { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-artist { height: 18px; line-height: 18px; padding: 0; background: transparent;
   color: inherit; font-size: inherit; font-weight: inherit; border-radius: 2px;
-  display: block; max-width: 100%; white-space: nowrap; }
+  display: inline; white-space: nowrap; }
 .card-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
 /* Saved on this computer: muted, as nearly everything is once synced; in the
    accent colour while offline, when it's what will play. */
@@ -516,12 +517,11 @@ input:focus-visible { outline: none; }
 .release-type.soundtrack { --type: var(--type-soundtrack); }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 .album-artist { font-size: 17px; }
-button.album-artist { align-self: flex-start; height: auto; padding: 0; background: transparent;
-  color: inherit; font-weight: inherit; text-align: left; }
-button.album-artist:hover:not(:disabled) { text-decoration: underline; background: transparent; }
+.album-artist-link { height: auto; padding: 0; background: transparent; display: inline;
+  color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
+.album-artist-link:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 .row-artist { height: auto; padding: 0; background: transparent; color: inherit;
-  font-size: inherit; font-weight: inherit; display: inline; max-width: 100%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  font-size: inherit; font-weight: inherit; display: inline; }
 .row-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
 
 /* ---- Artist page ------------------------------------------------------- */
@@ -721,11 +721,10 @@ button.album-artist:hover:not(:disabled) { text-decoration: underline; backgroun
   overflow-wrap: anywhere; }
 .np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
 .np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
-.np-view-artist { font-size: 18px; }
-button.np-view-artist { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
-  background: transparent; color: inherit; font-weight: inherit; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; display: block; text-align: left; }
-button.np-view-artist:hover:not(:disabled) { text-decoration: underline; background: transparent; }
+.np-view-artist { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-view-artist-link { height: auto; padding: 0; background: transparent; display: inline;
+  color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
+.np-view-artist-link:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 /* The album, as a link to its page. */
 .np-view-album { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
   background: transparent; color: var(--muted); font-size: 15px; overflow: hidden;

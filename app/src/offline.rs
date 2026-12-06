@@ -1010,6 +1010,14 @@ pub async fn load_album(
     }
 }
 
+/// Everything shown on an artist page: the artist with their own releases, plus
+/// albums by other artists where they are credited on at least one track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArtistPageData {
+    pub artist: ArtistWithAlbums,
+    pub appears_on: Vec<subsonic::Album>,
+}
+
 /// An artist with their albums: the saved copy (kept current by metadata sync),
 /// else from the server (saving it), falling back to albums already saved for
 /// that artist if the server is unreachable before the first artist sync.
@@ -1018,14 +1026,26 @@ pub async fn load_artist(
     offline: &Offline,
     server: Option<Server>,
     id: &str,
-) -> Result<ArtistWithAlbums, subsonic::Error> {
+) -> Result<ArtistPageData, subsonic::Error> {
+    let appearances = |store: Option<&Store>| {
+        store
+            .and_then(|s| {
+                s.artist_appearances(id)
+                    .inspect_err(|e| tracing::warn!("artist appearances: {e}"))
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
     if let Some(artist) = offline.store().and_then(|s| {
         s.artist(id)
             .inspect_err(|e| tracing::warn!("saved artist: {e}"))
             .ok()
             .flatten()
     }) {
-        return Ok(artist);
+        return Ok(ArtistPageData {
+            artist,
+            appears_on: appearances(offline.store()),
+        });
     }
     match client.artist(id).await {
         Ok(artist) => {
@@ -1044,7 +1064,10 @@ pub async fn load_artist(
                 None => artist,
             };
             crate::favourites::note_artist(&artist.artist);
-            Ok(artist)
+            Ok(ArtistPageData {
+                artist,
+                appears_on: appearances(offline.store()),
+            })
         }
         Err(e) => {
             if let Some(mut server) = server
@@ -1058,7 +1081,10 @@ pub async fn load_artist(
                     .ok()
                     .flatten()
             }) {
-                return Ok(fallback);
+                return Ok(ArtistPageData {
+                    artist: fallback,
+                    appears_on: appearances(offline.store()),
+                });
             }
             Err(e)
         }

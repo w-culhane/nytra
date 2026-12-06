@@ -5,9 +5,159 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use subsonic::Album;
+use subsonic::{Album, ArtistRef, Song};
 
 use crate::album;
+
+/// One piece of a formatted artist credit: either a clickable artist link or
+/// joining text (e.g. `" & "`, `" feat. "`, `", "`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreditPart {
+    Artist { id: String, name: String },
+    Text(String),
+}
+
+/// Case-insensitive substring search returning the `(start, end)` byte range in
+/// `haystack`. Handles UTF-8 safely without byte-length assumptions.
+fn find_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle.to_lowercase().chars().collect();
+    let indices: Vec<(usize, char)> = haystack.char_indices().collect();
+    if indices.len() < needle_chars.len() {
+        return None;
+    }
+    for start in 0..=indices.len() - needle_chars.len() {
+        let matched = needle_chars.iter().enumerate().all(|(offset, &nc)| {
+            let mut lower = indices[start + offset].1.to_lowercase();
+            lower.next() == Some(nc) && lower.next().is_none()
+        });
+        if matched {
+            let byte_start = indices[start].0;
+            let (last_idx, last_ch) = indices[start + needle_chars.len() - 1];
+            return Some((byte_start, last_idx + last_ch.len_utf8()));
+        }
+    }
+    None
+}
+
+/// Splits an artist credit into clickable artist links and joining text.
+/// Preserves original joiners from `display` (e.g. `"Noisia & Joe Seven"`,
+/// `"Flume feat. Kai"`) when every artist in `refs` appears in order; otherwise
+/// joins `refs` with `", "`. Falls back to the single `fallback_name` /
+/// `fallback_id` when `refs` is empty.
+pub fn credits(
+    display: Option<&str>,
+    fallback_name: Option<&str>,
+    fallback_id: Option<&str>,
+    refs: &[ArtistRef],
+) -> Vec<CreditPart> {
+    if refs.is_empty() {
+        let Some(name) = display
+            .or(fallback_name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        return vec![match fallback_id.filter(|id| !id.is_empty()) {
+            Some(id) => CreditPart::Artist {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            },
+            None => CreditPart::Text(name.to_owned()),
+        }];
+    }
+    if let Some(text) = display
+        .or(fallback_name)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut parts = Vec::new();
+        let mut rest = text;
+        let mut all_matched = true;
+        for r in refs {
+            if let Some((start, end)) = find_ci(rest, &r.name) {
+                if start > 0 {
+                    parts.push(CreditPart::Text(rest[..start].to_owned()));
+                }
+                parts.push(CreditPart::Artist {
+                    id: r.id.clone(),
+                    name: rest[start..end].to_owned(),
+                });
+                rest = &rest[end..];
+            } else {
+                all_matched = false;
+                break;
+            }
+        }
+        if all_matched {
+            if !rest.is_empty() {
+                parts.push(CreditPart::Text(rest.to_owned()));
+            }
+            return parts;
+        }
+    }
+    let mut parts = Vec::with_capacity(refs.len() * 2);
+    for (i, r) in refs.iter().enumerate() {
+        if i > 0 {
+            parts.push(CreditPart::Text(", ".to_owned()));
+        }
+        parts.push(CreditPart::Artist {
+            id: r.id.clone(),
+            name: r.name.clone(),
+        });
+    }
+    parts
+}
+
+pub fn album_credits(album: &Album) -> Vec<CreditPart> {
+    credits(
+        album.display_artist.as_deref(),
+        album.artist.as_deref(),
+        album.artist_id.as_deref(),
+        &album.artists,
+    )
+}
+
+pub fn song_credits(song: &Song) -> Vec<CreditPart> {
+    credits(
+        song.display_artist.as_deref(),
+        song.artist.as_deref(),
+        song.artist_id.as_deref(),
+        &song.artists,
+    )
+}
+
+/// Inline guest credit on a single-artist album (e.g. `"feat. Kai"`), with any
+/// credited guest artists from `song.artists` made clickable.
+pub fn guest_credits(song: &Song, album: &Album) -> Option<Vec<CreditPart>> {
+    let guest_text = album::guest(song, album.artist.as_deref())?;
+    let album_ids: Vec<&str> = album
+        .artists
+        .iter()
+        .map(|a| a.id.as_str())
+        .chain(album.artist_id.as_deref())
+        .collect();
+    let guest_refs: Vec<ArtistRef> = song
+        .artists
+        .iter()
+        .filter(|a| !album_ids.contains(&a.id.as_str()))
+        .cloned()
+        .collect();
+    if guest_refs.is_empty() {
+        return Some(vec![CreditPart::Text(guest_text)]);
+    }
+    Some(credits(Some(&guest_text), None, None, &guest_refs))
+}
+
+/// Sorts "Appears on" albums newest first.
+pub fn sort_appearances(albums: &[Album]) -> Vec<&Album> {
+    let mut list: Vec<&Album> = albums.iter().collect();
+    list.sort_by(|a, b| newest_first(a, b));
+    list
+}
 
 /// One section of an artist's discography.
 pub struct Section<'a> {
@@ -198,5 +348,89 @@ mod tests {
         ];
         assert_eq!(summary(&albums), "2 releases · 10 tracks · 30 min");
         assert_eq!(genres(&albums, 2), ["Electronic", "Ambient"]);
+    }
+
+    #[test]
+    fn splits_multi_artist_credits_preserving_joiners() {
+        let refs = vec![
+            ArtistRef {
+                id: "1".into(),
+                name: "Noisia".into(),
+            },
+            ArtistRef {
+                id: "2".into(),
+                name: "Joe Seven".into(),
+            },
+        ];
+        assert_eq!(
+            credits(Some("Noisia & Joe Seven"), None, Some("1"), &refs),
+            vec![
+                CreditPart::Artist {
+                    id: "1".into(),
+                    name: "Noisia".into(),
+                },
+                CreditPart::Text(" & ".into()),
+                CreditPart::Artist {
+                    id: "2".into(),
+                    name: "Joe Seven".into(),
+                },
+            ]
+        );
+        // Falls back to comma-separated when display doesn't match all names.
+        assert_eq!(
+            credits(Some("Various"), None, None, &refs),
+            vec![
+                CreditPart::Artist {
+                    id: "1".into(),
+                    name: "Noisia".into(),
+                },
+                CreditPart::Text(", ".into()),
+                CreditPart::Artist {
+                    id: "2".into(),
+                    name: "Joe Seven".into(),
+                },
+            ]
+        );
+        // Falls back to single artistId when OpenSubsonic artists array is absent.
+        assert_eq!(
+            credits(None, Some("Flume"), Some("f1"), &[]),
+            vec![CreditPart::Artist {
+                id: "f1".into(),
+                name: "Flume".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn links_inline_guest_artists() {
+        let alb: Album = serde_json::from_value(json!({
+            "id": "a1",
+            "name": "Skin",
+            "artist": "Flume",
+            "artistId": "ar-flume",
+            "artists": [{ "id": "ar-flume", "name": "Flume" }],
+        }))
+        .unwrap();
+        let song: Song = serde_json::from_value(json!({
+            "id": "s1",
+            "title": "Never Be Like You",
+            "artist": "Flume feat. Kai",
+            "artistId": "ar-flume",
+            "artists": [
+                { "id": "ar-flume", "name": "Flume" },
+                { "id": "ar-kai", "name": "Kai" }
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            guest_credits(&song, &alb),
+            Some(vec![
+                CreditPart::Text("feat. ".into()),
+                CreditPart::Artist {
+                    id: "ar-kai".into(),
+                    name: "Kai".into(),
+                },
+            ])
+        );
     }
 }
