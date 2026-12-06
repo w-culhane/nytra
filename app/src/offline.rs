@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use library::Store;
 use player::Track;
-use subsonic::{AlbumWithSongs, Client, Song};
+use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Song};
 
 /// Downloads at once: bounds the load on the server, as a song can start a
 /// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
@@ -1004,6 +1004,61 @@ pub async fn load_album(
                 && e.is_unreachable()
             {
                 server.unreachable.set(true);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// An artist with their albums: the saved copy (kept current by metadata sync),
+/// else from the server (saving it), falling back to albums already saved for
+/// that artist if the server is unreachable before the first artist sync.
+pub async fn load_artist(
+    client: &Client,
+    offline: &Offline,
+    server: Option<Server>,
+    id: &str,
+) -> Result<ArtistWithAlbums, subsonic::Error> {
+    if let Some(artist) = offline.store().and_then(|s| {
+        s.artist(id)
+            .inspect_err(|e| tracing::warn!("saved artist: {e}"))
+            .ok()
+            .flatten()
+    }) {
+        return Ok(artist);
+    }
+    match client.artist(id).await {
+        Ok(artist) => {
+            if let Some(mut server) = server {
+                server.unreachable.set(false);
+            }
+            let artist = match offline.store() {
+                Some(store) => match store.save_artist(&artist).and_then(|()| store.artist(id)) {
+                    Ok(Some(saved)) => saved,
+                    Ok(None) => artist,
+                    Err(e) => {
+                        tracing::warn!("couldn't save artist: {e}");
+                        artist
+                    }
+                },
+                None => artist,
+            };
+            crate::favourites::note_artist(&artist.artist);
+            Ok(artist)
+        }
+        Err(e) => {
+            if let Some(mut server) = server
+                && e.is_unreachable()
+            {
+                server.unreachable.set(true);
+            }
+            if let Some(fallback) = offline.store().and_then(|s| {
+                s.artist_from_albums(id)
+                    .inspect_err(|e| tracing::warn!("saved artist fallback: {e}"))
+                    .ok()
+                    .flatten()
+            }) {
+                return Ok(fallback);
             }
             Err(e)
         }

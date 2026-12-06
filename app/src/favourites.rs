@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use library::{StarKind, Starred};
-use subsonic::{AlbumWithSongs, Client};
+use subsonic::{AlbumWithSongs, Artist, Client};
 
 use crate::catalog::Catalog;
 use crate::icons::{Icon, Svg};
@@ -65,7 +65,12 @@ impl Favourites {
             (StarKind::Song, false) => {
                 all.songs.remove(id);
             }
-            (StarKind::Artist, _) => {}
+            (StarKind::Artist, true) => {
+                all.artists.insert(id.to_owned());
+            }
+            (StarKind::Artist, false) => {
+                all.artists.remove(id);
+            }
         }
     }
 }
@@ -74,7 +79,7 @@ fn contains(starred: &Starred, kind: StarKind, id: &str) -> bool {
     match kind {
         StarKind::Album => starred.albums.contains(id),
         StarKind::Song => starred.songs.contains_key(id),
-        StarKind::Artist => false,
+        StarKind::Artist => starred.artists.contains(id),
     }
 }
 
@@ -137,6 +142,15 @@ pub fn note_album(album: &AlbumWithSongs) {
     for s in &album.song {
         favourites.show(StarKind::Song, &s.id, Some(&a.id), s.starred.is_some());
     }
+}
+
+/// Without an offline library: takes what's starred on an artist just loaded
+/// from the server.
+pub fn note_artist(artist: &Artist) {
+    let Some(favourites) = try_consume_context::<Favourites>() else {
+        return;
+    };
+    favourites.show(StarKind::Artist, &artist.id, None, artist.starred.is_some());
 }
 
 /// Stars `id` if it isn't, else unstars it: shown at once, saved, and sent.
@@ -304,6 +318,7 @@ mod tests {
                 .into_iter()
                 .map(|(s, a)| (s.to_owned(), a.to_owned()))
                 .collect(),
+            ..Starred::default()
         };
         assert_eq!(
             albums(&starred),

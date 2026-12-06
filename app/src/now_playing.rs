@@ -16,7 +16,7 @@ use crate::icons::{Icon, Svg};
 use crate::offline::{Offline, Server};
 use crate::timeline::{Segment, Standing, Timeline};
 use crate::views::{Cover, PlaybackControls, SeekBar, VolumeControl, WindowControls};
-use crate::{NowPlaying, Position, View, fmt_duration, use_player};
+use crate::{NavHistory, NowPlaying, Position, View, fmt_duration, navigate, use_player};
 
 /// The size the view's cover is fetched at: 600 px (the album page's, and
 /// downloaded albums') shows sharp at the size it's drawn, up to about 600 px;
@@ -96,7 +96,8 @@ fn title_size(title: &str) -> &'static str {
 pub fn NowPlayingView() -> Element {
     let NowPlayingOpen(mut open) = use_context::<NowPlayingOpen>();
     let np = use_context::<Signal<NowPlaying>>();
-    let mut view = use_context::<Signal<View>>();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     let player = use_player();
     // Nothing playing any more (the queue emptied or removed): close.
     use_effect(move || {
@@ -186,13 +187,26 @@ pub fn NowPlayingView() -> Element {
                                         class: "icon-button flat np-view-favourite" }
                                 }
                             }
-                            div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
+                            if let (Some(artist), Some(id)) = (&song.artist, &song.artist_id) {
+                                button { class: "link np-view-artist", title: "Open {artist}",
+                                    onclick: {
+                                        let id = id.clone();
+                                        move |_| {
+                                            navigate(view, history, View::Artist(id.clone()));
+                                            open.set(false);
+                                        }
+                                    },
+                                    "{artist}"
+                                }
+                            } else {
+                                div { class: "np-view-artist", {song.artist.clone().unwrap_or_default()} }
+                            }
                             if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
                                 button { class: "link np-view-album", title: "Open the album",
                                     onclick: {
                                         let id = id.clone();
                                         move |_| {
-                                            view.set(View::Album(id.clone()));
+                                            navigate(view, history, View::Album(id.clone()));
                                             open.set(false);
                                         }
                                     },

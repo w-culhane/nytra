@@ -1,5 +1,6 @@
 mod account;
 mod album;
+mod artist;
 mod catalog;
 mod config;
 mod favourites;
@@ -111,13 +112,45 @@ fn main() {
         .launch(App);
 }
 
-/// What the main pane shows. Plain enum for now; swap for `dioxus-router` once
-/// there are enough screens to want back/forward history.
+/// What the main pane shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
     Albums,
     Album(String),
+    Artist(String),
     Settings,
+}
+
+/// Previous views for Back navigation (e.g. Artist → Album → Back → Artist).
+#[derive(Clone, Copy)]
+pub struct NavHistory(pub Signal<Vec<View>>);
+
+/// Navigates to `to`, recording the current view in `history` unless returning
+/// to the library or leaving Settings.
+pub fn navigate(mut view: Signal<View>, mut history: NavHistory, to: View) {
+    let current = view.peek().clone();
+    if current == to {
+        return;
+    }
+    if to == View::Albums {
+        history.0.write().clear();
+    } else if current != View::Settings {
+        let mut stack = history.0.write();
+        stack.push(current);
+        if stack.len() > 32 {
+            let drain = stack.len() - 32;
+            stack.drain(..drain);
+        }
+    }
+    view.set(to);
+}
+
+/// Pops the previous view from `history` (defaulting to `View::Albums`), sets
+/// `view` to it, and returns the destination.
+pub fn go_back(mut view: Signal<View>, mut history: NavHistory) -> View {
+    let dest = history.0.write().pop().unwrap_or(View::Albums);
+    view.set(dest.clone());
+    dest
 }
 
 /// What the album grid shows. Kept outside the grid so it survives visiting an album.
@@ -292,6 +325,7 @@ fn App() -> Element {
     });
     let mut volume = use_context_provider(|| Signal::new(volume::Volume::initial()));
     use_context_provider(|| Signal::new(View::Albums));
+    use_context_provider(|| NavHistory(Signal::new(Vec::new())));
     use_context_provider(|| {
         Signal::new(Library {
             order: catalog::SortOrder::default(),

@@ -10,19 +10,21 @@ use player::{Command, PlaybackState, Repeat, Track};
 use subsonic::{Client, Credentials, Song, StarKind};
 
 use crate::album;
+use crate::artist;
 use crate::catalog::{self, Catalog};
 use crate::favourites::{FavouriteBadge, FavouriteButton, Favourites};
 use crate::icons::{Icon, Svg};
 use crate::offline::{
-    self, Background, LibrarySync, Offline, Server, load_album, to_tracks, tracks_from, use_offline,
+    self, Background, LibrarySync, Offline, Server, load_album, load_artist, to_tracks,
+    tracks_from, use_offline,
 };
 use crate::queue::{Target, use_menus};
 use crate::settings::SyncPhase;
 use crate::volume::Volume;
 use crate::widgets::{Dropdown, SearchField};
 use crate::{
-    Form, Library, LoginForm, NowPlaying, Popup, Popups, Position, Session, View, fmt_duration,
-    show_popup, use_client, use_player,
+    Form, Library, LoginForm, NavHistory, NowPlaying, Popup, Popups, Position, Session, View,
+    fmt_duration, go_back, navigate, show_popup, use_client, use_player,
 };
 
 // ---- Window chrome ---------------------------------------------------------
@@ -404,7 +406,8 @@ pub fn Shell() -> Element {
                 }
                 match view() {
                     View::Albums => rsx! {},
-                    View::Album(id) => rsx! { AlbumDetail { id } },
+                    View::Album(id) => rsx! { AlbumDetail { key: "{id}", id } },
+                    View::Artist(id) => rsx! { ArtistDetail { key: "{id}", id } },
                     View::Settings => rsx! { crate::settings::Settings {} },
                 }
             }
@@ -423,13 +426,18 @@ pub fn Shell() -> Element {
 /// render arrives.
 #[component]
 fn ShellToolbar(library_shown: bool) -> Element {
-    let mut view = use_context::<Signal<View>>();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
+    let returns_library = history.0.read().last().is_none_or(|v| *v == View::Albums);
     rsx! {
         Toolbar { grow: true, away: !library_shown,
             status: rsx! { SyncIndicator {} }, actions: rsx! { ToolbarActions {} },
             LibraryTools {}
-            button { class: "back", onclick: move |_| view.set(View::Albums),
-                Svg { icon: Icon::Back } "Albums"
+            button { class: "back",
+                "data-returns-library": if returns_library { "true" } else { "false" },
+                onclick: move |_| { go_back(view, history); },
+                Svg { icon: Icon::Back }
+                if returns_library { "Albums" } else { "Back" }
             }
         }
     }
@@ -490,7 +498,8 @@ fn LibraryTools() -> Element {
 /// same place.
 #[component]
 fn ToolbarActions() -> Element {
-    let mut view = use_context::<Signal<View>>();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     let catalog = use_context::<Signal<Catalog>>();
     let client = use_client();
     let popups = use_context::<Popups>();
@@ -512,7 +521,13 @@ fn ToolbarActions() -> Element {
         // In Settings it shows as pressed, and takes you back to the albums.
         button { class: "icon-button toggle", title: "Settings",
             aria_pressed: "{in_settings}",
-            onclick: move |_| view.set(if in_settings { View::Albums } else { View::Settings }),
+            onclick: move |_| {
+                if in_settings {
+                    navigate(view, history, View::Albums);
+                } else {
+                    navigate(view, history, View::Settings);
+                }
+            },
             Svg { icon: Icon::Settings }
         }
         crate::keys::HelpControl {}
@@ -527,7 +542,8 @@ fn ToolbarActions() -> Element {
 fn SyncIndicator() -> Element {
     let sync = use_context::<LibrarySync>();
     let server = use_context::<Server>();
-    let mut view = use_context::<Signal<View>>();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     let Some(phase) = SyncPhase::of(&(sync.state)(), (server.refreshing)(), (sync.metadata)())
     else {
         // Nothing syncing: the same space says whether the server is reachable.
@@ -550,7 +566,7 @@ fn SyncIndicator() -> Element {
                 onmousedown: |e| e.stop_propagation(),
                 ondoubleclick: |e| e.stop_propagation(),
                 button { class: "sync-pill-main", title: "{detail}",
-                    onclick: move |_| view.set(View::Settings),
+                    onclick: move |_| navigate(view, history, View::Settings),
                     Svg { icon: Icon::Warning }
                     span { class: "sync-pill-label", "{label}" }
                 }
@@ -564,7 +580,7 @@ fn SyncIndicator() -> Element {
             onmousedown: |e| e.stop_propagation(),
             ondoubleclick: |e| e.stop_propagation(),
             button { class: "sync-pill-main", title: "{detail}",
-                onclick: move |_| view.set(View::Settings),
+                onclick: move |_| navigate(view, history, View::Settings),
                 ProgressRing { progress }
                 span { class: "sync-pill-label", "{label}" }
             }
@@ -736,6 +752,7 @@ fn AlbumGrid(shown: bool) -> Element {
                         id: album.id.clone(),
                         name: album.name.clone(),
                         artist: album.artist.clone(),
+                        artist_id: album.artist_id.clone(),
                         cover: album.cover_art.clone(),
                         starred: starred.albums.contains(&album.id),
                         saved: saved.contains(&album.id),
@@ -762,12 +779,17 @@ fn AlbumCard(
     id: String,
     name: String,
     artist: Option<String>,
+    #[props(default)] artist_id: Option<String>,
+    /// Shown in the byline when `artist` is `None` (on an artist page).
+    #[props(default)]
+    year: Option<u32>,
     cover: Option<String>,
     starred: bool,
     saved: bool,
 ) -> Element {
     let client = use_client();
-    let mut view = use_context::<Signal<View>>();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     let popups = use_context::<Popups>();
     let menus = use_menus();
     let target = Target::Album {
@@ -804,7 +826,7 @@ fn AlbumCard(
             },
             onclick: {
                 let id = id.clone();
-                move |_| view.set(View::Album(id.clone()))
+                move |_| navigate(view, history, View::Album(id.clone()))
             },
             oncontextmenu: {
                 let target = target.clone();
@@ -840,7 +862,24 @@ fn AlbumCard(
             div { class: "caption",
                 div { class: "title", title: "{name}", "{name}" }
                 div { class: "muted byline",
-                    span { {artist.unwrap_or_default()} }
+                    if let (Some(artist), Some(aid)) = (&artist, &artist_id) {
+                        button { class: "link card-artist", title: "Open {artist}",
+                            onclick: {
+                                let aid = aid.clone();
+                                move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    navigate(view, history, View::Artist(aid.clone()));
+                                }
+                            },
+                            "{artist}"
+                        }
+                    } else if let Some(artist) = artist {
+                        span { "{artist}" }
+                    } else if let Some(y) = year {
+                        span { "{y}" }
+                    } else {
+                        span {}
+                    }
                     if starred { FavouriteBadge {} }
                     if saved { SavedBadge {} }
                 }
@@ -901,6 +940,8 @@ pub(crate) fn count(n: usize) -> String {
 #[component]
 fn AlbumDetail(id: String) -> Element {
     let client = use_client();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     let now_playing = use_context::<Signal<NowPlaying>>();
     let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
     let menus = use_menus();
@@ -1017,7 +1058,17 @@ fn AlbumDetail(id: String) -> Element {
                         }
                         h1 { "{a.album.name}" }
                         if let Some(artist) = &a.album.artist {
-                            div { class: "album-artist", "{artist}" }
+                            if let Some(aid) = &a.album.artist_id {
+                                button { class: "link album-artist", title: "Open {artist}",
+                                    onclick: {
+                                        let aid = aid.clone();
+                                        move |_| navigate(view, history, View::Artist(aid.clone()))
+                                    },
+                                    "{artist}"
+                                }
+                            } else {
+                                div { class: "album-artist", "{artist}" }
+                            }
                         }
                     }
                     if !genres.is_empty() {
@@ -1145,6 +1196,8 @@ fn TrackRow(
     /// Its add-to-queue button.
     on_enqueue: EventHandler<()>,
 ) -> Element {
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
     rsx! {
         // Selectable from the keyboard (j/k), not a Tab stop.
         tr { class: if playing { "playing" }, class: if unavailable { "unavailable" },
@@ -1165,7 +1218,20 @@ fn TrackRow(
                 }
             }
             if artist_column {
-                td { class: "muted artist", {song.artist.clone().unwrap_or_default()} }
+                td { class: "muted artist",
+                    if let (Some(artist), Some(aid)) = (&song.artist, &song.artist_id) {
+                        button { class: "link row-artist", title: "Open {artist}",
+                            ondoubleclick: |e| e.stop_propagation(),
+                            onclick: {
+                                let aid = aid.clone();
+                                move |_| navigate(view, history, View::Artist(aid.clone()))
+                            },
+                            "{artist}"
+                        }
+                    } else {
+                        {song.artist.clone().unwrap_or_default()}
+                    }
+                }
             }
             td { class: "fav",
                 FavouriteButton { kind: StarKind::Song, id: song.id.clone(), album: Some(album_id),
@@ -1207,6 +1273,193 @@ pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuff
         }
         Err(e) => show_popup(popups, Popup::load("Couldn't load this album", &e)),
     }
+}
+
+// ---- Artist page -----------------------------------------------------------
+
+#[component]
+fn ArtistDetail(id: String) -> Element {
+    let client = use_client();
+    let popups = use_context::<Popups>();
+    let offline = use_offline();
+    let server = use_context::<Server>();
+    let sync = use_context::<LibrarySync>();
+    let saved = (sync.saved)();
+    let starred = (use_context::<Favourites>().starred)();
+    let hovered = use_signal(|| None::<String>);
+    let focused = use_signal(|| None::<String>);
+    let mut loaded = use_resource({
+        let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
+        move || {
+            let (client, offline, id) = (client.clone(), offline.clone(), id.clone());
+            async move { load_artist(&client, &offline, Some(server), &id).await }
+        }
+    });
+
+    use_effect(move || {
+        if let Some(Err(e)) = &*loaded.read() {
+            show_popup(popups, Popup::load("Couldn't load this artist", e));
+        }
+    });
+
+    let binding = loaded.read();
+    let a = match &*binding {
+        None => return rsx! { div { class: "page-loading muted", "Loading artist…" } },
+        Some(Err(_)) => {
+            return rsx! { LoadFailed { what: "this artist", on_retry: move |_| loaded.restart() } };
+        }
+        Some(Ok(a)) => a,
+    };
+
+    let offline_now = (server.unreachable)();
+    let sections = artist::sections(&a.album);
+    let ordered_ids: Vec<String> = sections
+        .iter()
+        .flat_map(|s| s.albums.iter().map(|alb| alb.id.clone()))
+        .collect();
+    // Prefer the artist's own cover art, falling back to their newest release's cover.
+    let hero_cover = a.artist.cover_art.clone().or_else(|| {
+        sections
+            .iter()
+            .flat_map(|s| &s.albums)
+            .find_map(|alb| alb.cover_art.clone())
+    });
+    let summary = artist::summary(&a.album);
+    let genres = artist::genres(&a.album, 5);
+    let play = |shuffle: bool| {
+        let (client, id, name, album_ids) = (
+            client.clone(),
+            a.artist.id.clone(),
+            a.artist.name.clone(),
+            ordered_ids.clone(),
+        );
+        move |_| {
+            spawn(play_artist(
+                client.clone(),
+                popups,
+                id.clone(),
+                name.clone(),
+                album_ids.clone(),
+                shuffle,
+            ));
+        }
+    };
+
+    let mut card_index = 0usize;
+
+    rsx! {
+        div { class: "artist-page",
+            if let Some(cover) = &hero_cover {
+                div { key: "{cover}", class: "album-backdrop",
+                    "data-wash": offline::cover_src(cover, 300, None),
+                }
+            }
+            header { class: "artist-header",
+                div { class: "artist-art",
+                    Cover { cover: hero_cover.clone(), size: 600, placeholder: 300 }
+                }
+                div { class: "artist-info",
+                    h1 { "{a.artist.name}" }
+                    div { class: "artist-facts muted", "{summary}" }
+                    if !genres.is_empty() {
+                        div { class: "tags",
+                            for g in genres {
+                                span { class: "tag", "{g}" }
+                            }
+                        }
+                    }
+                    div { class: "actions",
+                        button { class: "primary play-artist", disabled: ordered_ids.is_empty(),
+                            onclick: play(false),
+                            Svg { icon: Icon::Play } "Play"
+                        }
+                        button { class: "shuffle-artist", disabled: ordered_ids.is_empty(),
+                            onclick: play(true),
+                            Svg { icon: Icon::Shuffle } "Shuffle"
+                        }
+                        FavouriteButton { kind: StarKind::Artist, id: a.artist.id.clone(),
+                            class: "icon-button favourite-artist" }
+                    }
+                }
+            }
+            if sections.is_empty() {
+                p { class: "empty muted", "No releases in your library." }
+            } else {
+                div { class: "artist-sections",
+                    for sec in sections {
+                        section { key: "{sec.heading}", class: "artist-section",
+                            h2 { class: "artist-section-heading",
+                                "{sec.heading}"
+                                span { class: "muted artist-section-count", "{sec.albums.len()}" }
+                            }
+                            div { class: "artist-grid", class: if offline_now { "offline" },
+                                for alb in sec.albums {
+                                    {
+                                        let idx = card_index;
+                                        card_index += 1;
+                                        rsx! {
+                                            AlbumCard {
+                                                key: "{alb.id}",
+                                                index: idx,
+                                                overlays: hovered.read().as_ref() == Some(&alb.id)
+                                                    || focused.read().as_ref() == Some(&alb.id),
+                                                hovered,
+                                                focused,
+                                                id: alb.id.clone(),
+                                                name: alb.name.clone(),
+                                                artist: None,
+                                                year: album::year(alb),
+                                                cover: alb.cover_art.clone(),
+                                                starred: starred.albums.contains(&alb.id),
+                                                saved: saved.contains(&alb.id),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Plays an artist's releases in discography order, or shuffled.
+pub(crate) async fn play_artist(
+    client: Client,
+    popups: Popups,
+    artist_id: String,
+    artist_name: String,
+    album_ids: Vec<String>,
+    shuffle: bool,
+) {
+    let offline = try_consume_context::<Offline>().unwrap_or_default();
+    let server = try_consume_context::<Server>();
+    let mut songs = Vec::new();
+    for id in &album_ids {
+        match load_album(&client, &offline, server, id).await {
+            Ok(a) => songs.extend(a.song),
+            Err(e) => {
+                return show_popup(popups, Popup::load("Couldn't load this artist", &e));
+            }
+        }
+    }
+    if songs.is_empty() {
+        return;
+    }
+    let start = if shuffle {
+        (catalog::seed() % songs.len() as u64) as usize
+    } else {
+        0
+    };
+    crate::queues::play(
+        to_tracks(&client, &offline, &songs),
+        start,
+        Some(shuffle),
+        &artist_name,
+        Some(format!("artist:{artist_id}")),
+    );
 }
 
 /// What a page shows after its load failed (the popup explained why).

@@ -239,7 +239,8 @@ pub fn MenuLayer() -> Element {
     let popups = use_context::<Popups>();
     let toasts = use_context::<Toasts>();
     let queues = use_context::<Signal<Queues>>();
-    let mut view = use_context::<Signal<crate::View>>();
+    let view = use_context::<Signal<crate::View>>();
+    let history = use_context::<crate::NavHistory>();
     let favourites = use_context::<crate::favourites::Favourites>();
     let (
         Some(Menu {
@@ -278,7 +279,9 @@ pub fn MenuLayer() -> Element {
                 (Act::Play { shuffle }, Target::Album { id, .. }) => {
                     spawn(crate::views::play_album(client, popups, id, shuffle));
                 }
-                (Act::Open, Target::Album { id, .. }) => view.set(crate::View::Album(id)),
+                (Act::Open, Target::Album { id, .. }) => {
+                    crate::navigate(view, history, crate::View::Album(id));
+                }
                 (Act::PlayFrom, Target::Tracks { from: Some(at), .. }) => {
                     spawn(play_from(client, popups, at));
                 }

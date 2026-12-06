@@ -20,7 +20,9 @@ use crate::icons::{Icon, Svg};
 use crate::offline::{Background, LibrarySync, Offline, Server};
 use crate::queue::{Dest, Menu, Target};
 use crate::volume::Volume;
-use crate::{Library, NowPlaying, Popups, View, use_client, use_player};
+use crate::{
+    Library, NavHistory, NowPlaying, Popups, View, go_back, navigate, use_client, use_player,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -32,6 +34,7 @@ pub enum Command {
     Settings,
     GoLibrary,
     GoToAlbum,
+    GoToArtist,
     Refresh,
     SyncOffline,
     Queue,
@@ -173,6 +176,7 @@ pub enum Page {
     #[default]
     Albums,
     Album,
+    Artist,
     Settings,
 }
 
@@ -210,9 +214,9 @@ pub struct State {
 }
 
 impl State {
-    /// ←/→ (and h/l) seek, unless they move through the album grid.
+    /// ←/→ (and h/l) seek, unless they move through an album grid.
     fn arrows_seek(&self) -> bool {
-        self.now_playing || self.page != Page::Albums || self.queue_song
+        self.now_playing || !matches!(self.page, Page::Albums | Page::Artist) || self.queue_song
     }
 }
 
@@ -290,6 +294,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (MoveSongUp, "K", "Move selected song up"),
             (Favourite, "f", "Favourite / unfavourite selected song"),
             (GoToAlbum, "o", "Open song's album"),
+            (GoToArtist, "gr", "Open song's artist"),
         ]),
         // The view covers the page, so only it scrolls / navigates up next.
         _ if s.now_playing => {
@@ -307,6 +312,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
             c.extend([
                 (Favourite, "f", "Favourite / unfavourite this song"),
                 (GoToAlbum, "o / ga", "Open album"),
+                (GoToArtist, "gr", "Open artist"),
             ]);
         }
         Page::Albums if s.albums => {
@@ -330,6 +336,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (AddToNewQueue, "N", "Add selected album to a new queue"),
                     (QueueMenu, MENU_KEYS, "Queue options for selected album"),
                     (Favourite, "f", "Favourite / unfavourite selected album"),
+                    (GoToArtist, "gr", "Open selected album's artist"),
                 ]);
             }
             c.extend([
@@ -376,7 +383,38 @@ pub fn commands(s: &State) -> Vec<Entry> {
             c.extend([
                 (Play, "p", "Play album"),
                 (ShuffleAlbum, "P", "Shuffle album"),
+                (GoToArtist, "gr", "Open artist"),
             ]);
+        }
+        Page::Artist => {
+            c.extend([
+                (Left, "h / ←", "Select left"),
+                (Down, "j / ↓", "Select below"),
+                (Up, "k / ↑", "Select above"),
+                (Right, "l / →", "Select right"),
+                (First, "gg / Home", "First release"),
+                (Last, "G / End", "Last release"),
+                (PageDown, "Ctrl+D / Page Down", "Next page"),
+                (PageUp, "Ctrl+U / Page Up", "Previous page"),
+            ]);
+            if s.album_selected {
+                c.extend([
+                    (Open, "Enter", "Open selected album"),
+                    (Play, "p", "Play selected album"),
+                    (ShuffleAlbum, "P", "Shuffle selected album"),
+                    (AddToQueue, "a", "Add selected album to queue"),
+                    (PlayNext, "A", "Play selected album next"),
+                    (AddToNewQueue, "N", "Add selected album to a new queue"),
+                    (QueueMenu, MENU_KEYS, "Queue options for selected album"),
+                    (Favourite, "f", "Favourite / unfavourite selected album"),
+                ]);
+            } else {
+                c.extend([
+                    (Play, "p", "Play artist"),
+                    (ShuffleAlbum, "P", "Shuffle artist"),
+                    (Favourite, "f", "Favourite / unfavourite artist"),
+                ]);
+            }
         }
         Page::Settings => c.extend(scroll),
     }
@@ -407,6 +445,9 @@ pub fn commands(s: &State) -> Vec<Entry> {
         ]);
         if !s.now_playing && !s.queue_song {
             c.push((GoToAlbum, "ga", "Open playing album"));
+            if !c.iter().any(|e| e.0 == GoToArtist) {
+                c.push((GoToArtist, "gr", "Open playing artist"));
+            }
         }
     }
     c.extend([
@@ -428,7 +469,7 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
         up_next_song: true,
         ..s.clone()
     };
-    let grid = !s.now_playing && s.page == Page::Albums;
+    let grid = !s.now_playing && matches!(s.page, Page::Albums | Page::Artist);
     let mut rows = vec![
         ("Tab / Shift+Tab", "Move focus"),
         ("Enter / Space", "Activate control"),
@@ -542,12 +583,13 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
     if s.palette {
         return Action::Nothing;
     }
-    // `g` chords (gg, gl, ga, gs, gq, gn) when not editing or in an overlay.
+    // `g` chords (gg, gl, ga, gr, gs, gq, gn) when not editing or in an overlay.
     if g_recent && plain && !stroke.editing && !stroke.overlay && !stroke.repeat {
         match key {
             "g" => return Action::Run(First),
             "l" => return Action::Run(GoLibrary),
             "a" => return Action::Run(GoToAlbum),
+            "r" => return Action::Run(GoToArtist),
             "s" => return Action::Run(Settings),
             "q" => return Action::Run(Queue),
             "n" => return Action::Run(NowPlaying),
@@ -716,6 +758,7 @@ impl Keys {
 struct Ctx {
     keys: Keys,
     view: Signal<View>,
+    history: NavHistory,
     library: Signal<Library>,
     catalog: Signal<Catalog>,
     order: crate::views::AlbumOrder,
@@ -739,6 +782,7 @@ fn use_ctx() -> Ctx {
     Ctx {
         keys: use_context(),
         view: use_context(),
+        history: use_context(),
         library: use_context(),
         catalog: use_context(),
         order: use_context(),
@@ -791,6 +835,7 @@ impl Ctx {
             page: match *get!(self.view) {
                 View::Albums => Page::Albums,
                 View::Album(_) => Page::Album,
+                View::Artist(_) => Page::Artist,
                 View::Settings => Page::Settings,
             },
             albums: matches!(*catalog, Catalog::Ready(_)),
@@ -858,7 +903,7 @@ impl Ctx {
             return None;
         }
         match (state.page, &*self.view.peek()) {
-            (Page::Albums, _) => selection.album.clone().map(Pick::Album),
+            (Page::Albums | Page::Artist, _) => selection.album.clone().map(Pick::Album),
             (Page::Album, View::Album(id)) => Some(match selection.track {
                 Some(i) => Pick::Track(id.clone(), i),
                 None => Pick::Album(id.clone()),
@@ -985,7 +1030,7 @@ impl Ctx {
             return;
         }
         let mut keys = self.keys;
-        let (mut view, mut library) = (self.view, self.library);
+        let (view, history, mut library) = (self.view, self.history, self.library);
         let (mut np_open, mut queue_open, mut volume) =
             (self.np_open, self.queue_open, self.volume);
         let player = &self.player;
@@ -1014,16 +1059,20 @@ impl Ctx {
                     let current = view.peek().clone();
                     match current {
                         View::Album(id) => {
-                            view.set(View::Albums);
-                            // Back on the album you opened, wherever it is
-                            // in the grid (only those in view are rendered).
-                            let index = self.album_index(&id);
-                            js(format!(
-                                "window.__keys.focusAlbum({id:?}, {});",
-                                index.map_or("null".to_owned(), |i| i.to_string())
-                            ));
+                            let dest = go_back(view, history);
+                            if dest == View::Albums {
+                                // Back on the album you opened, wherever it is
+                                // in the grid (only those in view are rendered).
+                                let index = self.album_index(&id);
+                                js(format!(
+                                    "window.__keys.focusAlbum({id:?}, {});",
+                                    index.map_or("null".to_owned(), |i| i.to_string())
+                                ));
+                            }
                         }
-                        View::Settings => view.set(View::Albums),
+                        View::Artist(_) | View::Settings => {
+                            go_back(view, history);
+                        }
                         View::Albums if !library.peek().query.is_empty() => {
                             library.write().query.clear();
                         }
@@ -1051,19 +1100,18 @@ impl Ctx {
             Search => {
                 if *view.peek() != View::Albums {
                     js("window.__grid?.returnNow();");
-                    view.set(View::Albums);
+                    navigate(view, history, View::Albums);
                 }
                 js("window.__keys.focusSearch();");
             }
             Settings => {
                 np_open.set(false);
-                let to = if *view.peek() == View::Settings {
+                if *view.peek() == View::Settings {
                     js("window.__grid?.returnNow();");
-                    View::Albums
+                    navigate(view, history, View::Albums);
                 } else {
-                    View::Settings
-                };
-                view.set(to);
+                    navigate(view, history, View::Settings);
+                }
             }
             GoLibrary => {
                 np_open.set(false);
@@ -1073,7 +1121,7 @@ impl Ctx {
                         _ => None,
                     };
                     js("window.__grid?.returnNow();");
-                    view.set(View::Albums);
+                    navigate(view, history, View::Albums);
                     if let Some(id) = from_album {
                         let index = self.album_index(&id);
                         js(format!(
@@ -1101,7 +1149,54 @@ impl Ctx {
                 };
                 if let Some(id) = album_id {
                     np_open.set(false);
-                    view.set(View::Album(id));
+                    navigate(view, history, View::Album(id));
+                }
+            }
+            GoToArtist => {
+                let album_artist = |album_id: &str| -> Option<String> {
+                    if let Catalog::Ready(albums) = &*self.catalog.peek()
+                        && let Some(id) = albums
+                            .iter()
+                            .find(|a| a.id == album_id)
+                            .and_then(|a| a.artist_id.clone())
+                    {
+                        return Some(id);
+                    }
+                    self.offline
+                        .store()
+                        .and_then(|s| s.album(album_id).ok().flatten())
+                        .and_then(|a| a.album.artist_id)
+                };
+                let artist_id = if state.queue_song && !state.now_playing {
+                    selection.entry.and_then(|id| {
+                        self.np
+                            .peek()
+                            .queue
+                            .get(id)
+                            .and_then(|e| e.track.song.artist_id.clone())
+                    })
+                } else if state.now_playing {
+                    self.np
+                        .peek()
+                        .track
+                        .as_ref()
+                        .and_then(|t| t.song.artist_id.clone())
+                } else if state.page == Page::Albums
+                    && let Some(id) = selection.album.as_deref()
+                {
+                    album_artist(id)
+                } else if let View::Album(id) = view.peek().clone() {
+                    album_artist(&id)
+                } else {
+                    self.np
+                        .peek()
+                        .track
+                        .as_ref()
+                        .and_then(|t| t.song.artist_id.clone())
+                };
+                if let Some(id) = artist_id {
+                    np_open.set(false);
+                    navigate(view, history, View::Artist(id));
                 }
             }
             Refresh => self.background.spawn(catalog::refresh(
@@ -1171,6 +1266,8 @@ impl Ctx {
             Favourite => {
                 if let Some(pick) = self.pick(&state, &selection) {
                     spawn(self.clone().favourite(pick));
+                } else if let View::Artist(id) = view.peek().clone() {
+                    crate::favourites::toggle(StarKind::Artist, id, None);
                 }
             }
             FavouritesOnly => {
@@ -1247,11 +1344,11 @@ impl Ctx {
             PageDown => nav("pagedown"),
             Open => match (state.page, selection) {
                 (
-                    Page::Albums,
+                    Page::Albums | Page::Artist,
                     Selection {
                         album: Some(id), ..
                     },
-                ) => view.set(View::Album(id)),
+                ) => navigate(view, history, View::Album(id)),
                 (Page::Album, Selection { track: Some(i), .. }) => js(format!(
                     "document.querySelector('.tracks tr[data-track=\"{i}\"] .row-play')?.click();"
                 )),
@@ -1260,7 +1357,7 @@ impl Ctx {
             Play | ShuffleAlbum => {
                 let shuffle = command == ShuffleAlbum;
                 match (state.page, selection.album) {
-                    (Page::Albums, Some(id)) => {
+                    (Page::Albums | Page::Artist, Some(id)) => {
                         spawn(crate::views::play_album(
                             self.client.clone(),
                             self.popups,
@@ -1272,6 +1369,11 @@ impl Ctx {
                         "document.querySelector('.album-info .shuffle-album')?.click();"
                     } else {
                         "document.querySelector('.album-info .play-album')?.click();"
+                    }),
+                    (Page::Artist, None) => js(if shuffle {
+                        "document.querySelector('.artist-info .shuffle-artist')?.click();"
+                    } else {
+                        "document.querySelector('.artist-info .play-artist')?.click();"
                     }),
                     _ => {}
                 }

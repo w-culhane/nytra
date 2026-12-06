@@ -388,7 +388,7 @@ input:focus-visible { outline: none; }
    albums in view and a screen either side are on the page (grid-window.js
    gives the rest their space), so neither scrolling nor showing the library
    costs anything for them. */
-.grid { display: grid; gap: 6px var(--card-gap);
+.grid, .artist-grid { display: grid; gap: 6px var(--card-gap);
   grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); }
 /* The library stays on the page while an album or Settings is shown, hidden. */
 .library.away { display: none; }
@@ -429,7 +429,11 @@ input:focus-visible { outline: none; }
 .caption .muted { font-size: 13px; }
 /* The artist, then the saved badge, which stays whole when the name is cut. */
 .caption .byline { display: flex; justify-content: center; align-items: center; gap: 5px; }
-.caption .byline > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.caption .byline > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.card-artist { height: 18px; line-height: 18px; padding: 0; background: transparent;
+  color: inherit; font-size: inherit; font-weight: inherit; border-radius: 2px;
+  display: block; max-width: 100%; white-space: nowrap; }
+.card-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
 /* Saved on this computer: muted, as nearly everything is once synced; in the
    accent colour while offline, when it's what will play. */
 .saved-badge { display: inline-flex; flex: none; color: var(--muted); }
@@ -474,13 +478,13 @@ input:focus-visible { outline: none; }
 /* Side by side: the release (cover, title, details, Play/Shuffle) in a column
    that stays put, the tracks scrolling beside it. The page itself doesn't
    scroll; a narrow window stacks the two and scrolls as a whole. */
-.album-page, .np-view { --muted: #b7b9c0; --wash-row-hover: 6%; }
-.app.light :is(.album-page, .np-view) { --muted: #4c4c4c; }
-/* The album wash extends behind the toolbar as well. */
-:where(.app:has(.album-page)) .toolbar { --focus: var(--text); }
-:where(.app:has(.album-page)) .toolbar .icon-button.flat { color: var(--text); }
-:where(.app:has(.album-page)) .toolbar .sync-pill.failed { color: var(--text); }
-:where(.app:has(.album-page)) .toolbar .progress-ring .arc { stroke: var(--text); }
+.album-page, .artist-page, .np-view { --muted: #b7b9c0; --wash-row-hover: 6%; }
+.app.light :is(.album-page, .artist-page, .np-view) { --muted: #4c4c4c; }
+/* The album/artist wash extends behind the toolbar as well. */
+:where(.app:has(.album-page, .artist-page)) .toolbar { --focus: var(--text); }
+:where(.app:has(.album-page, .artist-page)) .toolbar .icon-button.flat { color: var(--text); }
+:where(.app:has(.album-page, .artist-page)) .toolbar .sync-pill.failed { color: var(--text); }
+:where(.app:has(.album-page, .artist-page)) .toolbar .progress-ring .arc { stroke: var(--text); }
 .album-page { flex: 1; min-height: 0; display: flex; gap: var(--section);
   --album-panel-opacity: 72%; --album-badge-tint: 18%; --album-tag-tint: 12%; }
 /* The column grows with the window. It never scrolls: in a short window the
@@ -512,6 +516,34 @@ input:focus-visible { outline: none; }
 .release-type.soundtrack { --type: var(--type-soundtrack); }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 .album-artist { font-size: 17px; }
+button.album-artist { align-self: flex-start; height: auto; padding: 0; background: transparent;
+  color: inherit; font-weight: inherit; text-align: left; }
+button.album-artist:hover:not(:disabled) { text-decoration: underline; background: transparent; }
+.row-artist { height: auto; padding: 0; background: transparent; color: inherit;
+  font-size: inherit; font-weight: inherit; display: inline; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
+
+/* ---- Artist page ------------------------------------------------------- */
+.artist-page { display: flex; flex-direction: column; gap: 28px; padding-bottom: 16px;
+  --album-tag-tint: 12%; }
+.artist-header { display: flex; align-items: flex-end; gap: 24px; min-width: 0; }
+.artist-art { flex: none; width: clamp(140px, 16vw, 200px); }
+.artist-art .cover { border-radius: 50%; box-shadow: 0 8px 28px rgb(0 0 0 / .35); }
+.artist-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.artist-info h1 { font-size: clamp(26px, 3.2vw, 40px); font-weight: 600; line-height: 1.12;
+  overflow-wrap: anywhere; }
+.artist-facts { font-size: 13px; }
+.artist-info .actions { padding-top: 2px; }
+.artist-sections { display: flex; flex-direction: column; gap: 28px; }
+.artist-section { display: flex; flex-direction: column; gap: 10px; }
+.artist-section-heading { display: flex; align-items: baseline; gap: 8px;
+  font-size: 18px; font-weight: 600; margin: 0; }
+.artist-section-count { font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .artist-header { flex-direction: column; align-items: flex-start; gap: 16px; }
+  .artist-art { width: 128px; }
+}
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 11px;
   background: color-mix(in srgb, var(--text) var(--album-tag-tint), transparent); white-space: nowrap; }
@@ -690,6 +722,10 @@ input:focus-visible { outline: none; }
 .np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
 .np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
 .np-view-artist { font-size: 18px; }
+button.np-view-artist { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
+  background: transparent; color: inherit; font-weight: inherit; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; display: block; text-align: left; }
+button.np-view-artist:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 /* The album, as a link to its page. */
 .np-view-album { align-self: flex-start; max-width: 100%; height: auto; padding: 0;
   background: transparent; color: var(--muted); font-size: 15px; overflow: hidden;

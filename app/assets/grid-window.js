@@ -206,9 +206,9 @@
     document.querySelector('header.toolbar.away')?.classList.remove('away');
   };
   addEventListener('click', e => {
-    // Back, or Settings pressed while in Settings (views.rs, ToolbarActions).
+    // Back (when returning to the library), or Settings pressed while in Settings.
     if (e.target instanceof Element
-      && e.target.closest('button.back, button[title=Settings][aria-pressed=true]')) {
+      && e.target.closest('button.back[data-returns-library="true"], button[title=Settings][aria-pressed=true]')) {
       grid.returnNow();
     }
   }, true);
