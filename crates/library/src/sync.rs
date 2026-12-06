@@ -622,8 +622,15 @@ impl Store {
         &self,
         artists: &[Artist],
         albums: &[Album],
-        songs: Vec<Song>,
+        mut songs: Vec<Song>,
     ) -> Result<Changes> {
+        // The server lists a song's roles in no fixed order: kept in one, so
+        // an unchanged song doesn't count as updated. Each role keeps the
+        // server's order of its artists.
+        for s in &mut songs {
+            s.contributors
+                .sort_by(|a, b| (&a.role, &a.sub_role).cmp(&(&b.role, &b.sub_role)));
+        }
         let album_ids: HashSet<&str> = albums.iter().map(|a| a.id.as_str()).collect();
         // Each album's songs in order: disc, then track (the listing's order is
         // the server's, not the album's).
@@ -1028,6 +1035,35 @@ mod tests {
         calibration.record(1_000_000, 1_600_000);
         assert_eq!(calibration.scale(1_000_000), 862_500);
         drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn roles_listed_in_another_order_are_no_change() {
+        let (store, dir) = temp_store("sync-role-order");
+        let albums = [album("a", "2024", 1)];
+        let credited = |roles: [(&str, &str); 3]| -> Song {
+            let mut s = song("a1", "a", 1, "First", 100);
+            s.contributors = roles
+                .iter()
+                .map(|(role, artist)| {
+                    serde_json::from_value(serde_json::json!({
+                        "role": role, "artist": { "id": artist, "name": artist },
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            s
+        };
+        let first = credited([("producer", "p"), ("remixer", "r2"), ("remixer", "r1")]);
+        let again = credited([("remixer", "r2"), ("remixer", "r1"), ("producer", "p")]);
+        store.apply_listing(&[], &albums, vec![first]).unwrap();
+        let changes = store.apply_listing(&[], &albums, vec![again]).unwrap();
+        assert_eq!(changes, Changes::default());
+        // Artists sharing a role stay in the server's order.
+        let swapped = credited([("producer", "p"), ("remixer", "r1"), ("remixer", "r2")]);
+        let changes = store.apply_listing(&[], &albums, vec![swapped]).unwrap();
+        assert_eq!(changes.updated, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
