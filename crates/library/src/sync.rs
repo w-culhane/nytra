@@ -28,7 +28,7 @@ use rusqlite::{OptionalExtension, params};
 use subsonic::{Album, Artist, Client, Song, StarKind};
 
 use crate::stars::{overlaid, pending_overlay};
-use crate::{Error, PINNED_COVER_SIZE, Result, Store, encoding, estimated_media_bytes, now};
+use crate::{Error, PINNED_COVER_SIZES, Result, Store, encoding, estimated_media_bytes, now};
 
 /// What a downloaded file was made from: when the server's song no longer
 /// matches, the audio itself changed (re-encoded, replaced) and the file is
@@ -263,8 +263,12 @@ async fn wait_for_server(client: &Client) -> Result<()> {
 }
 
 enum Job {
-    Cover(String),
-    Song { album_id: String, song: Box<Song> },
+    /// An album's cover at one of [`PINNED_COVER_SIZES`].
+    Cover(String, u32),
+    Song {
+        album_id: String,
+        song: Box<Song>,
+    },
 }
 
 impl Store {
@@ -530,7 +534,7 @@ impl Store {
             }
             let song = match job {
                 Job::Song { song, .. } => Some(song),
-                Job::Cover(_) => None,
+                Job::Cover(..) => None,
             };
             if song.is_none() {
                 status.covers_remaining -= 1;
@@ -570,7 +574,7 @@ impl Store {
         on_bytes: impl Fn(u64),
     ) -> Result<u64> {
         match job {
-            Job::Cover(id) => self.pin_cover(client, id, on_bytes).await,
+            Job::Cover(id, size) => self.pin_cover(client, id, *size, on_bytes).await,
             Job::Song { album_id, song } => {
                 let slot = {
                     let mut tracks = tracks.lock().unwrap();
@@ -785,11 +789,13 @@ impl Store {
             .filter_map(|a| a.cover_art.as_deref())
             .collect();
         for old in old_covers.iter().filter(|c| !covers.contains(c.as_str())) {
-            let path = self.covers.join(Self::cover_name(old, PINNED_COVER_SIZE));
-            if path.is_file()
-                && let Err(e) = std::fs::remove_file(&path)
-            {
-                tracing::warn!("couldn't delete {}: {e}", path.display());
+            for size in PINNED_COVER_SIZES {
+                let path = self.covers.join(Self::cover_name(old, size));
+                if path.is_file()
+                    && let Err(e) = std::fs::remove_file(&path)
+                {
+                    tracing::warn!("couldn't delete {}: {e}", path.display());
+                }
             }
         }
         Ok(changes)
@@ -813,8 +819,9 @@ impl Store {
         Ok(())
     }
 
-    /// What's left to download, newest albums first: each album's cover (if
-    /// not kept yet) and its songs without a file. At most `limit` songs.
+    /// What's left to download, newest albums first: each album's cover (at
+    /// each of [`PINNED_COVER_SIZES`] not kept yet) and its songs without a
+    /// file. At most `limit` songs.
     fn jobs(&self, limit: Option<usize>) -> Result<Vec<Job>> {
         let mut albums = self.albums()?;
         albums.sort_by(|a, b| b.created.cmp(&a.created));
@@ -830,13 +837,13 @@ impl Store {
                 break;
             }
             if let Some(cover) = &a.cover_art
-                && !self
-                    .covers
-                    .join(Self::cover_name(cover, PINNED_COVER_SIZE))
-                    .is_file()
                 && queued_covers.insert(cover.clone())
             {
-                jobs.push(Job::Cover(cover.clone()));
+                for size in PINNED_COVER_SIZES {
+                    if !self.covers.join(Self::cover_name(cover, size)).is_file() {
+                        jobs.push(Job::Cover(cover.clone(), size));
+                    }
+                }
             }
             for json in missing.query_map([&a.id], |r| r.get::<_, String>(0))? {
                 if limit.is_some_and(|l| songs >= l) {
@@ -1048,7 +1055,9 @@ mod tests {
         for s in &songs {
             fake_file(&store, s);
         }
-        std::fs::write(store.covers.join("al-b-600"), b"x").unwrap();
+        for size in PINNED_COVER_SIZES {
+            std::fs::write(store.covers.join(format!("al-b-{size}")), b"x").unwrap();
+        }
 
         // A tag fixed, an audio change, and album b gone.
         let mut fixed = song("a1", "a", 1, "First (fixed)", 100);
@@ -1073,7 +1082,9 @@ mod tests {
         assert!(!store.tracks.join("a2.opus").exists());
         assert!(!store.tracks.join("b1.opus").exists());
         assert_eq!(store.album("b").unwrap(), None);
-        assert!(!store.covers.join("al-b-600").exists());
+        for size in PINNED_COVER_SIZES {
+            assert!(!store.covers.join(format!("al-b-{size}")).exists());
+        }
         assert_eq!(offline_count(&store, "a"), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1278,19 +1289,38 @@ mod tests {
         let names = |jobs: Vec<Job>| -> Vec<String> {
             jobs.into_iter()
                 .map(|j| match j {
-                    Job::Cover(c) => c,
+                    Job::Cover(c, size) => format!("{c}@{size}"),
                     Job::Song { song, .. } => song.id,
                 })
                 .collect()
         };
         assert_eq!(
             names(store.jobs(None).unwrap()),
-            ["al-new", "n2", "al-old", "o1", "o2"]
+            [
+                "al-new@600",
+                "al-new@1200",
+                "n2",
+                "al-old@600",
+                "al-old@1200",
+                "o1",
+                "o2"
+            ]
         );
         assert_eq!(
             names(store.jobs(Some(2)).unwrap()),
-            ["al-new", "n2", "al-old", "o1"]
+            [
+                "al-new@600",
+                "al-new@1200",
+                "n2",
+                "al-old@600",
+                "al-old@1200",
+                "o1"
+            ]
         );
+        // A library synced before the large cover was kept gets only that one.
+        std::fs::write(store.covers.join("al-new-600"), b"x").unwrap();
+        assert_eq!(names(store.jobs(Some(1)).unwrap()), ["al-new@1200", "n2"]);
+        std::fs::remove_file(store.covers.join("al-new-600")).unwrap();
 
         assert!(store.saved_albums().unwrap().is_empty());
         fake_file(&store, &songs[3]);
@@ -1379,7 +1409,7 @@ mod tests {
             .into_iter()
             .filter_map(|j| match j {
                 Job::Song { song, .. } => Some(song.id),
-                Job::Cover(_) => None,
+                Job::Cover(..) => None,
             })
             .collect();
         assert_eq!(jobs, ["a1", "a2"]);

@@ -136,9 +136,18 @@ pub fn default_dirs(server: &str, username: &str) -> Option<(PathBuf, PathBuf)> 
     ))
 }
 
-/// The cover size synced for each album: the largest the app shows, and a
-/// stand-in for the smaller ones.
+/// The cover size synced for each album: the album page's, and a stand-in
+/// for the smaller ones (the grid's, a row's).
 pub const PINNED_COVER_SIZE: u32 = 600;
+
+/// The large cover synced for each album as well: the now playing view's,
+/// which draws it at over half the window's height (about 800 px in a
+/// maximized 1440p window, 1200 in a 4K one). Kept apart from
+/// [`PINNED_COVER_SIZE`] so the grid never decodes covers this big.
+pub const PINNED_LARGE_COVER_SIZE: u32 = 1200;
+
+/// Every cover size synced for each album, smallest first.
+pub const PINNED_COVER_SIZES: [u32; 2] = [PINNED_COVER_SIZE, PINNED_LARGE_COVER_SIZE];
 
 /// How to download a song: the server-side `format` to ask for (`"raw"` keeps
 /// the original file) and the file extension that results.
@@ -1083,7 +1092,7 @@ impl Store {
         size: u32,
         sizes: &[u32],
     ) -> Option<(PathBuf, u32)> {
-        let mut sizes: Vec<u32> = sizes.iter().copied().chain([PINNED_COVER_SIZE]).collect();
+        let mut sizes: Vec<u32> = sizes.iter().copied().chain(PINNED_COVER_SIZES).collect();
         sizes.sort_unstable_by_key(|&s| (s < size, if s < size { u32::MAX - s } else { s }));
         sizes.dedup();
         sizes
@@ -1160,15 +1169,16 @@ impl Store {
         }
     }
 
-    /// Keeps the album's cover with the synced library (taken from the cache
-    /// if it's there).
+    /// Keeps the album's cover at `size` (one of [`PINNED_COVER_SIZES`]) with
+    /// the synced library (taken from the cache if it's there).
     async fn pin_cover(
         &self,
         client: &Client,
         cover_id: &str,
+        size: u32,
         on_bytes: impl Fn(u64),
     ) -> Result<u64> {
-        let name = Self::cover_name(cover_id, PINNED_COVER_SIZE);
+        let name = Self::cover_name(cover_id, size);
         let pinned = self.covers.join(&name);
         if pinned.is_file() {
             return Ok(0);
@@ -1177,7 +1187,7 @@ impl Store {
         if std::fs::rename(&cached, &pinned).is_ok() {
             return Ok(std::fs::metadata(&pinned).map_or(0, |m| m.len()));
         }
-        self.fetch_cover_to(client, cover_id, PINNED_COVER_SIZE, &pinned, on_bytes)
+        self.fetch_cover_to(client, cover_id, size, &pinned, on_bytes)
             .await
     }
 
@@ -1589,6 +1599,21 @@ mod tests {
             Some((store.cover_cache.join("c-300"), 300))
         );
         assert_eq!(store.cover("c", 600), Some(store.covers.join("c-600")));
+        // The large synced cover is found without being asked for by size,
+        // and only stands in for a smaller one when nothing nearer is saved.
+        assert_eq!(
+            store.nearest_cover("c", 1200, &[96, 300]),
+            Some((store.covers.join("c-600"), 600))
+        );
+        put(&store.covers, PINNED_LARGE_COVER_SIZE);
+        assert_eq!(
+            store.nearest_cover("c", 1200, &[96, 300]),
+            Some((store.covers.join("c-1200"), 1200))
+        );
+        assert_eq!(
+            store.nearest_cover("c", 300, &[96, 300]),
+            Some((store.cover_cache.join("c-300"), 300))
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
