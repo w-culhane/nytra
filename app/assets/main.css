@@ -708,8 +708,10 @@ input:focus-visible { outline: none; }
 .np-view-volume .slider { width: 160px; }
 .np-view-next { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; grid-row: 3; }
 .np-view-next h2 { font-size: 15px; color: var(--muted); }
+/* Always scroll (the track is transparent): WebKitGTK doesn't widen the rows
+   again when an auto scrollbar goes away, leaving some durations out of line. */
 .np-view-next ol { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0 4px 0 0;
-  overflow-y: auto; }
+  overflow-y: scroll; }
 /* Rows off screen skip layout and painting, as in the queue panel. */
 .np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
   gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
