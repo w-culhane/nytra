@@ -30,8 +30,12 @@ pub enum Command {
     Quit,
     Search,
     Settings,
+    GoLibrary,
+    GoToAlbum,
     Refresh,
+    SyncOffline,
     Queue,
+    JumpCurrent,
     PreviousQueue,
     NextQueue,
     RemoveQueue,
@@ -44,16 +48,20 @@ pub enum Command {
     AddToNewQueue,
     /// The selection's right-click menu (which can add to any queue).
     QueueMenu,
-    /// Star or unstar the selection (an album, or a track), or in the now
-    /// playing view, the song playing.
+    /// Star or unstar the selection (an album, track, or queue song), or in the
+    /// now playing view, the song playing.
     Favourite,
     /// Show only favourite albums in the grid, or all of them again.
     FavouritesOnly,
-    /// The song selected in the queue panel: play it, remove it, move it.
+    /// The song selected in the queue panel: play it, remove it, remove it and
+    /// everything after it, move it.
     PlaySong,
     RemoveSong,
+    RemoveRest,
     MoveSongDown,
     MoveSongUp,
+    /// The song selected in the now playing view's "Up next" list.
+    PlayUpNext,
     NowPlaying,
     Left,
     Right,
@@ -67,6 +75,7 @@ pub enum Command {
     Open,
     /// Play the selected album, or the album shown.
     Play,
+    /// Shuffle play the selected album, or the album shown.
     ShuffleAlbum,
     Sort,
     ReverseSort,
@@ -75,6 +84,8 @@ pub enum Command {
     Previous,
     SeekBack,
     SeekForward,
+    /// Seek to `n * 10%` of the current track (`0..=9`).
+    SeekPercent(u8),
     Mute,
     VolumeUp,
     VolumeDown,
@@ -107,13 +118,13 @@ impl Command {
 pub type Entry = (Command, &'static str, &'static str);
 
 /// The keys that open the selection's menu, as a right-click does.
-const MENU_KEYS: &str = "Menu / Shift+F10";
+const MENU_KEYS: &str = ". / Shift+F10";
 
 /// How far one press seeks.
 const SEEK: Duration = Duration::from_secs(10);
 /// How far one press turns the volume.
 const VOLUME_STEP: f32 = 0.05;
-/// The second `g` of `gg` must come within this.
+/// The second key of a `g` chord (`gg`, `gl`, `ga`, `gs`, `gq`, `gn`) must come within this.
 const GG: Duration = Duration::from_millis(800);
 
 /// A key press, as keys.js reports it.
@@ -152,6 +163,9 @@ pub struct Stroke {
     /// The focused queue panel row (its entry).
     #[serde(default)]
     pub entry: Option<player::EntryId>,
+    /// The focused "Up next" row in the now playing view (its entry).
+    #[serde(default)]
+    pub up_next: Option<player::EntryId>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -169,6 +183,8 @@ pub struct State {
     /// The album grid has albums (the library has loaded).
     pub albums: bool,
     pub can_refresh: bool,
+    /// The offline store is available and not currently syncing.
+    pub can_sync: bool,
     /// Something is in the queue.
     pub playing: bool,
     /// There are queues to clear (see `Queues::clearable`).
@@ -181,6 +197,8 @@ pub struct State {
     pub queue_song: bool,
     /// The now playing view is open.
     pub now_playing: bool,
+    /// An "Up next" row in the now playing view is selected.
+    pub up_next_song: bool,
     pub help: bool,
     pub palette: bool,
     /// An error popup is up: it alone takes keys.
@@ -204,7 +222,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
     // The now playing view covers the toolbar (with help and settings) and the
     // queue panel: what they'd show would be hidden under it.
     let covered = s.now_playing;
-    let mut c = vec![(Back, "Esc / Alt+←", "Back / dismiss")];
+    let mut c = vec![(Back, "Esc / Backspace / Alt+←", "Back / dismiss")];
     if !covered {
         c.push((Help, "? / F1", "Keyboard shortcuts"));
     }
@@ -214,9 +232,24 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (Settings, ", / Ctrl+,", "Settings"),
             (Queue, "w", "Show / select / hide queue"),
         ]);
+        if s.page != Page::Albums {
+            c.push((GoLibrary, "gl", "Go to library"));
+        }
+        c.push((Search, "/ · Ctrl+F", "Search albums"));
+        if s.page == Page::Albums && s.can_refresh {
+            c.push((Refresh, "r / F5", "Refresh library"));
+        }
+        if s.can_sync {
+            c.push((SyncOffline, "", "Sync offline library"));
+        }
+    } else {
+        c.push((GoLibrary, "gl", "Go to library"));
     }
     let queue_open = s.queue_open && !covered;
     // Managing the queues is the open panel's: elsewhere they'd be noise.
+    if queue_open && s.playing {
+        c.push((JumpCurrent, "c", "Select current song in queue"));
+    }
     if queue_open && s.several_queues {
         c.extend([
             (PreviousQueue, "[", "Previous queue"),
@@ -228,14 +261,6 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (RemoveQueue, "D", "Remove this queue"),
             (ClearQueues, "Ctrl+Shift+D", "Clear all queues"),
         ]);
-    }
-    // Searching and refreshing are the album grid's, as in soltra (its
-    // library page's): elsewhere they'd be noise.
-    if s.page == Page::Albums && !s.now_playing {
-        c.push((Search, "/ · Ctrl+F", "Search albums"));
-        if s.can_refresh {
-            c.push((Refresh, "r / F5", "Refresh library"));
-        }
     }
     let scroll = [
         (Down, "j / ↓", "Scroll down"),
@@ -256,13 +281,33 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (PageUp, "Ctrl+U / Page Up", "Previous page"),
             (PlaySong, "Enter", "Play song"),
             (RemoveSong, "x / Delete", "Remove selected song"),
+            (
+                RemoveRest,
+                "X / Shift+Delete",
+                "Remove from selected song to end",
+            ),
             (MoveSongDown, "J", "Move selected song down"),
             (MoveSongUp, "K", "Move selected song up"),
+            (Favourite, "f", "Favourite / unfavourite selected song"),
+            (GoToAlbum, "o", "Open song's album"),
         ]),
-        // The view covers the page, so only it scrolls.
+        // The view covers the page, so only it scrolls / navigates up next.
         _ if s.now_playing => {
-            c.extend(scroll);
-            c.push((Favourite, "f", "Favourite / unfavourite this song"));
+            c.extend([
+                (Down, "j / ↓", "Select next up-next song"),
+                (Up, "k / ↑", "Select previous up-next song"),
+                (PageDown, "Ctrl+D / Page Down", "Next page"),
+                (PageUp, "Ctrl+U / Page Up", "Previous page"),
+                (First, "gg / Home", "First up-next song"),
+                (Last, "G / End", "Last up-next song"),
+            ]);
+            if s.up_next_song {
+                c.push((PlayUpNext, "Enter", "Play selected up-next song"));
+            }
+            c.extend([
+                (Favourite, "f", "Favourite / unfavourite this song"),
+                (GoToAlbum, "o / ga", "Open album"),
+            ]);
         }
         Page::Albums if s.albums => {
             c.extend([
@@ -279,9 +324,10 @@ pub fn commands(s: &State) -> Vec<Entry> {
                 c.extend([
                     (Open, "Enter", "Open selected album"),
                     (Play, "p", "Play selected album"),
+                    (ShuffleAlbum, "P", "Shuffle selected album"),
                     (AddToQueue, "a", "Add selected album to queue"),
                     (PlayNext, "A", "Play selected album next"),
-                    (AddToNewQueue, "", "Add selected album to a new queue"),
+                    (AddToNewQueue, "N", "Add selected album to a new queue"),
                     (QueueMenu, MENU_KEYS, "Queue options for selected album"),
                     (Favourite, "f", "Favourite / unfavourite selected album"),
                 ]);
@@ -315,7 +361,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (Open, "Enter", "Play from selected track"),
                     (AddToQueue, "a", "Add selected track to queue"),
                     (PlayNext, "A", "Play selected track next"),
-                    (AddToNewQueue, "", "Add selected track to a new queue"),
+                    (AddToNewQueue, "N", "Add selected track to a new queue"),
                     (QueueMenu, MENU_KEYS, "Queue options for selected track"),
                     (Favourite, "f", "Favourite / unfavourite selected track"),
                 ]);
@@ -323,13 +369,13 @@ pub fn commands(s: &State) -> Vec<Entry> {
                 c.extend([
                     (AddToQueue, "a", "Add album to queue"),
                     (PlayNext, "A", "Play album next"),
-                    (AddToNewQueue, "", "Add album to a new queue"),
+                    (AddToNewQueue, "N", "Add album to a new queue"),
                     (Favourite, "f", "Favourite / unfavourite album"),
                 ]);
             }
             c.extend([
                 (Play, "p", "Play album"),
-                (ShuffleAlbum, "", "Shuffle album"),
+                (ShuffleAlbum, "P", "Shuffle album"),
             ]);
         }
         Page::Settings => c.extend(scroll),
@@ -338,7 +384,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
         let (back, forward) = if s.arrows_seek() {
             ("h / ←", "l / →")
         } else {
-            ("Shift+←", "Shift+→")
+            ("H / Shift+←", "L / Shift+→")
         };
         c.extend([
             (PlayPause, "Space", "Play / pause"),
@@ -346,6 +392,7 @@ pub fn commands(s: &State) -> Vec<Entry> {
             (Previous, "<", "Previous track"),
             (SeekBack, back, "Seek back 10 seconds"),
             (SeekForward, forward, "Seek forward 10 seconds"),
+            (SeekPercent(0), "0–9", "Seek to 0%–90% of track"),
             (
                 NowPlaying,
                 "n",
@@ -355,9 +402,12 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     "Now playing"
                 },
             ),
-            (Shuffle, "", "Shuffle on / off"),
-            (Repeat, "", "Repeat: next mode"),
+            (Shuffle, "z", "Shuffle on / off"),
+            (Repeat, "R", "Repeat: next mode"),
         ]);
+        if !s.now_playing && !s.queue_song {
+            c.push((GoToAlbum, "ga", "Open playing album"));
+        }
     }
     c.extend([
         (Mute, "m", "Mute / unmute"),
@@ -375,6 +425,7 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
     let s = State {
         album_selected: true,
         track_selected: true,
+        up_next_song: true,
         ..s.clone()
     };
     let grid = !s.now_playing && s.page == Page::Albums;
@@ -390,13 +441,14 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
                 Left => Some(("hjkl / ←↓↑→", "Select album")),
                 Right | Up | Previous | SeekForward | VolumeDown => None,
                 Down if grid => None,
+                Down if s.now_playing => Some(("j/k / ↓↑", "Select up-next song")),
                 Down if s.page == Page::Album && !s.now_playing => {
                     Some(("j/k / ↓↑", "Select track"))
                 }
                 Down => Some(("j/k / ↓↑", "Scroll")),
                 Next => Some(("> / <", "Next / previous track")),
                 SeekBack if s.arrows_seek() => Some(("h/l / ←→", "Seek ±10 seconds")),
-                SeekBack => Some(("Shift+←→", "Seek ±10 seconds")),
+                SeekBack => Some(("H/L / Shift+←→", "Seek ±10 seconds")),
                 VolumeUp => Some(("+ / -", "Volume up / down")),
                 PreviousQueue => Some(("[ / ]", "Previous / next queue")),
                 NextQueue => None,
@@ -417,7 +469,10 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
             .filter_map(|(command, keys, label)| match command {
                 PlaySong => Some((keys, label)),
                 RemoveSong => Some((keys, "Remove selected song from queue")),
+                RemoveRest => Some((keys, "Remove selected song and rest of queue")),
                 MoveSongDown => Some(("J / K", "Move selected song down / up")),
+                Favourite => Some((keys, "Favourite / unfavourite queued song")),
+                GoToAlbum => Some((keys, "Open queued song's album")),
                 _ => None,
             }),
     );
@@ -429,15 +484,21 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
 pub enum Action {
     Nothing,
     Run(Command),
-    /// The first `g` of `gg`.
+    /// The first `g` of a `g` chord (`gg`, `gl`, `ga`, `gs`, `gq`, `gn`).
     PendingG,
     /// Escape leaves the focused field or control before it navigates.
     Blur,
     /// Up and down through an open menu.
     MoveInMenu(i32),
+    /// Jump to first (`true`) or last (`false`) item in an open menu.
+    JumpInMenu(bool),
     /// Left in an open menu: back from the queues to pick from.
     MenuBack,
+    /// Right in an open menu: into the queues to pick from, if focused on it.
+    MenuForward,
     ScrollHelp(f64),
+    /// Jump help scroll to top (`true`) or bottom (`false`).
+    ScrollHelpTo(bool),
 }
 
 /// The command for `stroke` in `s`, if any. `g_recent`: a `g` came just before.
@@ -462,11 +523,17 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         if !stroke.repeat && (key == "F1" || key == "?") {
             return Action::Run(Back);
         }
+        if g_recent && plain && key == "g" && !stroke.repeat {
+            return Action::ScrollHelpTo(true);
+        }
         return match (key, stroke.ctrl) {
             ("j" | "ArrowDown", false) => Action::ScrollHelp(70.0),
             ("k" | "ArrowUp", false) => Action::ScrollHelp(-70.0),
             ("PageDown", false) | ("d", true) => Action::ScrollHelp(400.0),
             ("PageUp", false) | ("u", true) => Action::ScrollHelp(-400.0),
+            ("Home", false) => Action::ScrollHelpTo(true),
+            ("G" | "End", false) => Action::ScrollHelpTo(false),
+            ("g", false) if !stroke.repeat => Action::PendingG,
             (":", false) if !stroke.repeat => Action::Run(Palette),
             _ => Action::Nothing,
         };
@@ -474,6 +541,18 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
     // The palette's field takes its own keys.
     if s.palette {
         return Action::Nothing;
+    }
+    // `g` chords (gg, gl, ga, gs, gq, gn) when not editing or in an overlay.
+    if g_recent && plain && !stroke.editing && !stroke.overlay && !stroke.repeat {
+        match key {
+            "g" => return Action::Run(First),
+            "l" => return Action::Run(GoLibrary),
+            "a" => return Action::Run(GoToAlbum),
+            "s" => return Action::Run(Settings),
+            "q" => return Action::Run(Queue),
+            "n" => return Action::Run(NowPlaying),
+            _ => {}
+        }
     }
     let ctrl = stroke.ctrl && !stroke.alt && !stroke.meta;
     let mut command = if ctrl {
@@ -486,6 +565,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "u" => Some(PageUp),
             "q" => Some(Quit),
             "r" => Some(Refresh),
+            // Down from the search field moves on to the albums.
+            "j" | "n" if stroke.search => Some(Down),
             _ => None,
         }
     } else if stroke.alt && !stroke.ctrl && !stroke.meta && key == "ArrowLeft" {
@@ -494,8 +575,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         match key {
             "F1" => Some(Help),
             "F5" => Some(Refresh),
-            // Down from the search field moves on to the albums.
-            "ArrowDown" if stroke.search => Some(Down),
+            // Down or Enter from the search field moves on to the albums.
+            "ArrowDown" | "Enter" if stroke.search => Some(Down),
             _ => None,
         }
     } else {
@@ -504,18 +585,25 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
     if command.is_none() && plain && !stroke.editing {
         let arrows_seek = s.arrows_seek();
         command = match key {
-            "Enter" if s.queue_song => Some(PlaySong),
-            "x" | "Delete" if s.queue_song => Some(RemoveSong),
-            "J" if s.queue_song => Some(MoveSongDown),
-            "K" if s.queue_song => Some(MoveSongUp),
+            "Backspace" if !stroke.repeat => Some(Back),
+            "Enter" if s.queue_song && !s.now_playing => Some(PlaySong),
+            "Enter" if s.now_playing && s.up_next_song => Some(PlayUpNext),
+            "Delete" if stroke.shift && s.queue_song && !s.now_playing => Some(RemoveRest),
+            "X" if s.queue_song && !s.now_playing => Some(RemoveRest),
+            "x" | "Delete" if s.queue_song && !s.now_playing => Some(RemoveSong),
+            "J" if s.queue_song && !s.now_playing => Some(MoveSongDown),
+            "K" if s.queue_song && !s.now_playing => Some(MoveSongUp),
             "a" => Some(AddToQueue),
             "A" => Some(PlayNext),
+            "N" => Some(AddToNewQueue),
             "f" => Some(Favourite),
             "F" => Some(FavouritesOnly),
+            "c" => Some(JumpCurrent),
+            "o" => Some(GoToAlbum),
             "[" => Some(PreviousQueue),
             "]" => Some(NextQueue),
             "D" => Some(RemoveQueue),
-            "ContextMenu" => Some(QueueMenu),
+            "." | "ContextMenu" => Some(QueueMenu),
             "F10" if stroke.shift => Some(QueueMenu),
             "?" => Some(Help),
             ":" => Some(Palette),
@@ -524,8 +612,11 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "q" if !stroke.repeat => Some(Quit),
             "w" => Some(Queue),
             "r" => Some(Refresh),
+            "R" => Some(Repeat),
+            "z" => Some(Shuffle),
             "n" => Some(NowPlaying),
             "p" => Some(Play),
+            "P" => Some(ShuffleAlbum),
             "s" => Some(Sort),
             "S" => Some(ReverseSort),
             "m" => Some(Mute),
@@ -534,6 +625,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             ">" => Some(Next),
             "<" => Some(Previous),
             " " => Some(PlayPause),
+            "H" => Some(SeekBack),
+            "L" => Some(SeekForward),
             "ArrowLeft" if stroke.shift => Some(SeekBack),
             "ArrowRight" if stroke.shift => Some(SeekForward),
             "h" | "ArrowLeft" => Some(if arrows_seek { SeekBack } else { Left }),
@@ -545,6 +638,9 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
             "PageDown" => Some(PageDown),
             "PageUp" => Some(PageUp),
             "Enter" => Some(Open),
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !stroke.repeat => {
+                Some(SeekPercent(key.as_bytes()[0] - b'0'))
+            }
             "g" if !stroke.repeat => {
                 if g_recent {
                     Some(First)
@@ -562,7 +658,10 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         return match command {
             Some(Down) if !stroke.editing => Action::MoveInMenu(1),
             Some(Up) if !stroke.editing => Action::MoveInMenu(-1),
-            Some(Left) if !stroke.editing => Action::MenuBack,
+            Some(First) if !stroke.editing => Action::JumpInMenu(true),
+            Some(Last) if !stroke.editing => Action::JumpInMenu(false),
+            Some(Left | SeekBack) if !stroke.editing => Action::MenuBack,
+            Some(Right | SeekForward) if !stroke.editing => Action::MenuForward,
             _ => Action::Nothing,
         };
     }
@@ -580,6 +679,7 @@ struct Selection {
     album: Option<String>,
     track: Option<usize>,
     entry: Option<player::EntryId>,
+    up_next: Option<player::EntryId>,
 }
 
 /// What the add commands act on: an album, or one of its tracks (by index).
@@ -627,6 +727,7 @@ struct Ctx {
     menus: crate::queue::Menus,
     toasts: crate::queue::Toasts,
     popups: Popups,
+    offline: Offline,
     server: Server,
     sync: LibrarySync,
     background: Background,
@@ -649,6 +750,7 @@ fn use_ctx() -> Ctx {
         menus: use_context(),
         toasts: use_context(),
         popups: use_context(),
+        offline: crate::offline::use_offline(),
         server: use_context(),
         sync: use_context(),
         background: use_context(),
@@ -680,7 +782,11 @@ impl Ctx {
         }
         let catalog = get!(self.catalog);
         let loading = matches!(*catalog, Catalog::Loading { .. });
+        let refreshing = *get!(self.server.refreshing);
+        let sync_running = get!(self.sync.state).running();
         let selection = get!(self.keys.selection);
+        let now_playing = *get!(self.np_open);
+        let queue_open = *get!(self.queue_open);
         State {
             page: match *get!(self.view) {
                 View::Albums => Page::Albums,
@@ -688,15 +794,15 @@ impl Ctx {
                 View::Settings => Page::Settings,
             },
             albums: matches!(*catalog, Catalog::Ready(_)),
-            can_refresh: !loading
-                && !*get!(self.server.refreshing)
-                && !get!(self.sync.state).running(),
+            can_refresh: !loading && !refreshing && !sync_running,
+            can_sync: self.offline.store().is_some() && !refreshing && !sync_running,
             playing: get!(self.np).track.is_some(),
             queues: get!(self.queues).clearable(get!(self.np).queue.len()),
             several_queues: get!(self.queues).slots().len() > 1,
-            queue_open: *get!(self.queue_open),
-            queue_song: selection.entry.is_some() && *get!(self.queue_open),
-            now_playing: *get!(self.np_open),
+            queue_open,
+            queue_song: selection.entry.is_some() && queue_open && !now_playing,
+            now_playing,
+            up_next_song: selection.up_next.is_some() && now_playing,
             help: *get!(self.keys.help),
             palette: get!(self.keys.palette).is_some(),
             popup: get!(self.popups).is_some(),
@@ -713,6 +819,7 @@ impl Ctx {
                 album: stroke.album.clone(),
                 track: stroke.track,
                 entry: stroke.entry,
+                up_next: stroke.up_next,
             });
         }
         let g_recent = keys.pending_g.take().is_some_and(|at| at.elapsed() < GG);
@@ -722,12 +829,25 @@ impl Ctx {
             Action::PendingG => keys.pending_g.set(Some(Instant::now())),
             Action::Blur => js("document.activeElement?.blur();"),
             Action::MoveInMenu(step) => js(format!("window.__keys.overlay({step});")),
+            Action::JumpInMenu(first) => js(format!(
+                "window.__keys.overlayEdge({});",
+                if first { "true" } else { "false" }
+            )),
             Action::MenuBack => {
                 self.menus.back();
             }
+            Action::MenuForward => js(
+                "if (document.activeElement?.matches?.('.context-menu .pick-queue-item')) \
+                 document.activeElement.click();",
+            ),
             Action::ScrollHelp(dy) => js(format!(
                 "document.querySelector('.keys-help .keys-rows')?.scrollBy(0, {dy});"
             )),
+            Action::ScrollHelpTo(top) => js(if top {
+                "document.querySelector('.keys-help .keys-rows')?.scrollTo(0, 0);"
+            } else {
+                "const r = document.querySelector('.keys-help .keys-rows'); if (r) r.scrollTop = r.scrollHeight;"
+            }),
         }
     }
 
@@ -858,7 +978,10 @@ impl Ctx {
     fn run(&self, command: Command) {
         use Command::*;
         let state = self.state(false);
-        if !commands(&state).iter().any(|entry| entry.0 == command) {
+        let allowed = commands(&state).iter().any(|entry| {
+            entry.0 == command || matches!((entry.0, command), (SeekPercent(_), SeekPercent(_)))
+        });
+        if !allowed {
             return;
         }
         let mut keys = self.keys;
@@ -886,6 +1009,7 @@ impl Ctx {
                     js("window.__keys.leaveQueue();");
                 } else if state.now_playing {
                     np_open.set(false);
+                    js("window.__keys.restoreNp();");
                 } else {
                     let current = view.peek().clone();
                     match current {
@@ -924,20 +1048,74 @@ impl Ctx {
                 crate::save_queues_before_close();
                 dioxus::desktop::window().close();
             }
-            Search => js("window.__keys.focus('.search input', false);"),
+            Search => {
+                if *view.peek() != View::Albums {
+                    js("window.__grid?.returnNow();");
+                    view.set(View::Albums);
+                }
+                js("window.__keys.focusSearch();");
+            }
             Settings => {
                 np_open.set(false);
                 let to = if *view.peek() == View::Settings {
+                    js("window.__grid?.returnNow();");
                     View::Albums
                 } else {
                     View::Settings
                 };
                 view.set(to);
             }
+            GoLibrary => {
+                np_open.set(false);
+                if *view.peek() != View::Albums {
+                    let from_album = match view.peek().clone() {
+                        View::Album(id) => Some(id),
+                        _ => None,
+                    };
+                    js("window.__grid?.returnNow();");
+                    view.set(View::Albums);
+                    if let Some(id) = from_album {
+                        let index = self.album_index(&id);
+                        js(format!(
+                            "window.__keys.focusAlbum({id:?}, {});",
+                            index.map_or("null".to_owned(), |i| i.to_string())
+                        ));
+                    }
+                }
+            }
+            GoToAlbum => {
+                let album_id = if state.queue_song && !state.now_playing {
+                    selection.entry.and_then(|id| {
+                        self.np
+                            .peek()
+                            .queue
+                            .get(id)
+                            .and_then(|e| e.track.song.album_id.clone())
+                    })
+                } else {
+                    self.np
+                        .peek()
+                        .track
+                        .as_ref()
+                        .and_then(|t| t.song.album_id.clone())
+                };
+                if let Some(id) = album_id {
+                    np_open.set(false);
+                    view.set(View::Album(id));
+                }
+            }
             Refresh => self.background.spawn(catalog::refresh(
                 self.client.clone(),
                 self.catalog,
                 self.popups,
+            )),
+            SyncOffline => self.background.spawn(crate::offline::run_sync(
+                self.client.clone(),
+                self.offline.clone(),
+                self.sync,
+                self.server,
+                self.catalog,
+                crate::offline::SyncTrigger::Manual,
             )),
             // Opens the panel with the current song selected; with the panel
             // open, selects it; with a song in it selected (or nothing to
@@ -955,6 +1133,7 @@ impl Ctx {
                     js("window.__keys.enterQueue();");
                 }
             }
+            JumpCurrent => js("window.__keys.enterQueue();"),
             PreviousQueue | NextQueue => {
                 let step = if command == NextQueue { 1 } else { -1 };
                 let to = self.queues.peek().neighbour(step);
@@ -981,6 +1160,14 @@ impl Ctx {
                     crate::favourites::toggle(StarKind::Song, t.song.id, t.song.album_id);
                 }
             }
+            Favourite if state.queue_song => {
+                if let Some(song) = selection
+                    .entry
+                    .and_then(|id| self.np.peek().queue.get(id).map(|e| e.track.song.clone()))
+                {
+                    crate::favourites::toggle(StarKind::Song, song.id, song.album_id);
+                }
+            }
             Favourite => {
                 if let Some(pick) = self.pick(&state, &selection) {
                     spawn(self.clone().favourite(pick));
@@ -991,7 +1178,12 @@ impl Ctx {
                 library.write().favourites = !only;
                 js("document.querySelector('main.page')?.scrollTo(0, 0);");
             }
-            PlaySong | RemoveSong | MoveSongDown | MoveSongUp => {
+            PlayUpNext => {
+                if let Some(id) = selection.up_next {
+                    player.send(Player::Jump(id));
+                }
+            }
+            PlaySong | RemoveSong | RemoveRest | MoveSongDown | MoveSongUp => {
                 let Some(id) = selection.entry else {
                     return;
                 };
@@ -1014,6 +1206,15 @@ impl Ctx {
                             None => js("window.__keys.leaveQueue();"),
                         }
                     }
+                    RemoveRest => {
+                        let ids: Vec<_> = entries[at..].iter().map(|e| e.id).collect();
+                        let prev = at.checked_sub(1).and_then(|i| entries.get(i));
+                        player.send(Player::Remove(ids));
+                        match prev {
+                            Some(e) => js(format!("window.__keys.focusEntry({}, -1);", e.id)),
+                            None => js("window.__keys.leaveQueue();"),
+                        }
+                    }
                     _ => {
                         let to = if command == MoveSongDown {
                             (at + 1).min(entries.len() - 1)
@@ -1027,7 +1228,15 @@ impl Ctx {
                     }
                 }
             }
-            NowPlaying => np_open.toggle(),
+            NowPlaying => {
+                if *np_open.peek() {
+                    np_open.set(false);
+                    js("window.__keys.restoreNp();");
+                } else {
+                    js("window.__keys.saveNp();");
+                    np_open.set(true);
+                }
+            }
             Left => nav("left"),
             Right => nav("right"),
             Up => nav("up"),
@@ -1048,21 +1257,25 @@ impl Ctx {
                 )),
                 _ => {}
             },
-            Play => match (state.page, selection.album) {
-                (Page::Albums, Some(id)) => {
-                    spawn(crate::views::play_album(
-                        self.client.clone(),
-                        self.popups,
-                        id,
-                        false,
-                    ));
+            Play | ShuffleAlbum => {
+                let shuffle = command == ShuffleAlbum;
+                match (state.page, selection.album) {
+                    (Page::Albums, Some(id)) => {
+                        spawn(crate::views::play_album(
+                            self.client.clone(),
+                            self.popups,
+                            id,
+                            shuffle,
+                        ));
+                    }
+                    (Page::Album, _) => js(if shuffle {
+                        "document.querySelector('.album-info .shuffle-album')?.click();"
+                    } else {
+                        "document.querySelector('.album-info .play-album')?.click();"
+                    }),
+                    _ => {}
                 }
-                (Page::Album, _) => {
-                    js("document.querySelector('.album-info .play-album')?.click();")
-                }
-                _ => {}
-            },
-            ShuffleAlbum => js("document.querySelector('.album-info .shuffle-album')?.click();"),
+            }
             Sort | ReverseSort => {
                 let order = library.peek().order;
                 let next = if command == Sort {
@@ -1086,6 +1299,17 @@ impl Ctx {
             Previous => player.send(Player::Previous),
             SeekBack => player.send(Player::SeekRelative(-(SEEK.as_micros() as i64))),
             SeekForward => player.send(Player::SeekRelative(SEEK.as_micros() as i64)),
+            SeekPercent(n) => {
+                let dur = self
+                    .np
+                    .peek()
+                    .track
+                    .as_ref()
+                    .and_then(|t| t.song.duration)
+                    .unwrap_or(0);
+                let target = Duration::from_secs_f64(f64::from(dur) * f64::from(n.min(9)) / 10.0);
+                player.send(Player::Seek(target));
+            }
             Mute => {
                 let muted = !volume.peek().muted;
                 volume.write().muted = muted;
@@ -1257,6 +1481,7 @@ fn CommandPalette() -> Element {
                         let run = run.clone();
                         move |e: KeyboardEvent| {
                             let ctrl = e.modifiers().contains(Modifiers::CONTROL);
+                            let shift = e.modifiers().contains(Modifiers::SHIFT);
                             match e.key() {
                                 Key::Named(NamedKey::Enter) => {
                                     e.prevent_default();
@@ -1276,11 +1501,15 @@ fn CommandPalette() -> Element {
                                     e.prevent_default();
                                     step(-1, n);
                                 }
-                                Key::Character(c) if ctrl && c == "j" => {
+                                Key::Named(NamedKey::Tab) => {
+                                    e.prevent_default();
+                                    step(if shift { -1 } else { 1 }, n);
+                                }
+                                Key::Character(c) if ctrl && (c == "j" || c == "n") => {
                                     e.prevent_default();
                                     step(1, n);
                                 }
-                                Key::Character(c) if ctrl && c == "k" => {
+                                Key::Character(c) if ctrl && (c == "k" || c == "p") => {
                                     e.prevent_default();
                                     step(-1, n);
                                 }
@@ -1486,10 +1715,12 @@ mod tests {
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
         let s = grid();
         assert!(has(&s, Left) && has(&s, Sort) && has(&s, Refresh) && has(&s, Search));
-        // Elsewhere, only what applies there.
+        // Elsewhere, only what applies there (Search works from every page).
         for page in [Page::Album, Page::Settings] {
             let elsewhere = State { page, ..grid() };
-            for c in [Search, Refresh, Left, Sort, ReverseSort] {
+            assert!(has(&elsewhere, Search), "Search on {page:?}");
+            assert!(has(&elsewhere, GoLibrary), "GoLibrary on {page:?}");
+            for c in [Refresh, Left, Sort, ReverseSort] {
                 assert!(!has(&elsewhere, c), "{c:?} on {page:?}");
             }
         }
@@ -1549,6 +1780,7 @@ mod tests {
     fn help_pairs_keys_and_skips_palette_only_commands() {
         let rows = help_rows(&State {
             playing: true,
+            can_sync: true,
             ..grid()
         });
         let labels: Vec<_> = rows.iter().map(|r| r.1).collect();
@@ -1558,9 +1790,12 @@ mod tests {
             "listed before anything is selected"
         );
         assert!(labels.contains(&"Next / previous track"));
-        assert!(rows.contains(&("Shift+←→", "Seek ±10 seconds")));
+        assert!(rows.contains(&("H/L / Shift+←→", "Seek ±10 seconds")));
+        assert!(rows.contains(&("z", "Shuffle on / off")));
+        assert!(rows.contains(&("R", "Repeat: next mode")));
+        assert!(rows.contains(&("0–9", "Seek to 0%–90% of track")));
         assert!(!labels.contains(&"Select above"));
-        assert!(!labels.contains(&"Shuffle on / off"));
+        assert!(!labels.contains(&"Sync offline library"));
         let album = help_rows(&State {
             page: Page::Album,
             playing: true,
@@ -1595,6 +1830,12 @@ mod tests {
         assert_eq!(routes(&press("Enter"), &s), Action::Run(PlaySong));
         assert_eq!(routes(&press("x"), &s), Action::Run(RemoveSong));
         assert_eq!(routes(&press("Delete"), &s), Action::Run(RemoveSong));
+        assert_eq!(routes(&press("X"), &s), Action::Run(RemoveRest));
+        let shift_del = Stroke {
+            shift: true,
+            ..press("Delete")
+        };
+        assert_eq!(routes(&shift_del, &s), Action::Run(RemoveRest));
         assert_eq!(routes(&press("D"), &s), Action::Run(RemoveQueue));
         let chord = Stroke {
             ctrl: true,
@@ -1618,8 +1859,9 @@ mod tests {
         };
         assert_eq!(routes(&held("J"), &s), Action::Run(MoveSongDown));
         assert_eq!(routes(&held("x"), &s), Action::Nothing);
+        assert_eq!(routes(&held("X"), &s), Action::Nothing);
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
-        for c in [PlaySong, RemoveSong, MoveSongDown, MoveSongUp] {
+        for c in [PlaySong, RemoveSong, RemoveRest, MoveSongDown, MoveSongUp] {
             assert!(has(&s, c), "{c:?}");
             assert!(!has(&grid(), c), "{c:?} without a song selected");
         }
@@ -1767,7 +2009,7 @@ mod tests {
             ..grid()
         };
         assert!(has(&album, Favourite) && !has(&album, FavouritesOnly));
-        // Now playing: the song playing; not in the queue panel.
+        // Now playing: the song playing; and in the queue panel: the selected song.
         let np = State {
             now_playing: true,
             playing: true,
@@ -1780,8 +2022,76 @@ mod tests {
             playing: true,
             ..grid()
         };
-        assert!(!has(&queue, Favourite));
+        assert!(has(&queue, Favourite));
         assert!(help_rows(&grid()).contains(&("F", "Show favourites only")));
+    }
+
+    #[test]
+    fn g_chords_and_playback_shortcuts() {
+        let s = State {
+            playing: true,
+            ..grid()
+        };
+        assert_eq!(route(&press("l"), &s, true), Action::Run(GoLibrary));
+        assert_eq!(route(&press("a"), &s, true), Action::Run(GoToAlbum));
+        assert_eq!(route(&press("s"), &s, true), Action::Run(Settings));
+        assert_eq!(route(&press("q"), &s, true), Action::Run(Queue));
+        assert_eq!(route(&press("n"), &s, true), Action::Run(NowPlaying));
+        assert_eq!(routes(&press("z"), &s), Action::Run(Shuffle));
+        assert_eq!(routes(&press("R"), &s), Action::Run(Repeat));
+        assert_eq!(routes(&press("P"), &s), Action::Run(ShuffleAlbum));
+        assert_eq!(routes(&press("N"), &s), Action::Run(AddToNewQueue));
+        assert_eq!(routes(&press("H"), &s), Action::Run(SeekBack));
+        assert_eq!(routes(&press("L"), &s), Action::Run(SeekForward));
+        assert_eq!(routes(&press("."), &s), Action::Run(QueueMenu));
+        assert_eq!(routes(&press("Backspace"), &s), Action::Run(Back));
+        assert_eq!(routes(&press("0"), &s), Action::Run(SeekPercent(0)));
+        assert_eq!(routes(&press("5"), &s), Action::Run(SeekPercent(5)));
+        assert_eq!(routes(&press("9"), &s), Action::Run(SeekPercent(9)));
+        // Enter, Ctrl+J, Ctrl+N in search jump into the grid.
+        for stroke in [
+            Stroke {
+                editing: true,
+                search: true,
+                ..press("Enter")
+            },
+            Stroke {
+                ctrl: true,
+                editing: true,
+                search: true,
+                ..press("j")
+            },
+            Stroke {
+                ctrl: true,
+                editing: true,
+                search: true,
+                ..press("n")
+            },
+        ] {
+            assert_eq!(routes(&stroke, &s), Action::Run(Down));
+        }
+        // Now playing Up Next selection plays on Enter.
+        let np = State {
+            now_playing: true,
+            up_next_song: true,
+            playing: true,
+            ..grid()
+        };
+        assert_eq!(routes(&press("Enter"), &np), Action::Run(PlayUpNext));
+        assert_eq!(routes(&press("o"), &np), Action::Run(GoToAlbum));
+        // Context menu supports right arrow / l to enter submenu and Home/End.
+        let right = Stroke {
+            overlay: true,
+            control: true,
+            ..press("l")
+        };
+        assert_eq!(routes(&right, &s), Action::MenuForward);
+        let end = Stroke {
+            overlay: true,
+            control: true,
+            ..press("G")
+        };
+        assert_eq!(routes(&end, &s), Action::JumpInMenu(false));
     }
 
     #[test]

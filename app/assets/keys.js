@@ -5,78 +5,40 @@
 // control uses itself (typing, Enter on a button, arrows on a slider), or one
 // a page handler already took (Escape closing a menu), is left alone.
 //
-// The selection is the focused album card or track row, or a song in the
-// queue panel: moving it, and scrolling, happen here, where the layout is.
+// Pure DOM navigation (grid, tracks, queue, up-next, menus, help scrolling)
+// runs right here with zero IPC round-trip so held keys feel instant.
 (() => {
   // Keep these in step with `route` in keys.rs.
-  const PLAIN = new Set(['?', ':', '/', ',', '<', '>', '+', '=', '-', ' ',
-    'q', 'w', 'r', 'n', 'p', 's', 'S', 'm', 'h', 'j', 'k', 'l', 'g', 'G',
-    'a', 'A', 'f', 'F', 'x', 'D', 'J', 'K', '[', ']', 'Delete', 'ContextMenu', 'F10',
+  const PLAIN = new Set(['?', ':', '/', ',', '.', '<', '>', '+', '=', '-', ' ',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+    'q', 'w', 'r', 'R', 'n', 'N', 'p', 'P', 's', 'S', 'm', 'z', 'c', 'o',
+    'h', 'H', 'j', 'k', 'l', 'L', 'g', 'G',
+    'a', 'A', 'f', 'F', 'x', 'X', 'D', 'J', 'K', '[', ']',
+    'Backspace', 'Delete', 'ContextMenu', 'F10',
     'Escape', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
     'Home', 'End', 'PageUp', 'PageDown', 'F1', 'F5']);
-  const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r']);
+  const CTRL = new Set(['f', ',', 'd', 'u', 'q', 'r', 'j', 'n']);
   const NAV = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
     'Home', 'End', 'PageUp', 'PageDown']);
+  const G_CHORDS = new Set(['l', 'a', 's', 'q', 'n']);
+  const GG_MS = 800;
   const TEXT = 'textarea, select, [contenteditable=""], [contenteditable="true"], '
     + 'input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])';
   const CONTROL = 'button, a[href], input, select, [role=option], [role=menuitem]';
   const ITEM = '.grid .card[data-album], .tracks tr[data-track]';
   const CARD = '.grid .card[data-index]';
   const SONG = '.queue-panel .queue-row[data-entry]';
+  const UPNEXT = '.np-view .np-view-next-row[data-entry]';
 
-  const keys = window.__keys = { sink: null, last: null, saved: null };
+  const keys = window.__keys = {
+    sink: null, last: null, saved: null, beforeQueue: null, beforeNp: null,
+  };
+  let focusSeq = 0;
+  let pendingGAt = 0;
 
   // Caps Lock doesn't change a binding: only Shift picks a letter's case.
   const normalize = e => e.key.length === 1 && /\p{L}/u.test(e.key)
     ? (e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase()) : e.key;
-
-  addEventListener('keydown', e => {
-    if (!keys.sink || e.isComposing) return;
-    const key = normalize(e);
-    const t = e.target instanceof Element ? e.target : document.body;
-    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
-    const bound = plain ? PLAIN.has(key)
-      : e.ctrlKey && !e.altKey && !e.metaKey ? CTRL.has(key.toLowerCase())
-      : e.altKey && !e.ctrlKey && !e.metaKey && key === 'ArrowLeft';
-    if (!bound) return;
-    const editing = t.matches(TEXT);
-    const search = editing && !!t.closest('.search');
-    const control = !editing && t.matches(CONTROL);
-    const captured = e.defaultPrevented
-      || (editing && plain && !['Escape', 'F1', 'F5'].includes(key)
-        && !(search && key === 'ArrowDown'))
-      || (t.matches('input[type=range]') && NAV.has(key))
-      || (control && (key === 'Enter' || key === ' '));
-    if (captured) return;
-    e.preventDefault();
-    // The selection shows while keys are in use (main.css), whether or not
-    // WebKit would ring focus that a script moved.
-    document.documentElement.classList.add('keyboard');
-    const track = t.closest('.tracks tr[data-track]');
-    const song = t.closest(SONG);
-    // Escape going back to the library (keys.rs: nothing to let go of or
-    // close first) shows it at once, as the Back button does.
-    if (key === 'Escape' && plain && !e.repeat && !editing && !control && !song
-      && !t.closest('.context-menu, .dropdown.open')
-      && !document.querySelector('.popup, .keys-help, .keys-palette, .context-menu, .np-view')) {
-      window.__grid?.returnNow();
-    }
-    keys.sink({
-      key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
-      repeat: e.repeat, editing, search, control,
-      overlay: !!t.closest('.context-menu, .dropdown.open'),
-      album: t.closest('.grid .card[data-album]')?.dataset.album ?? null,
-      track: track ? Number(track.dataset.track) : null,
-      entry: song ? Number(song.dataset.entry) : null,
-    });
-  });
-
-  addEventListener('pointerdown', () => document.documentElement.classList.remove('keyboard'), true);
-
-  addEventListener('focusin', e => {
-    const item = e.target.closest?.(ITEM);
-    if (item) keys.last = item;
-  });
 
   const rect = el => el.getBoundingClientRect();
   // Still there to go back to: on the page and shown (the library stays on
@@ -96,6 +58,7 @@
     return r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
   };
   const select = el => {
+    focusSeq++;
     el.focus({ preventScroll: true });
     el.scrollIntoView({ block: 'nearest' });
   };
@@ -103,6 +66,7 @@
   // Moves the selection through `items` (matching `sel`), `cols` to a row.
   const pick = (items, dir, sel = ITEM) => {
     const n = items.length;
+    if (!n) return;
     const top = rect(items[0]).top;
     let cols = 1;
     while (cols < n && rect(items[cols]).top === top) cols++;
@@ -184,12 +148,14 @@
   // Moves the selection, or scrolls where there's nothing to select.
   // dir: left, right, up, down, pageup, pagedown, first, last.
   keys.nav = dir => {
-    if (document.activeElement?.closest?.(SONG)) {
-      return pick([...document.querySelectorAll(SONG)], dir, SONG);
-    }
     const np = document.querySelector('.np-view');
     if (np) {
+      const rows = [...np.querySelectorAll(UPNEXT)];
+      if (rows.length) return pick(rows, dir, UPNEXT);
       return scroll(scroller(np.querySelector('.np-view-next ol'), np.querySelector('.np-view-main')), dir);
+    }
+    if (document.activeElement?.closest?.(SONG)) {
+      return pick([...document.querySelectorAll(SONG)], dir, SONG);
     }
     if (document.querySelector(CARD)) return pickAlbum(dir);
     const items = [...document.querySelectorAll(ITEM)];
@@ -202,17 +168,28 @@
     const menu = document.activeElement?.closest?.('.context-menu, .dropdown-menu');
     if (!menu) return;
     const items = [...menu.querySelectorAll('button:not(:disabled)')];
+    if (!items.length) return;
     const i = items.indexOf(document.activeElement);
     items[(i + step + items.length) % items.length]?.focus();
   };
+  keys.overlayEdge = first => {
+    const menu = document.activeElement?.closest?.('.context-menu, .dropdown-menu');
+    if (!menu) return;
+    const items = [...menu.querySelectorAll('button:not(:disabled)')];
+    if (!items.length) return;
+    (first ? items[0] : items[items.length - 1])?.focus();
+  };
 
   // Focuses `selector` once it's on the page (a render may still be coming).
-  keys.focus = (selector, reveal = true) => {
+  keys.focus = (selector, reveal = true, selectAll = false) => {
+    const seq = ++focusSeq;
     let tries = 0;
     const attempt = () => {
+      if (seq !== focusSeq) return;
       const el = document.querySelector(selector);
       if (el) {
         el.focus({ preventScroll: true });
+        if (selectAll && typeof el.select === 'function') el.select();
         if (reveal) el.scrollIntoView({ block: 'nearest' });
       } else if (tries++ < 30) {
         setTimeout(attempt, 16);
@@ -220,6 +197,8 @@
     };
     attempt();
   };
+  keys.focusSearch = () => keys.focus('.search input', false, true);
+
   // Album `id`, at `index` of the grid (null: not there; it's selected if
   // it's on the page).
   keys.focusAlbum = (id, index) => {
@@ -235,8 +214,10 @@
   keys.enterQueue = () => {
     const el = document.activeElement;
     if (!el?.closest?.('.queue-panel')) keys.beforeQueue = el && el !== document.body ? el : null;
+    const seq = ++focusSeq;
     let tries = 0;
     const attempt = () => {
+      if (seq !== focusSeq) return;
       const row = document.querySelector('.queue-panel .queue-row.current')
         ?? document.querySelector(SONG);
       if (row) select(row);
@@ -246,11 +227,24 @@
   };
   // Back to where focus was before the queue panel, or the page's selection.
   keys.leaveQueue = () => {
+    focusSeq++;
     const el = present(keys.beforeQueue) ? keys.beforeQueue
       : present(keys.last) ? keys.last : null;
     keys.beforeQueue = null;
     if (el) el.focus({ preventScroll: true });
     else document.activeElement?.blur();
+  };
+  // Around the now playing view: back to what had focus before.
+  keys.saveNp = () => {
+    const el = document.activeElement;
+    keys.beforeNp = el && el !== document.body && !el.closest?.('.np-view') ? el : null;
+  };
+  keys.restoreNp = () => {
+    focusSeq++;
+    const el = present(keys.beforeNp) ? keys.beforeNp
+      : present(keys.last) ? keys.last : null;
+    keys.beforeNp = null;
+    if (el) el.focus({ preventScroll: true });
   };
   // A menu opened from the keyboard: once it closes (picked from or not), the
   // selection it was opened on gets focus back, unless something else took it.
@@ -265,14 +259,16 @@
       clearInterval(watch);
       const now = document.activeElement;
       if (present(from) && (!now || now === document.body)) from.focus({ preventScroll: true });
-    }, 50);
+    }, 30);
     setTimeout(() => { if (!seen) clearInterval(watch); }, 2000);
   };
   // Selects queue entry `id` once the list has it at index `at` (-1: anywhere),
   // after a move or a removal re-renders it.
   keys.focusEntry = (id, at) => {
+    const seq = ++focusSeq;
     let tries = 0;
     const attempt = () => {
+      if (seq !== focusSeq) return;
       const rows = [...document.querySelectorAll(SONG)];
       const i = rows.findIndex(r => Number(r.dataset.entry) === id);
       if (i >= 0 && (at < 0 || i === at)) select(rows[i]);
@@ -287,9 +283,191 @@
     keys.saved = el && el !== document.body ? el : null;
   };
   keys.restore = fallback => {
+    focusSeq++;
     const el = keys.saved;
     keys.saved = null;
     if (present(el)) el.focus({ preventScroll: true });
     else if (fallback) keys.focus(fallback, false);
   };
+
+  addEventListener('keydown', e => {
+    if (!keys.sink || e.isComposing) return;
+    const key = normalize(e);
+    const t = e.target instanceof Element ? e.target : document.body;
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    const ctrlOnly = e.ctrlKey && !e.altKey && !e.metaKey;
+    const bound = plain ? PLAIN.has(key)
+      : ctrlOnly ? CTRL.has(key.toLowerCase())
+      : e.altKey && !e.ctrlKey && !e.metaKey && key === 'ArrowLeft';
+    if (!bound) return;
+    const editing = t.matches(TEXT);
+    const search = editing && !!t.closest('.search');
+    const control = !editing && t.matches(CONTROL);
+    const searchNav = search && (
+      (plain && (key === 'ArrowDown' || key === 'Enter'))
+      || (ctrlOnly && !e.shiftKey && (key.toLowerCase() === 'j' || key.toLowerCase() === 'n'))
+    );
+    const captured = e.defaultPrevented
+      || (editing && plain && !['Escape', 'F1', 'F5'].includes(key) && !searchNav)
+      || (editing && ctrlOnly && !['f', ',', 'q', 'r'].includes(key.toLowerCase()) && !searchNav)
+      || (t.matches('input[type=range]') && NAV.has(key))
+      || (control && (key === 'Enter' || key === ' '));
+    if (captured) return;
+    e.preventDefault();
+    // The selection shows while keys are in use (main.css), whether or not
+    // WebKit would ring focus that a script moved.
+    document.documentElement.classList.add('keyboard');
+
+    const popup = !!document.querySelector('.popup');
+    const palette = !!document.querySelector('.keys-palette');
+    if (popup || palette) {
+      pendingGAt = 0;
+      return;
+    }
+    const help = !!document.querySelector('.keys-help');
+    const overlay = !!t.closest('.context-menu, .dropdown.open');
+    const now = performance.now();
+    const wasG = pendingGAt > 0 && (now - pendingGAt) < GG_MS;
+    pendingGAt = 0;
+
+    // Fast path 1: Escape blurring a focused field/control (no layers open).
+    if (key === 'Escape' && plain && !e.repeat && (editing || control) && !overlay && !help) {
+      document.activeElement?.blur();
+      return;
+    }
+
+    // Fast path 2: Help pane scrolling (zero IPC round-trip).
+    if (help) {
+      const rows = document.querySelector('.keys-help .keys-rows');
+      if (plain && !e.repeat && key === 'g') {
+        if (wasG) {
+          rows?.scrollTo(0, 0);
+        } else {
+          pendingGAt = now;
+        }
+        return;
+      }
+      if (plain && (key === 'j' || key === 'ArrowDown')) return void rows?.scrollBy(0, 70);
+      if (plain && (key === 'k' || key === 'ArrowUp')) return void rows?.scrollBy(0, -70);
+      if ((plain && key === 'PageDown') || (ctrlOnly && !e.shiftKey && key.toLowerCase() === 'd')) {
+        return void rows?.scrollBy(0, 400);
+      }
+      if ((plain && key === 'PageUp') || (ctrlOnly && !e.shiftKey && key.toLowerCase() === 'u')) {
+        return void rows?.scrollBy(0, -400);
+      }
+      if (plain && key === 'Home') return void rows?.scrollTo(0, 0);
+      if (plain && (key === 'G' || key === 'End')) {
+        if (rows) rows.scrollTop = rows.scrollHeight;
+        return;
+      }
+      if (!e.repeat && (key === 'Escape' || key === 'F1' || key === '?' || key === ':')) {
+        keys.sink({
+          key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
+          repeat: e.repeat, editing, search, control, overlay,
+          album: null, track: null, entry: null, up_next: null,
+        });
+      }
+      return;
+    }
+
+    // Fast path 3: Context menu navigation (zero IPC round-trip).
+    if (overlay && !editing && key !== 'Escape') {
+      if (plain && (key === 'j' || key === 'ArrowDown')) return void keys.overlay(1);
+      if (plain && (key === 'k' || key === 'ArrowUp')) return void keys.overlay(-1);
+      if (plain && key === 'Home') return void keys.overlayEdge(true);
+      if (plain && (key === 'G' || key === 'End')) return void keys.overlayEdge(false);
+      if (plain && (key === 'l' || key === 'ArrowRight')) {
+        if (t.matches('.context-menu .pick-queue-item')) t.click();
+        return;
+      }
+      if (plain && (key === 'h' || key === 'ArrowLeft')) {
+        // Fall through to Rust MenuBack.
+      } else {
+        return;
+      }
+    }
+
+    // Fast path 4: Search field jump straight to first album.
+    if (searchNav) {
+      keys.nav('down');
+      return;
+    }
+
+    // Fast path 5: `g` prefix chords (gg locally, gl/ga/gs/gq/gn via Rust).
+    if (!editing && !overlay && plain && !e.repeat) {
+      if (key === 'g') {
+        if (wasG) {
+          keys.nav('first');
+        } else {
+          pendingGAt = now;
+        }
+        return;
+      }
+      if (wasG && G_CHORDS.has(key)) {
+        const track = t.closest('.tracks tr[data-track]');
+        const song = t.closest(SONG);
+        const upNext = t.closest(UPNEXT);
+        const base = {
+          ctrl: false, alt: false, shift: false, meta: false,
+          repeat: false, editing, search, control, overlay,
+          album: t.closest('.grid .card[data-album]')?.dataset.album ?? null,
+          track: track ? Number(track.dataset.track) : null,
+          entry: song ? Number(song.dataset.entry) : null,
+          up_next: upNext ? Number(upNext.dataset.entry) : null,
+        };
+        if (key === 'l') window.__grid?.returnNow();
+        keys.sink({ ...base, key: 'g' });
+        keys.sink({ ...base, key });
+        return;
+      }
+    }
+
+    // Fast path 6: Direct DOM navigation (zero IPC round-trip).
+    if (!editing && !overlay) {
+      const inNp = !!document.querySelector('.np-view');
+      const inQueue = !inNp && !!t.closest(SONG);
+      const onGrid = !inNp && !inQueue && !!document.querySelector(CARD);
+      if (plain && (key === 'j' || key === 'ArrowDown')) return void keys.nav('down');
+      if (plain && (key === 'k' || key === 'ArrowUp')) return void keys.nav('up');
+      if (plain && key === 'Home') return void keys.nav('first');
+      if (plain && (key === 'G' || key === 'End')) return void keys.nav('last');
+      if ((plain && key === 'PageDown') || (ctrlOnly && !e.shiftKey && key.toLowerCase() === 'd')) {
+        return void keys.nav('pagedown');
+      }
+      if ((plain && key === 'PageUp') || (ctrlOnly && !e.shiftKey && key.toLowerCase() === 'u')) {
+        return void keys.nav('pageup');
+      }
+      if (onGrid && plain && !e.shiftKey && (key === 'h' || key === 'ArrowLeft')) {
+        return void keys.nav('left');
+      }
+      if (onGrid && plain && !e.shiftKey && (key === 'l' || key === 'ArrowRight')) {
+        return void keys.nav('right');
+      }
+    }
+
+    const track = t.closest('.tracks tr[data-track]');
+    const song = t.closest(SONG);
+    const upNext = t.closest(UPNEXT);
+    // Escape or Backspace going back to the library shows it at once, as the
+    // Back button does.
+    if ((key === 'Escape' || key === 'Backspace') && plain && !e.repeat && !editing && !control
+      && !song && !overlay && !document.querySelector('.context-menu, .np-view')) {
+      window.__grid?.returnNow();
+    }
+    keys.sink({
+      key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey,
+      repeat: e.repeat, editing, search, control, overlay,
+      album: t.closest('.grid .card[data-album]')?.dataset.album ?? null,
+      track: track ? Number(track.dataset.track) : null,
+      entry: song ? Number(song.dataset.entry) : null,
+      up_next: upNext ? Number(upNext.dataset.entry) : null,
+    });
+  });
+
+  addEventListener('pointerdown', () => document.documentElement.classList.remove('keyboard'), true);
+
+  addEventListener('focusin', e => {
+    const item = e.target.closest?.(ITEM);
+    if (item) keys.last = item;
+  });
 })();
