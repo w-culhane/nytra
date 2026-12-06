@@ -228,6 +228,36 @@ pub fn save_now() -> Result<(), String> {
     }
 }
 
+/// Snapshots the current queue handles (`Arc::clone` only — cheap on the UI
+/// thread) and serializes + writes `queues.json` on a background blocking thread.
+async fn save_async() -> Result<(), String> {
+    if !READY.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let (Some(session), Some(np), Some(queues), Some(Position(position))) = (
+        try_consume_context::<Session>(),
+        try_consume_context::<Signal<NowPlaying>>(),
+        try_consume_context::<Signal<Queues>>(),
+        try_consume_context::<Position>(),
+    ) else {
+        return Ok(());
+    };
+    let Some(client) = session.peek().clone() else {
+        return Ok(());
+    };
+    let queues_snapshot = queues.peek().clone();
+    let played = np.peek().queue.clone();
+    let pos = *position.peek();
+    tokio::task::spawn_blocking(
+        move || match Saved::of(&client, &queues_snapshot, &played, pos) {
+            Some(saved) => write(&saved),
+            None => Err("a queue switch is under way".into()),
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Restores the saved queues, if there are some for this account: the played
 /// one to the player, the rest kept parked. Returns whether there were.
 pub fn restore(
@@ -328,7 +358,7 @@ pub fn use_queue_store(client: Client, offline: Offline) {
                         continue;
                     }
                     dirty.set(false);
-                    if let Err(e) = save_now() {
+                    if let Err(e) = save_async().await {
                         tracing::warn!("couldn't save the queues: {e}");
                     }
                 }

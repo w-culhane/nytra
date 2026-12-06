@@ -12,10 +12,16 @@ use crate::Track;
 /// Identifies one queue entry for as long as it stays queued. Never reused.
 pub type EntryId = u64;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Entry {
     pub id: EntryId,
     pub track: Arc<Track>,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && (Arc::ptr_eq(&self.track, &other.track) || self.track == other.track)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

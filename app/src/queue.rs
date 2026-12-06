@@ -677,8 +677,19 @@ enum Mark {
 const EDGE_SCROLL: i32 = 14;
 /// Fixed row height (px) for `.queue-row` (matches main.css).
 const QUEUE_ROW_H: usize = 48;
-/// Initial window size (rows) around the current entry.
-const QUEUE_WINDOW_SIZE: usize = 60;
+/// Initial window size (rows) around the current entry (~2.5 screens at 48px).
+const QUEUE_WINDOW_SIZE: usize = 36;
+
+/// Pointer-equality wrapper for `Arc<Queue>` so `use_memo` never deep-compares
+/// thousands of songs when `NowPlaying` changes.
+#[derive(Clone)]
+struct QueueRef(std::sync::Arc<player::Queue>);
+
+impl PartialEq for QueueRef {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 fn window_around(current: Option<usize>, len: usize) -> (usize, usize) {
     let center = current.unwrap_or(0).min(len.saturating_sub(1));
@@ -692,12 +703,12 @@ fn window_around(current: Option<usize>, len: usize) -> (usize, usize) {
 async fn listen_queue_window(mut window: Signal<(usize, usize)>) {
     let mut eval = dioxus::document::eval(
         r#"
-        const ROW_H = 48, OVERSCAN = 16, STEP = 6;
+        const ROW_H = 48, OVERSCAN = 10, STEP = 6;
         let sent = null, el = null, ro = null;
         const report = () => {
             if (!el) return;
             const topRow = Math.floor(el.scrollTop / ROW_H);
-            const vis = Math.max(10, Math.ceil(el.clientHeight / ROW_H));
+            const vis = Math.max(8, Math.ceil(el.clientHeight / ROW_H));
             const first = Math.max(0, Math.floor(topRow / STEP) * STEP - OVERSCAN);
             const end = Math.ceil((topRow + vis + OVERSCAN) / STEP) * STEP;
             if (!sent || sent[0] !== first || sent[1] !== end) {
@@ -740,25 +751,16 @@ async fn listen_queue_window(mut window: Signal<(usize, usize)>) {
 pub fn QueuePanel() -> Element {
     let QueueOpen(open) = use_context::<QueueOpen>();
     let np = use_context::<Signal<NowPlaying>>();
-    let queue_memo = use_memo(move || np.read().queue.clone());
+    let queue_memo = use_memo(move || QueueRef(np.read().queue.clone()));
     let queues = use_context::<Signal<Queues>>();
     let player = use_player();
     let mut drag = use_signal(|| None::<Drag>);
     let mut window = use_signal(|| (0usize, QUEUE_WINDOW_SIZE));
     use_hook(|| spawn(listen_queue_window(window)));
-    // Center the rendered window on the current track whenever the panel opens
-    // or the active queue changes.
-    let active_queue_id = use_memo(move || queues.read().active());
-    use_effect(move || {
-        let is_open = open();
-        let _ = active_queue_id();
-        if is_open {
-            let q = queue_memo.peek();
-            let cur = q.current_index();
-            let target = window_around(cur, q.len());
-            window.set(target);
-        }
-    });
+    // Track whether the panel was open on the previous render and which queue
+    // was active, so opening or switching queues centers the window on the very
+    // first render (avoiding a wasted mount/unmount of rows 0..N).
+    let last_state = use_hook(|| std::cell::Cell::new((false, 0u64)));
     // -1 / 1 while a drag holds at the top / bottom edge.
     let mut edge = use_signal(|| 0_i32);
     use_effect(move || {
@@ -776,20 +778,29 @@ pub fn QueuePanel() -> Element {
         }
     });
     if !open() {
+        last_state.set((false, last_state.get().1));
         return rsx! {};
     }
-    let queue = queue_memo();
+    let QueueRef(queue) = queue_memo();
     let (active, several, clearable) = {
         let qs = queues.read();
         (qs.active(), qs.slots().len() > 1, qs.clearable(queue.len()))
     };
     let current = queue.current_index();
+    let n = queue.len();
+    let (was_open, prev_active) = last_state.get();
+    if !was_open || prev_active != active {
+        last_state.set((true, active));
+        let target = window_around(current, n);
+        if *window.peek() != target {
+            window.set(target);
+        }
+    }
     let total: u64 = queue
         .entries()
         .iter()
         .map(|e| u64::from(e.track.song.duration.unwrap_or(0)))
         .sum();
-    let n = queue.len();
     let summary = format!(
         "{n} {} · {}",
         if n == 1 { "track" } else { "tracks" },

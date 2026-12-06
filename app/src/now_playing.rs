@@ -268,7 +268,7 @@ pub fn NowPlayingView() -> Element {
                     }
                 }
             }
-            QueueTimeline { queue }
+            QueueTimeline { queue: QueueProp(queue) }
         }
     }
 }
@@ -313,10 +313,21 @@ async fn listen_timeline_capacity(mut capacity: Signal<usize>) {
     }
 }
 
+/// Pointer-equality wrapper so Dioxus props diffing on `QueueTimeline` is O(1).
+#[derive(Clone)]
+struct QueueProp(std::sync::Arc<Queue>);
+
+impl PartialEq for QueueProp {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Chronological progress across the queue/album, along the bottom of the now
 /// playing view. Clicking any point seeks directly to that track and offset.
 #[component]
-fn QueueTimeline(queue: std::sync::Arc<Queue>) -> Element {
+fn QueueTimeline(queue: QueueProp) -> Element {
+    let QueueProp(queue) = queue;
     let queues = use_context::<Signal<crate::queues::Queues>>();
     let source = queues.read().active_slot().source.clone();
     let capacity = use_signal(|| {
