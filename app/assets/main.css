@@ -535,6 +535,8 @@ input:focus-visible { outline: none; }
 .playlist-tracks col.art-col { width: 48px; }
 .playlist-tracks col.artist { width: 20%; }
 .playlist-tracks col.album-col { width: 22%; }
+/* Off-screen rows skip layout and painting so large playlists (e.g. Favourites) open fast. */
+.playlist-tracks tr { content-visibility: auto; contain-intrinsic-size: auto 44px; }
 /* Synthetic heart artwork for the virtual Favourites playlist. */
 .favourites-cover { display: flex; align-items: center; justify-content: center;
   aspect-ratio: 1; width: 100%; border-radius: var(--r-art); color: #fff;

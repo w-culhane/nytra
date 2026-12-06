@@ -633,6 +633,17 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
         }
     });
 
+    let local_uris = use_memo({
+        let offline = offline.clone();
+        move || {
+            let _ = (sync.saved)();
+            offline
+                .store()
+                .and_then(|store| store.local_uris().ok())
+                .map(std::sync::Arc::new)
+        }
+    });
+
     let binding = loaded.read();
     let p = match &*binding {
         None => return rsx! { div { class: "page-loading muted", "Loading playlist…" } },
@@ -644,12 +655,12 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
 
     let opt_entries = optimistic();
     let entries: &[Song] = opt_entries.as_deref().unwrap_or(&p.entry);
-    let _ = (sync.saved)();
+    let uri_map = local_uris.read();
     let files: Vec<Option<String>> = entries
         .iter()
-        .map(|s| offline.store().and_then(|store| store.local_uri(&s.id)))
+        .map(|s| uri_map.as_ref().and_then(|m| m.get(&s.id).cloned()))
         .collect();
-    let tracks = tracks_from(&client, entries, &files);
+    let tracks = std::sync::Arc::new(tracks_from(&client, entries, &files));
     let offline_now = (server.unreachable)();
     let editable = !is_favourites && can_edit(&p.playlist, &client.login().username);
     let can_mutate = editable && !offline_now;
@@ -657,16 +668,21 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
         PlaylistId::Server(s) => Some(s.clone()),
         PlaylistId::Favourites => None,
     };
-    let (name, source) = (p.playlist.name.clone(), Some(id.queue_source()));
+    let play_ctx =
+        std::sync::Arc::new((tracks.clone(), p.playlist.name.clone(), id.queue_source()));
     let play_from = {
-        let (tracks, name, source) = (tracks.clone(), name.clone(), source.clone());
-        move |start: usize| crate::queues::play(tracks.clone(), start, None, &name, source.clone())
+        let play_ctx = play_ctx.clone();
+        move |start: usize| {
+            let (tracks, name, source) = &*play_ctx;
+            crate::queues::play((**tracks).clone(), start, None, name, Some(source.clone()));
+        }
     };
     let play = {
-        let tracks = tracks.clone();
+        let play_ctx = play_ctx.clone();
         move |shuffle: bool| {
-            let (tracks, name, source) = (tracks.clone(), name.clone(), source.clone());
+            let play_ctx = play_ctx.clone();
             move |_| {
+                let (tracks, name, source) = &*play_ctx;
                 if tracks.is_empty() {
                     return;
                 }
@@ -675,7 +691,13 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
                 } else {
                     0
                 };
-                crate::queues::play(tracks.clone(), start, Some(shuffle), &name, source.clone());
+                crate::queues::play(
+                    (**tracks).clone(),
+                    start,
+                    Some(shuffle),
+                    name,
+                    Some(source.clone()),
+                );
             }
         }
     };
@@ -705,29 +727,32 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
         .map(str::to_owned);
 
     let dragging = drag().filter(|d| d.moved);
-    let current_entries: Vec<Song> = entries.to_vec();
+    let current_entries = std::sync::Arc::new(entries.to_vec());
     let drop_drag = {
         let (client, server_id, current_entries) =
             (client.clone(), server_id.clone(), current_entries.clone());
         move |_| {
-            if let Some(d) = drag()
-                && d.moved
-                && d.from != d.to
-                && let Some(pl_id) = server_id.clone()
-            {
-                let mut reordered = current_entries.clone();
-                if move_entry(&mut reordered, d.from, d.to) {
-                    let song_ids: Vec<String> = reordered.iter().map(|s| s.id.clone()).collect();
-                    optimistic.set(Some(reordered));
-                    spawn(reorder_playlist_songs(
-                        client.clone(),
-                        popups,
-                        pl_id,
-                        song_ids,
-                    ));
+            let active = *drag.peek();
+            if let Some(d) = active {
+                if d.moved
+                    && d.from != d.to
+                    && let Some(pl_id) = server_id.clone()
+                {
+                    let mut reordered = (*current_entries).clone();
+                    if move_entry(&mut reordered, d.from, d.to) {
+                        let song_ids: Vec<String> =
+                            reordered.iter().map(|s| s.id.clone()).collect();
+                        optimistic.set(Some(reordered));
+                        spawn(reorder_playlist_songs(
+                            client.clone(),
+                            popups,
+                            pl_id,
+                            song_ids,
+                        ));
+                    }
                 }
+                drag.set(None);
             }
-            drag.set(None);
         }
     };
 
@@ -846,7 +871,11 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
                 class: "panel album-tracks",
                 class: if dragging.is_some() { "dragging" },
                 onmouseup: drop_drag,
-                onmouseleave: move |_| drag.set(None),
+                onmouseleave: move |_| {
+                    if drag.peek().is_some() {
+                        drag.set(None);
+                    }
+                },
                 if entries.is_empty() {
                     div { class: "empty muted",
                         if is_favourites {
@@ -1021,7 +1050,7 @@ pub fn PlaylistDetail(id: PlaylistId) -> Element {
                                                         move |e: MouseEvent| {
                                                             e.stop_propagation();
                                                             if let Some(pl_id) = server_id.clone() {
-                                                                let mut next = current_entries.clone();
+                                                                let mut next = (*current_entries).clone();
                                                                 if i < next.len() {
                                                                     next.remove(i);
                                                                     optimistic.set(Some(next));

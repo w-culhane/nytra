@@ -1010,6 +1010,22 @@ impl Store {
         url::Url::from_file_path(path).ok().map(String::from)
     }
 
+    /// Every downloaded song's `file://` URI, in one query (for long lists
+    /// such as playlists).
+    pub fn local_uris(&self) -> Result<HashMap<String, String>> {
+        let db = self.db();
+        let mut stmt = db.prepare("SELECT song_id, name FROM file")?;
+        let mut out = HashMap::new();
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (song_id, name) = row?;
+            let path = self.tracks.join(&name);
+            if let Ok(uri) = url::Url::from_file_path(path) {
+                out.insert(song_id, uri.into());
+            }
+        }
+        Ok(out)
+    }
+
     fn cover_name(cover_id: &str, size: u32) -> String {
         format!("{}-{size}", file_stem(cover_id))
     }
