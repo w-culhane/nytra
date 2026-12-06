@@ -675,6 +675,61 @@ enum Mark {
 
 /// Pixels per step (about 60 a second) when a drag holds at the list's edge.
 const EDGE_SCROLL: i32 = 14;
+/// Fixed row height (px) for `.queue-row` (matches main.css).
+const QUEUE_ROW_H: usize = 48;
+/// Initial window size (rows) around the current entry.
+const QUEUE_WINDOW_SIZE: usize = 60;
+
+fn window_around(current: Option<usize>, len: usize) -> (usize, usize) {
+    let center = current.unwrap_or(0).min(len.saturating_sub(1));
+    let first = center.saturating_sub(QUEUE_WINDOW_SIZE / 3);
+    let end = (first + QUEUE_WINDOW_SIZE).min(len);
+    (first, end)
+}
+
+/// Watches `.queue-list` scroll/resize and reports `(first, end)` row indices
+/// whenever the visible window moves by a step.
+async fn listen_queue_window(mut window: Signal<(usize, usize)>) {
+    let mut eval = dioxus::document::eval(
+        r#"
+        const ROW_H = 48, OVERSCAN = 16, STEP = 6;
+        let sent = null, el = null, ro = null;
+        const report = () => {
+            if (!el) return;
+            const topRow = Math.floor(el.scrollTop / ROW_H);
+            const vis = Math.max(10, Math.ceil(el.clientHeight / ROW_H));
+            const first = Math.max(0, Math.floor(topRow / STEP) * STEP - OVERSCAN);
+            const end = Math.ceil((topRow + vis + OVERSCAN) / STEP) * STEP;
+            if (!sent || sent[0] !== first || sent[1] !== end) {
+                sent = [first, end];
+                dioxus.send(sent);
+            }
+        };
+        const attach = () => {
+            const next = document.querySelector('.queue-list');
+            if (next === el) return;
+            if (el) el.removeEventListener('scroll', report);
+            if (ro) ro.disconnect();
+            sent = null;
+            el = next;
+            if (el) {
+                el.addEventListener('scroll', report, { passive: true });
+                ro = new ResizeObserver(() => { if (el.scrollTop > 0) report(); });
+                ro.observe(el);
+            }
+        };
+        const mo = new MutationObserver(attach);
+        mo.observe(document.documentElement, { subtree: true, childList: true });
+        attach();
+        await new Promise(() => {});
+        "#,
+    );
+    while let Ok(w) = eval.recv::<(usize, usize)>().await {
+        if *window.peek() != w {
+            window.set(w);
+        }
+    }
+}
 
 /// Beside the page: the whole queue, in play order. Double-click plays an
 /// entry, × removes it, and dragging a row (anywhere on it) moves it; holding
@@ -685,9 +740,25 @@ const EDGE_SCROLL: i32 = 14;
 pub fn QueuePanel() -> Element {
     let QueueOpen(open) = use_context::<QueueOpen>();
     let np = use_context::<Signal<NowPlaying>>();
+    let queue_memo = use_memo(move || np.read().queue.clone());
     let queues = use_context::<Signal<Queues>>();
     let player = use_player();
     let mut drag = use_signal(|| None::<Drag>);
+    let mut window = use_signal(|| (0usize, QUEUE_WINDOW_SIZE));
+    use_hook(|| spawn(listen_queue_window(window)));
+    // Center the rendered window on the current track whenever the panel opens
+    // or the active queue changes.
+    let active_queue_id = use_memo(move || queues.read().active());
+    use_effect(move || {
+        let is_open = open();
+        let _ = active_queue_id();
+        if is_open {
+            let q = queue_memo.peek();
+            let cur = q.current_index();
+            let target = window_around(cur, q.len());
+            window.set(target);
+        }
+    });
     // -1 / 1 while a drag holds at the top / bottom edge.
     let mut edge = use_signal(|| 0_i32);
     use_effect(move || {
@@ -707,7 +778,7 @@ pub fn QueuePanel() -> Element {
     if !open() {
         return rsx! {};
     }
-    let queue = np.read().queue.clone();
+    let queue = queue_memo();
     let (active, several, clearable) = {
         let qs = queues.read();
         (qs.active(), qs.slots().len() > 1, qs.clearable(queue.len()))
@@ -726,13 +797,18 @@ pub fn QueuePanel() -> Element {
     );
     let dragging = drag().filter(|d| d.moved);
     let mut end_drag = move || {
-        drag.set(None);
-        edge.set(0);
+        if drag.peek().is_some() {
+            drag.set(None);
+        }
+        if *edge.peek() != 0 {
+            edge.set(0);
+        }
     };
     let drop = {
         let player = player.clone();
         move |_| {
-            if let Some(d) = drag()
+            let held = *drag.peek();
+            if let Some(d) = held
                 && d.moved
                 && d.from != d.to
             {
@@ -761,17 +837,6 @@ pub fn QueuePanel() -> Element {
                         let offline_now = try_consume_context::<Server>()
                             .is_some_and(|s| (s.unreachable)());
                         let crate::playlists::PlaylistDialogs(mut playlist_dialogs) = use_context();
-                        let song_ids: Vec<String> = queue
-                            .entries()
-                            .iter()
-                            .map(|e| e.track.song.id.clone())
-                            .collect();
-                        let queue_name = queues.read().active_slot().name.clone();
-                        let suggested = if queue_name == crate::queues::DEFAULT_NAME {
-                            String::new()
-                        } else {
-                            queue_name
-                        };
                         rsx! {
                             button {
                                 class: "queue-save-playlist",
@@ -779,9 +844,22 @@ pub fn QueuePanel() -> Element {
                                 disabled: offline_now,
                                 title: if offline_now { "Unavailable while offline" } else { "Save queue as playlist" },
                                 onclick: move |_| {
+                                    let song_ids: Vec<String> = np
+                                        .peek()
+                                        .queue
+                                        .entries()
+                                        .iter()
+                                        .map(|e| e.track.song.id.clone())
+                                        .collect();
+                                    let queue_name = queues.peek().active_slot().name.clone();
+                                    let suggested = if queue_name == crate::queues::DEFAULT_NAME {
+                                        String::new()
+                                    } else {
+                                        queue_name
+                                    };
                                     playlist_dialogs.set(Some(crate::playlists::PlaylistDialog::Create {
-                                        song_ids: song_ids.clone(),
-                                        suggested_name: suggested.clone(),
+                                        song_ids,
+                                        suggested_name: suggested,
                                         open_after: false,
                                     }));
                                 },
@@ -801,23 +879,40 @@ pub fn QueuePanel() -> Element {
                             end_drag();
                         }
                     },
-                    ol { class: "queue-list",
-                        for (i, e) in queue.entries().iter().enumerate() {
-                            QueueRow { key: "{e.id}",
-                                entry: e.clone(),
-                                index: i,
-                                standing: match current {
-                                    Some(c) if i < c => Standing::Played,
-                                    Some(c) if i == c => Standing::Current,
-                                    _ => Standing::Upcoming,
-                                },
-                                mark: match dragging {
-                                    Some(d) if d.from == i => Mark::Dragged,
-                                    Some(d) if d.to == i && d.from < i => Mark::Below,
-                                    Some(d) if d.to == i && d.from > i => Mark::Above,
-                                    _ => Mark::None,
-                                },
-                                drag,
+                    {
+                        let entries = queue.entries();
+                        let (win_first, win_end) = window();
+                        let first = win_first.min(n);
+                        let end = win_end.min(n);
+                        let pad_top = first * QUEUE_ROW_H;
+                        let pad_bot = (n - end) * QUEUE_ROW_H;
+                        rsx! {
+                            ol {
+                                class: "queue-list",
+                                style: "padding-top: {pad_top}px; padding-bottom: {pad_bot}px;",
+                                for i in first..end {
+                                    {
+                                        let e = &entries[i];
+                                        rsx! {
+                                            QueueRow { key: "{e.id}",
+                                                entry: e.clone(),
+                                                index: i,
+                                                standing: match current {
+                                                    Some(c) if i < c => Standing::Played,
+                                                    Some(c) if i == c => Standing::Current,
+                                                    _ => Standing::Upcoming,
+                                                },
+                                                mark: match dragging {
+                                                    Some(d) if d.from == i => Mark::Dragged,
+                                                    Some(d) if d.to == i && d.from < i => Mark::Below,
+                                                    Some(d) if d.to == i && d.from > i => Mark::Above,
+                                                    _ => Mark::None,
+                                                },
+                                                drag,
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
