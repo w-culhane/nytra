@@ -11,7 +11,10 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{Command, EntryId, Event, Msg, Output, PlaybackState, Queue, SavedQueue, Track};
+use crate::replay_gain::{linear_gain, queue_is_album};
+use crate::{
+    Command, EntryId, Event, Msg, Output, PlaybackState, Queue, ReplayGainConfig, SavedQueue, Track,
+};
 
 /// A loggable description of `cmd`. Never the tracks themselves: their stream
 /// URLs carry the auth token.
@@ -70,9 +73,9 @@ const VOLUME_SETTLE: Duration = Duration::from_millis(600);
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
 /// The entry playbin should roll into at the end of the current one, with the
-/// generation it follows; read from GStreamer's streaming thread in
-/// `about-to-finish`.
-type NextUp = Arc<Mutex<Option<(u64, EntryId, String)>>>;
+/// generation it follows and its precomputed ReplayGain linear multiplier;
+/// read from GStreamer's streaming thread in `about-to-finish`.
+type NextUp = Arc<Mutex<Option<(u64, EntryId, String, f64)>>>;
 
 /// An entry playbin is switching to, adopted as current on STREAM_START.
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +110,12 @@ pub struct Engine {
     /// Where the last seek went.
     seek_target: Duration,
     seekable: bool,
+    replay_gain: ReplayGainConfig,
     playbin: gst::Element,
+    rg_volume: gst::Element,
+    /// Linear gain queued by `about-to-finish`, applied on the streaming thread
+    /// at the exact `STREAM_START` boundary of the next gapless track.
+    pending_gain: Arc<Mutex<Option<f64>>>,
     next_up: NextUp,
     events: UnboundedSender<Event>,
 }
@@ -128,6 +136,54 @@ impl Engine {
         // one the desktop's mixer shows and the system restores per app, so
         // there's one volume, not the app's times the mixer's.
         playbin.set_property_from_str("flags", "audio");
+
+        // ReplayGain runs in an audio-filter bin so it never alters the system
+        // mixer volume.
+        let rg_bin = gst::Bin::with_name("replaygain-bin");
+        let rg_convert = gst::ElementFactory::make("audioconvert")
+            .build()
+            .map_err(|e| format!("audioconvert unavailable: {e}"))?;
+        let rg_volume = gst::ElementFactory::make("volume")
+            .name("replaygain-volume")
+            .property("volume", 1.0_f64)
+            .build()
+            .map_err(|e| format!("volume element unavailable: {e}"))?;
+        rg_bin
+            .add_many([&rg_convert, &rg_volume])
+            .map_err(|e| format!("replaygain bin add: {e}"))?;
+        rg_convert
+            .link(&rg_volume)
+            .map_err(|e| format!("replaygain bin link: {e}"))?;
+        let rg_sink = rg_convert.static_pad("sink").expect("audioconvert sink");
+        let rg_src = rg_volume.static_pad("src").expect("volume src");
+        let ghost_sink = gst::GhostPad::with_target(&rg_sink)
+            .map_err(|e| format!("replaygain ghost sink: {e}"))?;
+        let ghost_src = gst::GhostPad::with_target(&rg_src)
+            .map_err(|e| format!("replaygain ghost src: {e}"))?;
+        rg_bin
+            .add_pad(&ghost_sink)
+            .map_err(|e| format!("replaygain add sink: {e}"))?;
+        rg_bin
+            .add_pad(&ghost_src)
+            .map_err(|e| format!("replaygain add src: {e}"))?;
+        playbin.set_property("audio-filter", &rg_bin);
+
+        let pending_gain: Arc<Mutex<Option<f64>>> = Arc::default();
+        {
+            let pending_gain = pending_gain.clone();
+            let rg_volume = rg_volume.clone();
+            let vol_sink = rg_volume.static_pad("sink").expect("volume sink");
+            vol_sink.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                if let Some(ev) = info.event()
+                    && let gst::EventView::StreamStart(_) = ev.view()
+                    && let Some(gain) = pending_gain.lock().unwrap().take()
+                {
+                    rg_volume.set_property("volume", gain);
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
+
         if output == Output::Null {
             // Consumes buffers at real-time pace and discards them.
             let sink = gst::ElementFactory::make("fakesink")
@@ -140,10 +196,12 @@ impl Engine {
         // Gapless: hand playbin the next URI just before the current one ends.
         let next_up: NextUp = Arc::default();
         {
-            let (next_up, tx) = (next_up.clone(), self_tx.clone());
+            let (next_up, pending_gain, tx) =
+                (next_up.clone(), pending_gain.clone(), self_tx.clone());
             playbin.connect("about-to-finish", false, move |args| {
                 let playbin = args[0].get::<gst::Element>().expect("playbin arg");
-                if let Some((generation, id, uri)) = next_up.lock().unwrap().take() {
+                if let Some((generation, id, uri, gain)) = next_up.lock().unwrap().take() {
+                    *pending_gain.lock().unwrap() = Some(gain);
                     // Sent before STREAM_START can be posted, so ordering holds.
                     let _ = tx.send(Msg::Gapless { generation, id });
                     playbin.set_property("uri", uri);
@@ -174,7 +232,10 @@ impl Engine {
             seeking_until: None,
             seek_target: Duration::ZERO,
             seekable: false,
+            replay_gain: ReplayGainConfig::default(),
             playbin,
+            rg_volume,
+            pending_gain,
             next_up,
             events,
         })
@@ -376,6 +437,11 @@ impl Engine {
                     r.1 &= v == 0.0;
                 });
             }
+            Command::SetReplayGain(cfg) => {
+                self.replay_gain = cfg;
+                self.apply_current_gain();
+                self.update_next_up();
+            }
             Command::Stop if self.state != PlaybackState::Stopped => {
                 self.resume = None;
                 self.stop();
@@ -485,8 +551,21 @@ impl Engine {
 
     /// After the queue changed without a new track loading.
     fn edited(&self) {
+        self.apply_current_gain();
         self.update_next_up();
         self.emit_queue();
+    }
+
+    fn gain_for(&self, track: &Track) -> f64 {
+        linear_gain(&track.song, self.replay_gain, queue_is_album(&self.queue))
+    }
+
+    fn apply_current_gain(&self) {
+        let gain = self
+            .queue
+            .current()
+            .map_or(1.0, |e| self.gain_for(&e.track));
+        self.rg_volume.set_property("volume", gain);
     }
 
     /// Discards whatever playbin was doing, including a gapless hand-off.
@@ -494,6 +573,7 @@ impl Engine {
         self.pipeline(gst::State::Ready);
         self.generation += 1;
         self.pending = None;
+        *self.pending_gain.lock().unwrap() = None;
         self.seeking_until = None;
         self.set_seekable(false);
     }
@@ -512,6 +592,7 @@ impl Engine {
         let start = self.resume.map_or(Duration::ZERO, |(_, p)| p);
         self.playbin.set_property("uri", &track.stream_url);
         self.queue.set_current(Some(id));
+        self.rg_volume.set_property("volume", self.gain_for(&track));
         self.pending = Some(Pending::Loaded);
         self.want_playing = play;
         self.update_next_up();
@@ -581,7 +662,14 @@ impl Engine {
             .then(|| self.queue.next(true))
             .flatten()
             .and_then(|id| self.queue.get(id))
-            .map(|e| (self.generation, e.id, e.track.stream_url.clone()));
+            .map(|e| {
+                (
+                    self.generation,
+                    e.id,
+                    e.track.stream_url.clone(),
+                    self.gain_for(&e.track),
+                )
+            });
         *self.next_up.lock().unwrap() = next;
     }
 
@@ -724,7 +812,8 @@ impl Drop for Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::*;
+    use crate::ReplayGainMode;
 
     #[test]
     fn redacts_auth_params() {
@@ -735,5 +824,57 @@ mod tests {
         );
         assert_eq!(redact("no url here"), "no url here");
         assert_eq!(redact("?p=secret"), "?p=…");
+    }
+
+    #[test]
+    fn replay_gain_filter_updates_without_touching_mixer() {
+        let (msg_tx, _msg_rx) = mpsc::channel();
+        let (evt_tx, _evt_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = Engine::new(Output::Null, msg_tx, evt_tx).expect("gstreamer engine");
+        let mixer_before: f64 = engine.playbin.property("volume");
+
+        let make_track = |id: &str| Track {
+            song: subsonic::Song {
+                id: id.into(),
+                title: id.into(),
+                album_id: Some("alb-1".into()),
+                replay_gain: Some(subsonic::ReplayGain {
+                    track_gain: Some(-6.0),
+                    album_gain: Some(-12.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            stream_url: format!("file:///nonexistent/{id}.opus"),
+        };
+
+        engine.command(Command::Restore(SavedQueue {
+            tracks: vec![make_track("s1"), make_track("s2")],
+            current: Some(0),
+            unshuffled: None,
+            repeat: crate::Repeat::Off,
+            position: Duration::ZERO,
+        }));
+
+        // Default mode is Auto: unshuffled single-album queue uses album gain.
+        let gain: f64 = engine.rg_volume.property("volume");
+        assert!((gain - 10f64.powf(-12.0 / 20.0)).abs() < 1e-4, "got {gain}");
+
+        // Shuffling switches Auto to track gain immediately.
+        engine.command(Command::SetShuffle(true));
+        let gain: f64 = engine.rg_volume.property("volume");
+        assert!((gain - 10f64.powf(-6.0 / 20.0)).abs() < 1e-4, "got {gain}");
+
+        // Turning ReplayGain off restores unity gain.
+        engine.command(Command::SetReplayGain(ReplayGainConfig {
+            mode: ReplayGainMode::Off,
+            ..ReplayGainConfig::default()
+        }));
+        let gain: f64 = engine.rg_volume.property("volume");
+        assert!((gain - 1.0).abs() < 1e-6, "got {gain}");
+
+        // System mixer volume on playbin was never altered.
+        let mixer_after: f64 = engine.playbin.property("volume");
+        assert_eq!(mixer_before, mixer_after);
     }
 }

@@ -735,6 +735,43 @@ mod tests {
         assert_eq!(full.entry[0].id, "s1");
     }
 
+    #[test]
+    fn deserializes_replay_gain() {
+        let song: Song = serde_json::from_value(serde_json::json!({
+            "id": "s1",
+            "title": "Loud",
+            "replayGain": {
+                "trackGain": -7.5,
+                "albumGain": -6.25,
+                "trackPeak": 0.98,
+                "albumPeak": 1.0,
+                "baseGain": 0.0,
+                "fallbackGain": -4.0
+            }
+        }))
+        .unwrap();
+        let rg = song.replay_gain.expect("replayGain parsed");
+        assert_eq!(rg.track_gain, Some(-7.5));
+        assert_eq!(rg.album_gain, Some(-6.25));
+        assert_eq!(rg.track_peak, Some(0.98));
+        assert_eq!(rg.album_peak, Some(1.0));
+        assert_eq!(rg.base_gain, Some(0.0));
+        assert_eq!(rg.fallback_gain, Some(-4.0));
+
+        // Partial OpenSubsonic payloads omit optional fields.
+        let partial: Song = serde_json::from_value(serde_json::json!({
+            "id": "s2",
+            "title": "Partial",
+            "replayGain": { "trackGain": -3.0 }
+        }))
+        .unwrap();
+        let rg = partial.replay_gain.expect("partial replayGain parsed");
+        assert_eq!(rg.track_gain, Some(-3.0));
+        assert_eq!(rg.album_gain, None);
+        assert_eq!(rg.base_gain, None);
+        assert_eq!(rg.fallback_gain, None);
+    }
+
     /// Timing probe for a real library: how long each step of a full load takes.
     /// `cargo test -p subsonic load_timings -- --ignored --nocapture`
     #[tokio::test]

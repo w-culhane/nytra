@@ -259,13 +259,15 @@ pub struct Song {
     pub replay_gain: Option<ReplayGain>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayGain {
     pub track_gain: Option<f32>,
     pub album_gain: Option<f32>,
     pub track_peak: Option<f32>,
     pub album_peak: Option<f32>,
+    pub base_gain: Option<f32>,
+    pub fallback_gain: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]

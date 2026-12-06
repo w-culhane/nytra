@@ -10,8 +10,10 @@
 
 mod engine;
 mod queue;
+mod replay_gain;
 
 pub use queue::{Entry, EntryId, Place, Queue, Repeat};
+pub use replay_gain::{MAX_PREAMP_DB, MIN_PREAMP_DB, ReplayGainConfig, ReplayGainMode};
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -128,6 +130,9 @@ pub enum Command {
     SetMuted(bool),
     /// Set effective mixer volume, unmuting if the level is positive.
     SetOutputVolume(f32),
+    /// Configure ReplayGain loudness normalization. Applies immediately to the
+    /// current track and any upcoming gapless transition.
+    SetReplayGain(ReplayGainConfig),
     Stop,
 }
 
