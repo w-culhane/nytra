@@ -700,7 +700,7 @@ fn window_around(current: Option<usize>, len: usize) -> (usize, usize) {
 
 /// Watches `.queue-list` scroll/resize and reports `(first, end)` row indices
 /// whenever the visible window moves by a step.
-async fn listen_queue_window(mut window: Signal<(usize, usize)>) {
+async fn listen_queue_window(mut window: Signal<Option<(usize, usize)>>) {
     let mut eval = dioxus::document::eval(
         r#"
         const ROW_H = 48, OVERSCAN = 10, STEP = 6;
@@ -736,8 +736,8 @@ async fn listen_queue_window(mut window: Signal<(usize, usize)>) {
         "#,
     );
     while let Ok(w) = eval.recv::<(usize, usize)>().await {
-        if *window.peek() != w {
-            window.set(w);
+        if *window.peek() != Some(w) {
+            window.set(Some(w));
         }
     }
 }
@@ -755,12 +755,17 @@ pub fn QueuePanel() -> Element {
     let queues = use_context::<Signal<Queues>>();
     let player = use_player();
     let mut drag = use_signal(|| None::<Drag>);
-    let mut window = use_signal(|| (0usize, QUEUE_WINDOW_SIZE));
+    let mut window = use_signal(|| None::<(usize, usize)>);
     use_hook(|| spawn(listen_queue_window(window)));
-    // Track whether the panel was open on the previous render and which queue
-    // was active, so opening or switching queues centers the window on the very
-    // first render (avoiding a wasted mount/unmount of rows 0..N).
-    let last_state = use_hook(|| std::cell::Cell::new((false, 0u64)));
+    // Reset to the current-track window whenever the panel closes or switches queues.
+    let active_queue_id = use_memo(move || queues.read().active());
+    use_effect(move || {
+        let is_open = open();
+        let _ = active_queue_id();
+        if !is_open || window.peek().is_some() {
+            window.set(None);
+        }
+    });
     // -1 / 1 while a drag holds at the top / bottom edge.
     let mut edge = use_signal(|| 0_i32);
     use_effect(move || {
@@ -778,7 +783,6 @@ pub fn QueuePanel() -> Element {
         }
     });
     if !open() {
-        last_state.set((false, last_state.get().1));
         return rsx! {};
     }
     let QueueRef(queue) = queue_memo();
@@ -788,14 +792,6 @@ pub fn QueuePanel() -> Element {
     };
     let current = queue.current_index();
     let n = queue.len();
-    let (was_open, prev_active) = last_state.get();
-    if !was_open || prev_active != active {
-        last_state.set((true, active));
-        let target = window_around(current, n);
-        if *window.peek() != target {
-            window.set(target);
-        }
-    }
     let total: u64 = queue
         .entries()
         .iter()
@@ -892,15 +888,17 @@ pub fn QueuePanel() -> Element {
                     },
                     {
                         let entries = queue.entries();
-                        let (win_first, win_end) = window();
+                        let (win_first, win_end) =
+                            window().unwrap_or_else(|| window_around(current, n));
                         let first = win_first.min(n);
                         let end = win_end.min(n);
                         let pad_top = first * QUEUE_ROW_H;
                         let pad_bot = (n - end) * QUEUE_ROW_H;
                         rsx! {
-                            ol {
-                                class: "queue-list",
-                                style: "padding-top: {pad_top}px; padding-bottom: {pad_bot}px;",
+                            ol { class: "queue-list",
+                                if pad_top > 0 {
+                                    li { class: "queue-spacer", aria_hidden: "true", style: "height: {pad_top}px;" }
+                                }
                                 for i in first..end {
                                     {
                                         let e = &entries[i];
@@ -923,6 +921,9 @@ pub fn QueuePanel() -> Element {
                                             }
                                         }
                                     }
+                                }
+                                if pad_bot > 0 {
+                                    li { class: "queue-spacer", aria_hidden: "true", style: "height: {pad_bot}px;" }
                                 }
                             }
                         }
