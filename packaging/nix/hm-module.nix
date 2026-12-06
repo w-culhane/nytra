@@ -22,9 +22,16 @@ let
     auto_sync = cfg.settings.offline.autoSync;
   };
 
+  playbackConfig = nonNull {
+    replay_gain = cfg.settings.playback.replayGain;
+    replay_gain_preamp_db = cfg.settings.playback.replayGainPreampDb;
+    replay_gain_prevent_clipping = cfg.settings.playback.replayGainPreventClipping;
+  };
+
   configData =
     (lib.optionalAttrs (accountConfig != { }) { account = accountConfig; })
-    // (lib.optionalAttrs (offlineConfig != { }) { offline = offlineConfig; });
+    // (lib.optionalAttrs (offlineConfig != { }) { offline = offlineConfig; })
+    // (lib.optionalAttrs (playbackConfig != { }) { playback = playbackConfig; });
 in
 {
   options.programs.nytra = {
@@ -85,6 +92,44 @@ in
             hours, and when the server is reachable again. Downloads wait on
             metered connections and when the disk lacks room. Null keeps Nytra's
             default (on).
+          '';
+        };
+      };
+
+      playback = {
+        replayGain = lib.mkOption {
+          type = lib.types.nullOr (
+            lib.types.enum [
+              "auto"
+              "album"
+              "track"
+              "off"
+            ]
+          );
+          default = null;
+          example = "auto";
+          description = ''
+            ReplayGain loudness normalization mode. Null keeps Nytra's default (`auto`).
+          '';
+        };
+
+        replayGainPreampDb = lib.mkOption {
+          type = lib.types.nullOr (lib.types.numbers.between (-12) 12);
+          default = null;
+          example = 0.0;
+          description = ''
+            Pre-amplification in dB applied on top of ReplayGain tags (-12 to 12).
+            Null keeps Nytra's default (0.0).
+          '';
+        };
+
+        replayGainPreventClipping = lib.mkOption {
+          type = lib.types.nullOr lib.types.bool;
+          default = null;
+          example = true;
+          description = ''
+            Reduce ReplayGain amplification when peak metadata indicates clipping
+            would occur. Null keeps Nytra's default (on).
           '';
         };
       };
