@@ -358,6 +358,9 @@ fn App() -> Element {
             Output::Device
         };
         let (handle, mut events) = player::spawn(output);
+        handle.send(Command::SetReplayGain(
+            config::playback().replay_gain_config(),
+        ));
         #[cfg(target_os = "linux")]
         let media_controls = (output == Output::Device)
             .then(|| mpris::Mpris::start(handle.clone(), *volume.peek(), window));

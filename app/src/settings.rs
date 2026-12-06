@@ -31,6 +31,7 @@ pub fn Settings() -> Element {
     let login = client.login();
     rsx! {
         div { class: "settings-page",
+            PlaybackSettings {}
             OfflineSettings {}
             QualitySettings {}
             StorageSettings {}
@@ -67,6 +68,186 @@ pub fn Settings() -> Element {
                 }
             }
         }
+    }
+}
+
+/// ReplayGain loudness normalization controls.
+#[component]
+fn PlaybackSettings() -> Element {
+    let player = use_player();
+    let mut playback = use_signal(config::playback);
+    let mut saved = use_signal(|| None::<(u64, Result<(), String>)>);
+    use_effect(move || {
+        if let Some((n, Ok(()))) = *saved.read() {
+            spawn(async move {
+                tokio::time::sleep(SAVED_FOR).await;
+                if saved.peek().as_ref().is_some_and(|(m, _)| *m == n) {
+                    saved.set(None);
+                }
+            });
+        }
+    });
+    let current = playback();
+    let read_only = config::is_read_only();
+    let active = current.replay_gain != config::ReplayGainMode::Off;
+    let status = match saved() {
+        Some((_, Ok(()))) => "Saved".to_owned(),
+        Some((_, Err(e))) => format!("Not saved: {e}"),
+        None => String::new(),
+    };
+    let apply = {
+        let player = player.clone();
+        move |next: config::PlaybackConfig| {
+            playback.set(next);
+            player.send(player::Command::SetReplayGain(next.replay_gain_config()));
+            let result = config::set_playback(next);
+            let n = saved.peek().as_ref().map_or(0, |(n, _)| n + 1);
+            saved.set(Some((n, result.map_err(|e| e.to_string()))));
+        }
+    };
+    let preamp_label = if current.replay_gain_preamp_db > 0.0 {
+        format!("+{:.1} dB", current.replay_gain_preamp_db)
+    } else {
+        format!("{:.1} dB", current.replay_gain_preamp_db)
+    };
+    let preamp_pct = ((current.replay_gain_preamp_db.clamp(-6.0, 6.0) + 6.0) / 12.0) * 100.0;
+    rsx! {
+        section { class: "settings-section playback-settings",
+            header {
+                h2 {
+                    "ReplayGain"
+                    if read_only {
+                        Locked {}
+                    }
+                }
+                span { class: "muted", title: "{status}", "{status}" }
+            }
+            div { class: "choice-cards four", role: "radiogroup", aria_label: "ReplayGain mode",
+                for mode in config::REPLAY_GAIN_MODES {
+                    button {
+                        key: "{replay_gain_title(mode)}",
+                        class: "choice-card",
+                        class: if mode == current.replay_gain { "selected" },
+                        role: "radio",
+                        aria_checked: "{mode == current.replay_gain}",
+                        disabled: read_only,
+                        onclick: {
+                            let mut apply = apply.clone();
+                            move |_| {
+                                if read_only || mode == playback().replay_gain {
+                                    return;
+                                }
+                                apply(config::PlaybackConfig {
+                                    replay_gain: mode,
+                                    ..playback()
+                                });
+                            }
+                        },
+                        span { class: "choice-title",
+                            {replay_gain_title(mode)}
+                            if mode == current.replay_gain {
+                                span { class: "check", aria_hidden: "true", "✓" }
+                            }
+                        }
+                        span { class: "muted", {replay_gain_note(mode)} }
+                    }
+                }
+            }
+            if active {
+                div { class: "card",
+                    div { class: "preamp-row",
+                        div {
+                            strong { "Pre-amp" }
+                            span { class: "muted", "Adjust loudness on top of ReplayGain tags." }
+                        }
+                        div { class: "preamp-control",
+                            input {
+                                class: "slider",
+                                r#type: "range",
+                                min: "-6",
+                                max: "6",
+                                step: "0.5",
+                                value: "{current.replay_gain_preamp_db.clamp(-6.0, 6.0)}",
+                                style: "--fill: {preamp_pct:.1}%",
+                                disabled: read_only,
+                                aria_label: "ReplayGain pre-amp",
+                                oninput: {
+                                    let mut apply = apply.clone();
+                                    move |e| {
+                                        if read_only {
+                                            return;
+                                        }
+                                        if let Ok(db) = e.value().parse::<f32>() {
+                                            apply(config::PlaybackConfig {
+                                                replay_gain_preamp_db: db,
+                                                ..playback()
+                                            });
+                                        }
+                                    }
+                                },
+                            }
+                            span { class: "preamp-value", "{preamp_label}" }
+                            if current.replay_gain_preamp_db != 0.0 && !read_only {
+                                button {
+                                    class: "preamp-reset",
+                                    onclick: {
+                                        let mut apply = apply.clone();
+                                        move |_| {
+                                            apply(config::PlaybackConfig {
+                                                replay_gain_preamp_db: 0.0,
+                                                ..playback()
+                                            });
+                                        }
+                                    },
+                                    "Reset"
+                                }
+                            }
+                        }
+                    }
+                    label { class: "auto-sync",
+                        input {
+                            r#type: "checkbox",
+                            checked: current.replay_gain_prevent_clipping,
+                            disabled: read_only,
+                            onchange: {
+                                let mut apply = apply.clone();
+                                move |e| {
+                                    if read_only {
+                                        return;
+                                    }
+                                    apply(config::PlaybackConfig {
+                                        replay_gain_prevent_clipping: e.checked(),
+                                        ..playback()
+                                    });
+                                }
+                            },
+                        }
+                        div {
+                            strong { "Prevent clipping" }
+                            span { class: "muted", "Reduce gain when a song's peak would clip." }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn replay_gain_title(mode: config::ReplayGainMode) -> &'static str {
+    match mode {
+        config::ReplayGainMode::Auto => "Auto",
+        config::ReplayGainMode::Album => "Album",
+        config::ReplayGainMode::Track => "Track",
+        config::ReplayGainMode::Off => "Off",
+    }
+}
+
+fn replay_gain_note(mode: config::ReplayGainMode) -> &'static str {
+    match mode {
+        config::ReplayGainMode::Auto => "Album for albums, track for mixes",
+        config::ReplayGainMode::Album => "Keep dynamics within each album",
+        config::ReplayGainMode::Track => "Same loudness for every song",
+        config::ReplayGainMode::Off => "Original volume",
     }
 }
 

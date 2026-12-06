@@ -261,7 +261,7 @@ mod tests {
             &config_dir,
             &config::Config {
                 account: Some(declared.clone()),
-                offline: config::OfflineConfig::default(),
+                ..config::Config::default()
             },
         )
         .unwrap();

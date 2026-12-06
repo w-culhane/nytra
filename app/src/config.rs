@@ -22,6 +22,82 @@ pub struct Config {
     pub account: Option<Account>,
     #[serde(default)]
     pub offline: OfflineConfig,
+    #[serde(default)]
+    pub playback: PlaybackConfig,
+}
+
+/// ReplayGain loudness normalization mode in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGainMode {
+    #[default]
+    Auto,
+    Album,
+    Track,
+    Off,
+}
+
+pub const REPLAY_GAIN_MODES: [ReplayGainMode; 4] = [
+    ReplayGainMode::Auto,
+    ReplayGainMode::Album,
+    ReplayGainMode::Track,
+    ReplayGainMode::Off,
+];
+
+impl From<ReplayGainMode> for player::ReplayGainMode {
+    fn from(mode: ReplayGainMode) -> Self {
+        match mode {
+            ReplayGainMode::Auto => Self::Auto,
+            ReplayGainMode::Album => Self::Album,
+            ReplayGainMode::Track => Self::Track,
+            ReplayGainMode::Off => Self::Off,
+        }
+    }
+}
+
+/// `[playback]`: audio playback settings.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackConfig {
+    pub replay_gain: ReplayGainMode,
+    /// Pre-amplification in dB (`player::MIN_PREAMP_DB..=player::MAX_PREAMP_DB`).
+    pub replay_gain_preamp_db: f32,
+    /// Reduce gain when peak metadata indicates clipping would occur.
+    pub replay_gain_prevent_clipping: bool,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            replay_gain: ReplayGainMode::Auto,
+            replay_gain_preamp_db: 0.0,
+            replay_gain_prevent_clipping: true,
+        }
+    }
+}
+
+impl PlaybackConfig {
+    fn checked(self) -> Self {
+        let preamp = if self.replay_gain_preamp_db.is_finite() {
+            self.replay_gain_preamp_db
+                .clamp(player::MIN_PREAMP_DB, player::MAX_PREAMP_DB)
+        } else {
+            0.0
+        };
+        Self {
+            replay_gain_preamp_db: preamp,
+            ..self
+        }
+    }
+
+    pub fn replay_gain_config(self) -> player::ReplayGainConfig {
+        let checked = self.checked();
+        player::ReplayGainConfig {
+            mode: checked.replay_gain.into(),
+            preamp_db: checked.replay_gain_preamp_db,
+            prevent_clipping: checked.replay_gain_prevent_clipping,
+        }
+    }
 }
 
 /// Server and username; the token is in the keyring, never here.
@@ -137,6 +213,26 @@ pub fn set_offline(settings: OfflineConfig) -> std::io::Result<()> {
     update(|config| config.offline = settings)
 }
 
+/// The playback settings now in use (read from the file on first use).
+static PLAYBACK: LazyLock<RwLock<PlaybackConfig>> =
+    LazyLock::new(|| RwLock::new(read().playback.checked()));
+
+pub fn playback() -> PlaybackConfig {
+    *PLAYBACK.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Uses `settings` from now on and saves them. Refuses to change them when
+/// `config.toml` is read-only; if saving fails for another reason they still
+/// apply until Nytra quits.
+pub fn set_playback(settings: PlaybackConfig) -> std::io::Result<()> {
+    if is_read_only() {
+        return Err(read_only_error());
+    }
+    let settings = settings.checked();
+    *PLAYBACK.write().unwrap_or_else(|e| e.into_inner()) = settings;
+    update(|config| config.playback = settings)
+}
+
 pub(crate) fn read_from(dir: &Path) -> Config {
     let Ok(text) = std::fs::read_to_string(dir.join("config.toml")) else {
         return Config::default();
@@ -191,6 +287,11 @@ mod tests {
                 kbps: 192,
                 auto_sync: false,
             },
+            playback: PlaybackConfig {
+                replay_gain: ReplayGainMode::Track,
+                replay_gain_preamp_db: -2.5,
+                replay_gain_prevent_clipping: false,
+            },
         };
         write_to(&dir, &config).unwrap();
         assert_eq!(read_from(&dir), config);
@@ -219,6 +320,7 @@ mod tests {
                     kbps: 96,
                     ..OfflineConfig::default()
                 },
+                playback: PlaybackConfig::default(),
             }
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -255,6 +357,23 @@ mod tests {
     }
 
     #[test]
+    fn clamps_and_parses_playback_settings() {
+        let defaults: Config = toml::from_str("").unwrap();
+        assert_eq!(defaults.playback.replay_gain, ReplayGainMode::Auto);
+        assert_eq!(defaults.playback.replay_gain_preamp_db, 0.0);
+        assert!(defaults.playback.replay_gain_prevent_clipping);
+
+        let parsed: Config = toml::from_str(
+            "[playback]\nreplay_gain = \"album\"\nreplay_gain_preamp_db = 20.0\nreplay_gain_prevent_clipping = false\n",
+        )
+        .unwrap();
+        let rg = parsed.playback.replay_gain_config();
+        assert_eq!(rg.mode, player::ReplayGainMode::Album);
+        assert_eq!(rg.preamp_db, player::MAX_PREAMP_DB);
+        assert!(!rg.prevent_clipping);
+    }
+
+    #[test]
     fn refuses_to_overwrite_read_only_config() {
         let dir = temp_dir("read-only");
         let _ = std::fs::remove_dir_all(&dir);
@@ -264,6 +383,7 @@ mod tests {
                 kbps: 192,
                 ..OfflineConfig::default()
             },
+            playback: PlaybackConfig::default(),
         };
         write_to(&dir, &original).unwrap();
         let path = dir.join("config.toml");
