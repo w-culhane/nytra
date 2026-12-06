@@ -196,6 +196,15 @@ pub fn NowPlayingView() -> Element {
                                     close_now_playing: true,
                                 }
                             }
+                            if let Some(remixer) = crate::artist::remixer_credits(&song) {
+                                div { class: "np-view-remixer muted",
+                                    ArtistCredits {
+                                        parts: remixer,
+                                        class: "np-view-artist-link",
+                                        close_now_playing: true,
+                                    }
+                                }
+                            }
                             if let (Some(album), Some(id)) = (&song.album, &song.album_id) {
                                 button { class: "link np-view-album", title: "Open the album",
                                     onclick: {

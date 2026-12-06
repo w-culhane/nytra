@@ -492,7 +492,7 @@ fn grid_covers(albums: &[subsonic::Album]) -> Vec<String> {
     let order = try_consume_context::<Signal<crate::Library>>()
         .map(|l| l.peek().order)
         .unwrap_or_default();
-    crate::catalog::arrange(albums, order, "", None)
+    crate::catalog::arrange(albums, order, "", None, None)
         .into_iter()
         .filter_map(|i| albums[i].cover_art.clone())
         .collect()
@@ -1011,75 +1011,109 @@ pub async fn load_album(
 }
 
 /// Everything shown on an artist page: the artist with their own releases,
-/// releases by other artists they remixed, and albums where they are credited
+/// tracks by other artists they remixed, and albums where they are credited
 /// on at least one track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtistPageData {
     pub artist: ArtistWithAlbums,
-    pub remixes: Vec<subsonic::Album>,
+    pub remixes: Vec<library::RemixedTrack>,
     pub appears_on: Vec<subsonic::Album>,
 }
 
+async fn load_artist_extras(
+    store: Option<Arc<Store>>,
+    id: &str,
+) -> (Vec<library::RemixedTrack>, Vec<subsonic::Album>) {
+    let Some(store) = store else {
+        return (Vec::new(), Vec::new());
+    };
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let remixes = store
+            .artist_remixed_tracks(&id)
+            .inspect_err(|e| tracing::warn!("artist remixes: {e}"))
+            .unwrap_or_default();
+        let appears_on = store
+            .artist_appearances(&id)
+            .inspect_err(|e| tracing::warn!("artist appearances: {e}"))
+            .unwrap_or_default();
+        (remixes, appears_on)
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// An artist with their albums: the saved copy (kept current by metadata sync),
-/// else from the server (saving it), falling back to albums already saved for
-/// that artist if the server is unreachable before the first artist sync.
+/// else from the server (saving it), falling back to saved albums or track
+/// credits if the server is unreachable or doesn't list the artist.
 pub async fn load_artist(
     client: &Client,
     offline: &Offline,
     server: Option<Server>,
     id: &str,
 ) -> Result<ArtistPageData, subsonic::Error> {
-    let remixes = |store: Option<&Store>| {
-        store
-            .and_then(|s| {
-                s.artist_remixes(id)
-                    .inspect_err(|e| tracing::warn!("artist remixes: {e}"))
-                    .ok()
+    if let Some(store) = offline.0.clone() {
+        let id_owned = id.to_owned();
+        let saved = tokio::task::spawn_blocking(move || {
+            let artist = store
+                .artist(&id_owned)
+                .inspect_err(|e| tracing::warn!("saved artist: {e}"))
+                .ok()
+                .flatten()?;
+            let remixes = store
+                .artist_remixed_tracks(&id_owned)
+                .inspect_err(|e| tracing::warn!("artist remixes: {e}"))
+                .unwrap_or_default();
+            let appears_on = store
+                .artist_appearances(&id_owned)
+                .inspect_err(|e| tracing::warn!("artist appearances: {e}"))
+                .unwrap_or_default();
+            Some(ArtistPageData {
+                artist,
+                remixes,
+                appears_on,
             })
-            .unwrap_or_default()
-    };
-    let appearances = |store: Option<&Store>| {
-        store
-            .and_then(|s| {
-                s.artist_appearances(id)
-                    .inspect_err(|e| tracing::warn!("artist appearances: {e}"))
-                    .ok()
-            })
-            .unwrap_or_default()
-    };
-    if let Some(artist) = offline.store().and_then(|s| {
-        s.artist(id)
-            .inspect_err(|e| tracing::warn!("saved artist: {e}"))
-            .ok()
-            .flatten()
-    }) {
-        return Ok(ArtistPageData {
-            artist,
-            remixes: remixes(offline.store()),
-            appears_on: appearances(offline.store()),
-        });
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(data) = saved {
+            return Ok(data);
+        }
     }
     match client.artist(id).await {
         Ok(artist) => {
             if let Some(mut server) = server {
                 server.unreachable.set(false);
             }
-            let artist = match offline.store() {
-                Some(store) => match store.save_artist(&artist).and_then(|()| store.artist(id)) {
-                    Ok(Some(saved)) => saved,
-                    Ok(None) => artist,
-                    Err(e) => {
-                        tracing::warn!("couldn't save artist: {e}");
-                        artist
-                    }
-                },
+            let artist = match offline.0.clone() {
+                Some(store) => {
+                    let id_owned = id.to_owned();
+                    let fetched = artist.clone();
+                    tokio::task::spawn_blocking(move || {
+                        match store
+                            .save_artist(&fetched)
+                            .and_then(|()| store.artist(&id_owned))
+                        {
+                            Ok(Some(saved)) => saved,
+                            Ok(None) => fetched,
+                            Err(e) => {
+                                tracing::warn!("couldn't save artist: {e}");
+                                fetched
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or(artist)
+                }
                 None => artist,
             };
             crate::favourites::note_artist(&artist.artist);
+            let (remixes, appears_on) = load_artist_extras(offline.0.clone(), id).await;
             Ok(ArtistPageData {
                 artist,
-                remixes: remixes(offline.store()),
-                appears_on: appearances(offline.store()),
+                remixes,
+                appears_on,
             })
         }
         Err(e) => {
@@ -1088,17 +1122,34 @@ pub async fn load_artist(
             {
                 server.unreachable.set(true);
             }
-            if let Some(fallback) = offline.store().and_then(|s| {
-                s.artist_from_albums(id)
-                    .inspect_err(|e| tracing::warn!("saved artist fallback: {e}"))
-                    .ok()
-                    .flatten()
-            }) {
-                return Ok(ArtistPageData {
-                    artist: fallback,
-                    remixes: remixes(offline.store()),
-                    appears_on: appearances(offline.store()),
-                });
+            if let Some(store) = offline.0.clone() {
+                let id_owned = id.to_owned();
+                let fallback = tokio::task::spawn_blocking(move || {
+                    let artist = store
+                        .artist_from_albums(&id_owned)
+                        .inspect_err(|e| tracing::warn!("saved artist fallback: {e}"))
+                        .ok()
+                        .flatten()?;
+                    let remixes = store
+                        .artist_remixed_tracks(&id_owned)
+                        .inspect_err(|e| tracing::warn!("artist remixes: {e}"))
+                        .unwrap_or_default();
+                    let appears_on = store
+                        .artist_appearances(&id_owned)
+                        .inspect_err(|e| tracing::warn!("artist appearances: {e}"))
+                        .unwrap_or_default();
+                    Some(ArtistPageData {
+                        artist,
+                        remixes,
+                        appears_on,
+                    })
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(data) = fallback {
+                    return Ok(data);
+                }
             }
             Err(e)
         }

@@ -623,13 +623,31 @@ pub struct AlbumOrder(pub Memo<Vec<usize>>);
 fn use_album_order(catalog: Signal<Catalog>) {
     let library = use_context::<Signal<Library>>();
     let starred = use_context::<Favourites>().starred;
+    let offline = use_offline();
+    let remixers = use_resource(move || {
+        let ready = matches!(*catalog.read(), Catalog::Ready(_));
+        let store = offline.0.clone();
+        async move {
+            if !ready {
+                return None;
+            }
+            let store = store?;
+            tokio::task::spawn_blocking(move || store.album_remixers().ok())
+                .await
+                .ok()
+                .flatten()
+                .map(std::sync::Arc::new)
+        }
+    });
     let order = use_memo(move || match &*catalog.read() {
         Catalog::Ready(albums) => {
             let l = library.read();
             let only = l
                 .favourites
                 .then(|| crate::favourites::albums(&starred.read()));
-            catalog::arrange(albums, l.order, &l.query, only.as_ref())
+            let remixer_map = remixers.read();
+            let remixer_ref = remixer_map.as_ref().and_then(|r| r.as_deref());
+            catalog::arrange(albums, l.order, &l.query, only.as_ref(), remixer_ref)
         }
         _ => Vec::new(),
     });
@@ -1027,6 +1045,7 @@ fn AlbumDetail(id: String) -> Element {
     // below the tags, short facts that suit the narrow column: when it came
     // out, the label, and its size.
     let release = album::release_label(&a.album);
+    let remix = album::is_remix(&a.album);
     let year = album::year(&a.album);
     let genres = album::genres(&a.album);
     let n = a.album.song_count;
@@ -1053,10 +1072,13 @@ fn AlbumDetail(id: String) -> Element {
                 Cover { cover: a.album.cover_art.clone(), size: 600, placeholder: 300 }
                 div { class: "album-info",
                     div { class: "album-heading",
-                        if release.is_some() || year.is_some() {
+                        if release.is_some() || remix || year.is_some() {
                             div { class: "album-kicker",
                                 if let Some(release) = release {
                                     span { class: "release-type {release.to_ascii_lowercase()}", "{release}" }
+                                }
+                                if remix {
+                                    span { class: "release-type remix", "Remix" }
                                 }
                                 if let Some(year) = year { span { "{year}" } }
                             }
@@ -1214,22 +1236,31 @@ fn TrackRow(
                 }
             }
             td { class: "title",
-                "{song.title}"
-                if let Some(guest) = guest {
-                    span { class: "guest muted",
+                {
+                    let (title_parts, extra_remixer) = artist::title_with_remixers(&song);
+                    rsx! {
                         ArtistCredits {
-                            parts: guest,
-                            class: "row-artist",
+                            parts: title_parts,
+                            class: "title-artist",
                             stop_double_click: true,
                         }
-                    }
-                }
-                if let Some(remixer) = artist::remixer_credits(&song) {
-                    span { class: "guest muted",
-                        ArtistCredits {
-                            parts: remixer,
-                            class: "row-artist",
-                            stop_double_click: true,
+                        if let Some(guest) = guest {
+                            span { class: "guest muted",
+                                ArtistCredits {
+                                    parts: guest,
+                                    class: "row-artist",
+                                    stop_double_click: true,
+                                }
+                            }
+                        }
+                        if let Some(remixer) = extra_remixer {
+                            span { class: "guest muted",
+                                ArtistCredits {
+                                    parts: remixer,
+                                    class: "row-artist",
+                                    stop_double_click: true,
+                                }
+                            }
                         }
                     }
                 }
@@ -1290,6 +1321,11 @@ pub(crate) async fn play_album(client: Client, popups: Popups, id: String, shuff
 #[component]
 fn ArtistDetail(id: String) -> Element {
     let client = use_client();
+    let view = use_context::<Signal<View>>();
+    let history = use_context::<NavHistory>();
+    let now_playing = use_context::<Signal<NowPlaying>>();
+    let playing_id = now_playing.read().track.as_ref().map(|t| t.song.id.clone());
+    let menus = use_menus();
     let popups = use_context::<Popups>();
     let offline = use_offline();
     let server = use_context::<Server>();
@@ -1325,7 +1361,7 @@ fn ArtistDetail(id: String) -> Element {
 
     let offline_now = (server.unreachable)();
     let sections = artist::sections(&a.album);
-    let remixed = artist::sort_appearances(&data.remixes);
+    let remixed = artist::sort_remixed_tracks(&data.remixes);
     let appearances = artist::sort_appearances(&data.appears_on);
     let ordered_ids: Vec<String> = sections
         .iter()
@@ -1342,26 +1378,28 @@ fn ArtistDetail(id: String) -> Element {
                 .flat_map(|s| &s.albums)
                 .find_map(|alb| alb.cover_art.clone())
         })
-        .or_else(|| remixed.iter().find_map(|alb| alb.cover_art.clone()))
+        .or_else(|| {
+            remixed.iter().find_map(|t| {
+                t.song
+                    .cover_art
+                    .clone()
+                    .or_else(|| t.album.cover_art.clone())
+            })
+        })
         .or_else(|| appearances.iter().find_map(|alb| alb.cover_art.clone()));
-    let summary = artist::summary(&a.album);
-    let genres = artist::genres(&a.album, 5);
-    let play = |shuffle: bool| {
-        let (client, id, name, album_ids) = (
-            client.clone(),
-            a.artist.id.clone(),
-            a.artist.name.clone(),
-            ordered_ids.clone(),
-        );
-        move |_| {
-            spawn(play_artist(
-                client.clone(),
-                popups,
-                id.clone(),
-                name.clone(),
-                album_ids.clone(),
-                shuffle,
-            ));
+    let summary = if !a.album.is_empty() {
+        Some(artist::summary(&a.album))
+    } else if !data.remixes.is_empty() {
+        Some(artist::remixes_summary(&data.remixes))
+    } else {
+        None
+    };
+    let genres = {
+        let own = artist::genres(&a.album, 5);
+        if own.is_empty() {
+            artist::genres_from_remixes(&data.remixes, 5)
+        } else {
+            own
         }
     };
 
@@ -1370,6 +1408,81 @@ fn ArtistDetail(id: String) -> Element {
         .filter(|f| tabs.iter().any(|t| t.filter == *f))
         .or_else(|| tabs.first().map(|t| t.filter));
     let (own_tabs, aux_tabs): (Vec<_>, Vec<_>) = tabs.iter().copied().partition(|t| !t.auxiliary);
+    let showing_remixed = active_filter == Some(artist::Filter::Remixed);
+
+    let remixed_songs: Vec<Song> = remixed.iter().map(|t| t.song.clone()).collect();
+    let remixed_files: Vec<Option<String>> = if showing_remixed {
+        remixed_songs
+            .iter()
+            .map(|s| offline.store().and_then(|store| store.local_uri(&s.id)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let remixed_tracks: Vec<Track> = if showing_remixed {
+        tracks_from(&client, &remixed_songs, &remixed_files)
+    } else {
+        Vec::new()
+    };
+    let remix_queue_name = format!("{} · Remixes", a.artist.name);
+    let remix_queue_source = Some(format!("artist-remixes:{}", a.artist.id));
+
+    let play_remixes_from = {
+        let (tracks, name, source) = (
+            remixed_tracks.clone(),
+            remix_queue_name.clone(),
+            remix_queue_source.clone(),
+        );
+        move |start: usize| crate::queues::play(tracks.clone(), start, None, &name, source.clone())
+    };
+
+    let play_remixes = showing_remixed || (ordered_ids.is_empty() && !remixed.is_empty());
+    let can_play = if play_remixes {
+        !remixed.is_empty()
+    } else {
+        !ordered_ids.is_empty()
+    };
+    let play = |shuffle: bool| {
+        let (client, offline, id, name, album_ids, remixed_songs, remix_name, remix_source) = (
+            client.clone(),
+            offline.clone(),
+            a.artist.id.clone(),
+            a.artist.name.clone(),
+            ordered_ids.clone(),
+            remixed_songs.clone(),
+            remix_queue_name.clone(),
+            remix_queue_source.clone(),
+        );
+        move |_| {
+            if play_remixes {
+                if remixed_songs.is_empty() {
+                    return;
+                }
+                let start = if shuffle {
+                    (catalog::seed() % remixed_songs.len() as u64) as usize
+                } else {
+                    0
+                };
+                crate::queues::play(
+                    to_tracks(&client, &offline, &remixed_songs),
+                    start,
+                    Some(shuffle),
+                    &remix_name,
+                    remix_source.clone(),
+                );
+            } else {
+                spawn(play_artist(
+                    client.clone(),
+                    popups,
+                    id.clone(),
+                    name.clone(),
+                    album_ids.clone(),
+                    shuffle,
+                ));
+            }
+        }
+    };
+
     let (visible_albums, show_credits, show_kind) = match active_filter {
         Some(artist::Filter::All) => (artist::all_newest_first(&a.album), false, true),
         Some(artist::Filter::Group(g)) => (
@@ -1381,9 +1494,8 @@ fn ArtistDetail(id: String) -> Element {
             false,
             false,
         ),
-        Some(artist::Filter::Remixed) => (remixed, true, false),
         Some(artist::Filter::AppearsOn) => (appearances, true, false),
-        None => (Vec::new(), false, false),
+        Some(artist::Filter::Remixed) | None => (Vec::new(), false, false),
     };
 
     rsx! {
@@ -1399,7 +1511,7 @@ fn ArtistDetail(id: String) -> Element {
                 }
                 div { class: "artist-info",
                     h1 { "{a.artist.name}" }
-                    if !a.album.is_empty() {
+                    if let Some(summary) = summary {
                         div { class: "artist-facts muted", "{summary}" }
                     }
                     if !genres.is_empty() {
@@ -1410,11 +1522,11 @@ fn ArtistDetail(id: String) -> Element {
                         }
                     }
                     div { class: "actions",
-                        button { class: "primary play-artist", disabled: ordered_ids.is_empty(),
+                        button { class: "primary play-artist", disabled: !can_play,
                             onclick: play(false),
                             Svg { icon: Icon::Play } "Play"
                         }
-                        button { class: "shuffle-artist", disabled: ordered_ids.is_empty(),
+                        button { class: "shuffle-artist", disabled: !can_play,
                             onclick: play(true),
                             Svg { icon: Icon::Shuffle } "Shuffle"
                         }
@@ -1461,23 +1573,135 @@ fn ArtistDetail(id: String) -> Element {
                             span { class: "muted artist-section-count", "{tabs[0].count}" }
                         }
                     }
-                    div { class: "artist-grid", class: if offline_now { "offline" },
-                        for (idx, alb) in visible_albums.into_iter().enumerate() {
-                            AlbumCard {
-                                key: "{alb.id}",
-                                index: idx,
-                                overlays: hovered.read().as_ref() == Some(&alb.id)
-                                    || focused.read().as_ref() == Some(&alb.id),
-                                hovered,
-                                focused,
-                                id: alb.id.clone(),
-                                name: alb.name.clone(),
-                                credits: if show_credits { artist::album_credits(alb) } else { Vec::new() },
-                                year: if show_credits { None } else { album::year(alb) },
-                                release_kind: if show_kind { artist::Group::of(alb).card_kind() } else { None },
-                                cover: alb.cover_art.clone(),
-                                starred: starred.albums.contains(&alb.id),
-                                saved: saved.contains(&alb.id),
+                    if showing_remixed {
+                        section { class: "panel artist-remixes",
+                            table { class: "tracks remix-tracks", class: if offline_now { "offline" },
+                                colgroup {
+                                    col { class: "art-col" }
+                                    col { class: "title" }
+                                    col { class: "artist" }
+                                    col { class: "album-col" }
+                                    col { class: "fav" }
+                                    col { class: "saved" }
+                                    col { class: "dur" }
+                                }
+                                for (i, item) in remixed.iter().enumerate() {
+                                    {
+                                        let s = &item.song;
+                                        let alb = &item.album;
+                                        let playing = playing_id.as_deref() == Some(s.id.as_str());
+                                        let is_saved = remixed_files.get(i).is_some_and(Option::is_some);
+                                        let unavailable = offline_now && !is_saved;
+                                        let cover = s.cover_art.clone().or_else(|| alb.cover_art.clone());
+                                        let target = Target::Tracks {
+                                            tracks: remixed_tracks.get(i).cloned().into_iter().collect(),
+                                            name: s.title.clone(),
+                                            from: None,
+                                        };
+                                        let year = album::year(alb);
+                                        rsx! {
+                                            tr {
+                                                key: "{s.id}",
+                                                class: if playing { "playing" },
+                                                class: if unavailable { "unavailable" },
+                                                tabindex: "-1",
+                                                "data-track": "{i}",
+                                                title: if unavailable { "Not synced yet: can't play while offline" },
+                                                ondoubleclick: {
+                                                    let play_remixes_from = play_remixes_from.clone();
+                                                    move |_| play_remixes_from(i)
+                                                },
+                                                oncontextmenu: {
+                                                    let target = target.clone();
+                                                    move |e: MouseEvent| menus.open(&e, target.clone())
+                                                },
+                                                td { class: "art-cell",
+                                                    div { class: "remix-art",
+                                                        Cover { cover, size: 96, album: Some(alb.id.clone()) }
+                                                        button { class: "remix-row-play", title: "Play",
+                                                            ondoubleclick: |e| e.stop_propagation(),
+                                                            onclick: {
+                                                                let play_remixes_from = play_remixes_from.clone();
+                                                                move |e: MouseEvent| {
+                                                                    e.stop_propagation();
+                                                                    play_remixes_from(i);
+                                                                }
+                                                            },
+                                                            Svg { icon: Icon::Play }
+                                                        }
+                                                    }
+                                                }
+                                                td { class: "title", title: "{s.title}", "{s.title}" }
+                                                td { class: "muted artist",
+                                                    ArtistCredits {
+                                                        parts: artist::song_credits(s),
+                                                        class: "row-artist",
+                                                        stop_double_click: true,
+                                                    }
+                                                }
+                                                td { class: "muted album-cell",
+                                                    button {
+                                                        class: "link row-artist",
+                                                        title: "Open {alb.name}",
+                                                        ondoubleclick: |e| e.stop_propagation(),
+                                                        onclick: {
+                                                            let alb_id = alb.id.clone();
+                                                            move |e: MouseEvent| {
+                                                                e.stop_propagation();
+                                                                navigate(view, history, View::Album(alb_id.clone()));
+                                                            }
+                                                        },
+                                                        "{alb.name}"
+                                                    }
+                                                    if let Some(y) = year {
+                                                        span { class: "remix-year", " · {y}" }
+                                                    }
+                                                }
+                                                td { class: "fav",
+                                                    FavouriteButton {
+                                                        kind: StarKind::Song,
+                                                        id: s.id.clone(),
+                                                        album: Some(alb.id.clone()),
+                                                        class: "row-favourite",
+                                                    }
+                                                }
+                                                td { class: "saved", if is_saved { SavedBadge {} } }
+                                                td { class: "muted dur",
+                                                    button { class: "row-enqueue", title: "Add to queue",
+                                                        ondoubleclick: |e| e.stop_propagation(),
+                                                        onclick: {
+                                                            let (client, target) = (client.clone(), target.clone());
+                                                            move |_| crate::queue::enqueue(client.clone(), target.clone())
+                                                        },
+                                                        Svg { icon: Icon::AddToQueue }
+                                                    }
+                                                    {fmt_duration(s.duration.unwrap_or(0))}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "artist-grid", class: if offline_now { "offline" },
+                            for (idx, alb) in visible_albums.into_iter().enumerate() {
+                                AlbumCard {
+                                    key: "{alb.id}",
+                                    index: idx,
+                                    overlays: hovered.read().as_ref() == Some(&alb.id)
+                                        || focused.read().as_ref() == Some(&alb.id),
+                                    hovered,
+                                    focused,
+                                    id: alb.id.clone(),
+                                    name: alb.name.clone(),
+                                    credits: if show_credits { artist::album_credits(alb) } else { Vec::new() },
+                                    year: if show_credits { None } else { album::year(alb) },
+                                    release_kind: if show_kind { artist::Group::of(alb).card_kind() } else { None },
+                                    cover: alb.cover_art.clone(),
+                                    starred: starred.albums.contains(&alb.id),
+                                    saved: saved.contains(&alb.id),
+                                }
                             }
                         }
                     }

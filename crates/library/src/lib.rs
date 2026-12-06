@@ -401,6 +401,14 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// A track remixed by an artist, paired with its parent album for context
+/// (release date, genres, cover art, album navigation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemixedTrack {
+    pub song: Song,
+    pub album: Album,
+}
+
 impl Store {
     /// Opens (creating if needed) the library in `dir`, caching covers in
     /// `cache_dir`.
@@ -493,24 +501,31 @@ impl Store {
         Ok(Some(ArtistWithAlbums { artist, album }))
     }
 
-    /// Synthesizes an artist from their saved albums when the `artist` table
-    /// hasn't been synced yet (e.g. offline right after upgrading the schema).
+    /// Synthesizes an artist from saved albums or track credits when the
+    /// `artist` table doesn't have them (e.g. offline before sync, or a
+    /// remixer / featured artist with no own albums).
     pub fn artist_from_albums(&self, id: &str) -> Result<Option<ArtistWithAlbums>> {
         let db = self.db();
         let album = Self::albums_by_artist(&db, id)?;
-        if album.is_empty() {
-            return Ok(None);
-        }
-        let name = album
-            .iter()
-            .find_map(|a| {
-                a.artists
-                    .iter()
-                    .find(|ar| ar.id == id)
-                    .map(|ar| ar.name.clone())
-                    .or_else(|| (a.artist_id.as_deref() == Some(id)).then(|| a.artist.clone())?)
-            })
-            .unwrap_or_else(|| id.to_owned());
+        let name = if !album.is_empty() {
+            album
+                .iter()
+                .find_map(|a| {
+                    a.artists
+                        .iter()
+                        .find(|ar| ar.id == id)
+                        .map(|ar| ar.name.clone())
+                        .or_else(|| {
+                            (a.artist_id.as_deref() == Some(id)).then(|| a.artist.clone())?
+                        })
+                })
+                .unwrap_or_else(|| id.to_owned())
+        } else {
+            let Some(name) = Self::artist_name_from_songs(&db, id)? else {
+                return Ok(None);
+            };
+            name
+        };
         let artist = Artist {
             id: id.to_owned(),
             name,
@@ -519,6 +534,46 @@ impl Store {
             starred: None,
         };
         Ok(Some(ArtistWithAlbums { artist, album }))
+    }
+
+    fn artist_name_from_songs(db: &Connection, artist_id: &str) -> Result<Option<String>> {
+        let name: Option<String> = db
+            .query_row(
+                "SELECT json_extract(c.value, '$.artist.name')
+                 FROM song, json_each(song.json, '$.contributors') AS c
+                 WHERE json_extract(c.value, '$.artist.id') = ?1
+                 LIMIT 1",
+                [artist_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(name) = name.filter(|s| !s.is_empty()) {
+            return Ok(Some(name));
+        }
+        let name: Option<String> = db
+            .query_row(
+                "SELECT json_extract(a.value, '$.name')
+                 FROM song, json_each(song.json, '$.artists') AS a
+                 WHERE json_extract(a.value, '$.id') = ?1
+                 LIMIT 1",
+                [artist_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(name) = name.filter(|s| !s.is_empty()) {
+            return Ok(Some(name));
+        }
+        let name: Option<String> = db
+            .query_row(
+                "SELECT json_extract(song.json, '$.artist')
+                 FROM song
+                 WHERE json_extract(song.json, '$.artistId') = ?1
+                 LIMIT 1",
+                [artist_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(name.filter(|s| !s.is_empty()))
     }
 
     fn albums_by_artist(db: &Connection, artist_id: &str) -> Result<Vec<Album>> {
@@ -539,7 +594,7 @@ impl Store {
 
     /// Albums where `artist_id` is credited on at least one track (as `artistId`
     /// or in `artists`), excluding albums where they are already an album artist
-    /// or credited as a remixer on the album.
+    /// and excluding tracks where they are credited as a remixer.
     pub fn artist_appearances(&self, artist_id: &str) -> Result<Vec<Album>> {
         let db = self.db();
         let mut stmt = db.prepare(
@@ -558,10 +613,8 @@ impl Store {
                  WHERE json_extract(value, '$.id') = ?1
              )
              AND NOT EXISTS (
-                 SELECT 1 FROM song AS s2
-                 JOIN json_each(s2.json, '$.contributors') AS c
-                 WHERE s2.album_id = album.id
-                   AND lower(json_extract(c.value, '$.role')) = 'remixer'
+                 SELECT 1 FROM json_each(song.json, '$.contributors') AS c
+                 WHERE lower(json_extract(c.value, '$.role')) = 'remixer'
                    AND json_extract(c.value, '$.artist.id') = ?1
              )",
         )?;
@@ -572,13 +625,13 @@ impl Store {
         Ok(out)
     }
 
-    /// Albums by other artists where `artist_id` is credited as a `remixer`
-    /// contributor on at least one track.
-    pub fn artist_remixes(&self, artist_id: &str) -> Result<Vec<Album>> {
+    /// Tracks on albums by other artists where `artist_id` is credited as a
+    /// `remixer` contributor, paired with their parent album.
+    pub fn artist_remixed_tracks(&self, artist_id: &str) -> Result<Vec<RemixedTrack>> {
         let db = self.db();
         let mut stmt = db.prepare(
-            "SELECT DISTINCT album.json FROM album
-             JOIN song ON song.album_id = album.id
+            "SELECT song.json, album.json FROM song
+             JOIN album ON album.id = song.album_id
              WHERE EXISTS (
                  SELECT 1 FROM json_each(song.json, '$.contributors')
                  WHERE lower(json_extract(value, '$.role')) = 'remixer'
@@ -588,13 +641,45 @@ impl Store {
              AND NOT EXISTS (
                  SELECT 1 FROM json_each(album.json, '$.artists')
                  WHERE json_extract(value, '$.id') = ?1
-             )",
+             )
+             ORDER BY song.album_id, song.pos",
         )?;
         let mut out = Vec::new();
-        for json in stmt.query_map([artist_id], |r| r.get::<_, String>(0))? {
-            out.push(serde_json::from_str(&json?)?);
+        for row in stmt.query_map([artist_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (song_json, album_json) = row?;
+            out.push(RemixedTrack {
+                song: serde_json::from_str(&song_json)?,
+                album: serde_json::from_str(&album_json)?,
+            });
         }
         Ok(out)
+    }
+
+    /// Lowercased remixer names per album, for searching the album grid by
+    /// remixer. Only albums with at least one `remixer` contributor are present.
+    pub fn album_remixers(&self) -> Result<HashMap<String, String>> {
+        let db = self.db();
+        let mut stmt = db.prepare(
+            "SELECT song.album_id, json_extract(c.value, '$.artist.name')
+             FROM song, json_each(song.json, '$.contributors') AS c
+             WHERE lower(json_extract(c.value, '$.role')) = 'remixer'
+               AND json_extract(c.value, '$.artist.name') IS NOT NULL",
+        )?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (album_id, name) = row?;
+            let lower = name.to_lowercase();
+            let entry = map.entry(album_id).or_default();
+            if !entry.contains(&lower) {
+                entry.push(lower);
+            }
+        }
+        Ok(map
+            .into_iter()
+            .map(|(id, names)| (id, names.join(" ")))
+            .collect())
     }
 
     /// Saves an artist and any of their albums not yet in the library; stars
@@ -1461,10 +1546,63 @@ mod tests {
         }))
         .unwrap();
         store.save_album(&remix_album).unwrap();
-        let remixes = store.artist_remixes("ar-dana").unwrap();
+        let remixes = store.artist_remixed_tracks("ar-dana").unwrap();
         assert_eq!(remixes.len(), 1);
-        assert_eq!(remixes[0].id, "al-remix");
+        assert_eq!(remixes[0].song.id, "s3");
+        assert_eq!(remixes[0].album.id, "al-remix");
         assert!(store.artist_appearances("ar-dana").unwrap().is_empty());
+
+        // Remix-only artist (0 own albums) can still be synthesized offline.
+        let dana = store.artist_from_albums("ar-dana").unwrap().unwrap();
+        assert_eq!(dana.artist.name, "Dana");
+        assert!(dana.album.is_empty());
+
+        // Remixer search index maps albums to their lowercased remixer names.
+        let remixers = store.album_remixers().unwrap();
+        assert_eq!(remixers.get("al-remix").map(String::as_str), Some("dana"));
+        assert!(!remixers.contains_key("al-collab"));
+
+        // If an artist is a guest on one track and a remixer on a different track
+        // of the same album, the album still shows up in appearances.
+        let mixed_album: AlbumWithSongs = serde_json::from_value(serde_json::json!({
+            "id": "al-mixed",
+            "name": "Mixed LP",
+            "artist": "Charlie",
+            "artistId": "ar-charlie",
+            "artists": [{ "id": "ar-charlie", "name": "Charlie" }],
+            "songCount": 2,
+            "song": [
+                {
+                    "id": "s4",
+                    "title": "Vocal Feature",
+                    "albumId": "al-mixed",
+                    "artist": "Charlie feat. Dana",
+                    "artistId": "ar-charlie",
+                    "artists": [
+                        { "id": "ar-charlie", "name": "Charlie" },
+                        { "id": "ar-dana", "name": "Dana" }
+                    ]
+                },
+                {
+                    "id": "s5",
+                    "title": "Bonus (Dana remix)",
+                    "albumId": "al-mixed",
+                    "artist": "Charlie",
+                    "artistId": "ar-charlie",
+                    "artists": [{ "id": "ar-charlie", "name": "Charlie" }],
+                    "contributors": [{
+                        "role": "remixer",
+                        "artist": { "id": "ar-dana", "name": "Dana" }
+                    }]
+                }
+            ]
+        }))
+        .unwrap();
+        store.save_album(&mixed_album).unwrap();
+        assert_eq!(store.artist_remixed_tracks("ar-dana").unwrap().len(), 2);
+        let dana_appearances = store.artist_appearances("ar-dana").unwrap();
+        assert_eq!(dana_appearances.len(), 1);
+        assert_eq!(dana_appearances[0].id, "al-mixed");
 
         std::fs::remove_dir_all(dir).unwrap();
     }

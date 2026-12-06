@@ -3,8 +3,9 @@
 //! plus summary facts and top genres.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use library::RemixedTrack;
 use subsonic::{Album, ArtistRef, Song};
 
 use crate::album;
@@ -36,6 +37,37 @@ fn find_ci(haystack: &str, needle: &str) -> Option<(usize, usize)> {
         if matched {
             let byte_start = indices[start].0;
             let (last_idx, last_ch) = indices[start + needle_chars.len() - 1];
+            return Some((byte_start, last_idx + last_ch.len_utf8()));
+        }
+    }
+    None
+}
+
+/// Case-insensitive whole-word search returning the `(start, end)` byte range
+/// in `haystack`. Ensures matched remixer names aren't substrings of another word.
+fn find_ci_word(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle.to_lowercase().chars().collect();
+    let indices: Vec<(usize, char)> = haystack.char_indices().collect();
+    if indices.len() < needle_chars.len() {
+        return None;
+    }
+    for start in 0..=indices.len() - needle_chars.len() {
+        let before_ok = start == 0 || !indices[start - 1].1.is_alphanumeric();
+        let after_idx = start + needle_chars.len();
+        let after_ok = after_idx == indices.len() || !indices[after_idx].1.is_alphanumeric();
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let matched = needle_chars.iter().enumerate().all(|(offset, &nc)| {
+            let mut lower = indices[start + offset].1.to_lowercase();
+            lower.next() == Some(nc) && lower.next().is_none()
+        });
+        if matched {
+            let byte_start = indices[start].0;
+            let (last_idx, last_ch) = indices[after_idx - 1];
             return Some((byte_start, last_idx + last_ch.len_utf8()));
         }
     }
@@ -152,15 +184,21 @@ pub fn guest_credits(song: &Song, album: &Album) -> Option<Vec<CreditPart>> {
     Some(credits(Some(&guest_text), None, None, &guest_refs))
 }
 
-/// Credited remixers on a song (from OpenSubsonic `contributors` with role
-/// `"remixer"`), formatted as `"remix by …"` with clickable artist links.
-pub fn remixer_credits(song: &Song) -> Option<Vec<CreditPart>> {
+/// Deduplicated `remixer` contributors on a song.
+pub fn remixer_refs(song: &Song) -> Vec<ArtistRef> {
     let mut remixers: Vec<ArtistRef> = Vec::new();
     for c in &song.contributors {
         if c.role.eq_ignore_ascii_case("remixer") && !remixers.iter().any(|r| r.id == c.artist.id) {
             remixers.push(c.artist.clone());
         }
     }
+    remixers
+}
+
+/// Credited remixers on a song (from OpenSubsonic `contributors` with role
+/// `"remixer"`), formatted as `"remix by …"` with clickable artist links.
+pub fn remixer_credits(song: &Song) -> Option<Vec<CreditPart>> {
+    let remixers = remixer_refs(song);
     if remixers.is_empty() {
         return None;
     }
@@ -169,10 +207,83 @@ pub fn remixer_credits(song: &Song) -> Option<Vec<CreditPart>> {
     Some(parts)
 }
 
-/// Sorts auxiliary album lists ("Remixed", "Appears on") newest first.
+/// Splits a song title so any `remixer` contributor already named in the title
+/// (e.g. `"C O S M (Daniel Avery remix)"`) becomes a clickable artist link in
+/// place, avoiding a duplicate `"remix by …"` suffix. Any remixer not named in
+/// the title is returned as `"remix by …"` in the second element.
+pub fn title_with_remixers(song: &Song) -> (Vec<CreditPart>, Option<Vec<CreditPart>>) {
+    let remixers = remixer_refs(song);
+    if remixers.is_empty() {
+        return (vec![CreditPart::Text(song.title.clone())], None);
+    }
+    let mut spans: Vec<(usize, usize, &ArtistRef)> = Vec::new();
+    let mut unmatched: Vec<ArtistRef> = Vec::new();
+    for r in &remixers {
+        if let Some((start, end)) = find_ci_word(&song.title, &r.name)
+            && !spans.iter().any(|&(s, e, _)| start < e && end > s)
+        {
+            spans.push((start, end, r));
+        } else {
+            unmatched.push(r.clone());
+        }
+    }
+    let title_parts = if spans.is_empty() {
+        vec![CreditPart::Text(song.title.clone())]
+    } else {
+        spans.sort_by_key(|&(start, _, _)| start);
+        let mut parts = Vec::with_capacity(spans.len() * 2 + 1);
+        let mut cursor = 0;
+        for (start, end, r) in spans {
+            if start > cursor {
+                parts.push(CreditPart::Text(song.title[cursor..start].to_owned()));
+            }
+            parts.push(CreditPart::Artist {
+                id: r.id.clone(),
+                name: song.title[start..end].to_owned(),
+            });
+            cursor = end;
+        }
+        if cursor < song.title.len() {
+            parts.push(CreditPart::Text(song.title[cursor..].to_owned()));
+        }
+        parts
+    };
+    let extra = if unmatched.is_empty() {
+        None
+    } else {
+        let mut parts = vec![CreditPart::Text("remix by ".to_owned())];
+        parts.extend(credits(None, None, None, &unmatched));
+        Some(parts)
+    };
+    (title_parts, extra)
+}
+
+/// Sorts auxiliary album lists ("Appears on") newest first.
 pub fn sort_appearances(albums: &[Album]) -> Vec<&Album> {
     let mut list: Vec<&Album> = albums.iter().collect();
     list.sort_by(|a, b| newest_first(a, b));
+    list
+}
+
+/// Sorts tracks remixed by an artist newest first by parent album, then track order.
+pub fn sort_remixed_tracks(tracks: &[RemixedTrack]) -> Vec<&RemixedTrack> {
+    let mut list: Vec<&RemixedTrack> = tracks.iter().collect();
+    list.sort_by(|a, b| {
+        newest_first(&a.album, &b.album)
+            .then_with(|| a.album.id.cmp(&b.album.id))
+            .then_with(|| {
+                (
+                    a.song.disc_number.unwrap_or(1),
+                    a.song.track.unwrap_or(0),
+                    a.song.title.to_lowercase(),
+                )
+                    .cmp(&(
+                        b.song.disc_number.unwrap_or(1),
+                        b.song.track.unwrap_or(0),
+                        b.song.title.to_lowercase(),
+                    ))
+            })
+    });
     list
 }
 
@@ -383,6 +494,35 @@ pub fn summary(albums: &[Album]) -> String {
         "{releases} · {tracks} {track_label} · {}",
         album::length(duration, tracks)
     )
+}
+
+/// "5 remixes · 28 min" (for remix-only artists with no own releases).
+pub fn remixes_summary(tracks: &[RemixedTrack]) -> String {
+    let n = tracks.len();
+    let label = if n == 1 {
+        "1 remix".to_owned()
+    } else {
+        format!("{n} remixes")
+    };
+    let duration: u32 = tracks
+        .iter()
+        .map(|t| t.song.duration.unwrap_or(0))
+        .fold(0u32, u32::saturating_add);
+    if duration == 0 {
+        return label;
+    }
+    format!("{label} · {}", album::length(duration, n as u32))
+}
+
+/// Up to `limit` genres from the unique parent albums of `tracks`.
+pub fn genres_from_remixes(tracks: &[RemixedTrack], limit: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let albums: Vec<Album> = tracks
+        .iter()
+        .filter(|t| seen.insert(t.album.id.as_str()))
+        .map(|t| t.album.clone())
+        .collect();
+    genres(&albums, limit)
 }
 
 /// Up to `limit` genres across `albums`, most common first (case-insensitive).
@@ -608,6 +748,82 @@ mod tests {
                     name: "Daniel Avery".into(),
                 },
             ])
+        );
+        // When the remixer is already named in the title, link in place with no suffix.
+        assert_eq!(
+            title_with_remixers(&song),
+            (
+                vec![
+                    CreditPart::Text("C O S M (".into()),
+                    CreditPart::Artist {
+                        id: "r1".into(),
+                        name: "Daniel Avery".into(),
+                    },
+                    CreditPart::Text(" remix)".into()),
+                ],
+                None,
+            )
+        );
+        // When not named in the title (or only a substring of another word), keep the suffix.
+        let unmentioned: Song = serde_json::from_value(json!({
+            "id": "s2",
+            "title": "Track (Club Mix)",
+            "contributors": [
+                { "role": "remixer", "artist": { "id": "r2", "name": "Mix" } },
+                { "role": "remixer", "artist": { "id": "r3", "name": "Clu" } },
+                { "role": "remixer", "artist": { "id": "r4", "name": "Burial" } }
+            ]
+        }))
+        .unwrap();
+        let (title_parts, extra) = title_with_remixers(&unmentioned);
+        assert_eq!(
+            title_parts,
+            vec![
+                CreditPart::Text("Track (Club ".into()),
+                CreditPart::Artist {
+                    id: "r2".into(),
+                    name: "Mix".into(),
+                },
+                CreditPart::Text(")".into()),
+            ]
+        );
+        assert_eq!(
+            extra,
+            Some(vec![
+                CreditPart::Text("remix by ".into()),
+                CreditPart::Artist {
+                    id: "r3".into(),
+                    name: "Clu".into(),
+                },
+                CreditPart::Text(", ".into()),
+                CreditPart::Artist {
+                    id: "r4".into(),
+                    name: "Burial".into(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn summarizes_remix_only_artists() {
+        let alb = make_album("Orig", Some(2023), &["album"], &["Techno"]);
+        let make = |id: &str, dur: u32| RemixedTrack {
+            song: serde_json::from_value(json!({
+                "id": id,
+                "title": id,
+                "duration": dur,
+            }))
+            .unwrap(),
+            album: alb.clone(),
+        };
+        assert_eq!(remixes_summary(&[make("s1", 252)]), "1 remix · 4:12");
+        assert_eq!(
+            remixes_summary(&[make("s1", 360), make("s2", 360)]),
+            "2 remixes · 12 min"
+        );
+        assert_eq!(
+            genres_from_remixes(&[make("s1", 200), make("s2", 200)], 5),
+            ["Techno"]
         );
     }
 }

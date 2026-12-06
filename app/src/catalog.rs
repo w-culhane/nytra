@@ -3,7 +3,7 @@
 //! library.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -245,13 +245,14 @@ fn released(album: &Album) -> Option<(u32, u32, u32)> {
 }
 
 /// Indices into `albums` in display order: those matching every word of `query`
-/// (in name or artist), and with `only`, among those, in `order`. Ties go by
-/// name, A–Z.
+/// (in name, artist, or remixer credits when `remixers` is given), and with
+/// `only`, among those, in `order`. Ties go by name, A–Z.
 pub fn arrange(
     albums: &[Album],
     order: SortOrder,
     query: &str,
     only: Option<&HashSet<String>>,
+    remixers: Option<&HashMap<String, String>>,
 ) -> Vec<usize> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut shown: Vec<usize> = (0..albums.len())
@@ -261,7 +262,17 @@ pub fn arrange(
                 return true;
             }
             let a = &albums[i];
-            let hay = format!("{} {}", a.name, a.artist.as_deref().unwrap_or("")).to_lowercase();
+            let remixer = remixers
+                .and_then(|m| m.get(&a.id))
+                .map(String::as_str)
+                .unwrap_or("");
+            let hay = format!(
+                "{} {} {}",
+                a.name,
+                a.artist.as_deref().unwrap_or(""),
+                remixer
+            )
+            .to_lowercase();
             terms.iter().all(|t| hay.contains(t.as_str()))
         })
         .collect();
@@ -339,7 +350,7 @@ mod tests {
             album("epsilon", "Abe", Some("2022-01-01T00:00:00Z"), Some(1980)),
         ];
         let names = |by: Sort, reversed: bool| {
-            arrange(&albums, SortOrder { by, reversed }, "", None)
+            arrange(&albums, SortOrder { by, reversed }, "", None, None)
                 .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()
@@ -381,8 +392,8 @@ mod tests {
         assert!(SortOrder::from(Sort::Added).descending());
         assert!(!SortOrder::from(Sort::Name).descending());
 
-        // Every word must match, in name or artist, ignoring case.
-        let found = arrange(&albums, Sort::Name.into(), "polish al", None);
+        // Every word must match, in name, artist, or remixer, ignoring case.
+        let found = arrange(&albums, Sort::Name.into(), "polish al", None, None);
         assert_eq!(
             found
                 .iter()
@@ -390,13 +401,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Alpha"]
         );
-        assert!(arrange(&albums, Sort::Name.into(), "nothing", None).is_empty());
+        assert!(arrange(&albums, Sort::Name.into(), "nothing", None, None).is_empty());
+
+        let remixers = HashMap::from([("beta".to_owned(), "daniel avery".to_owned())]);
+        let by_remixer = arrange(&albums, Sort::Name.into(), "avery", None, Some(&remixers));
+        assert_eq!(
+            by_remixer
+                .iter()
+                .map(|&i| albums[i].name.as_str())
+                .collect::<Vec<_>>(),
+            ["beta"]
+        );
 
         // Only favourites, searched and sorted as before.
         let favourites =
             HashSet::from(["gamma".to_owned(), "delta".to_owned(), "Alpha".to_owned()]);
         let only = |query: &str| {
-            arrange(&albums, Sort::Name.into(), query, Some(&favourites))
+            arrange(&albums, Sort::Name.into(), query, Some(&favourites), None)
                 .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()
@@ -441,7 +462,7 @@ mod tests {
             album("Bare", "Abe", None, Some(2010)),
         ];
         let names = |by: Sort, reversed: bool| {
-            arrange(&albums, SortOrder { by, reversed }, "", None)
+            arrange(&albums, SortOrder { by, reversed }, "", None, None)
                 .iter()
                 .map(|&i| albums[i].name.as_str())
                 .collect::<Vec<_>>()

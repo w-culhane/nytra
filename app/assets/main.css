@@ -23,10 +23,11 @@
   --depressed-highlight: rgb(255 255 255 / .12);
   --backdrop: .7;       /* album page's blurred cover: opacity, */
   --backdrop-brightness: .6; /* and brightness, darker in dark mode */
-  /* Release types: Album, EP, Single, Compilation, Soundtrack. */
+  /* Release types: Album, EP, Single, Remix, Compilation, Soundtrack. */
   --type-album: #74a8ff;
   --type-ep: #5fd39a;
   --type-single: #f2b45a;
+  --type-remix: #f07aa6;
   --type-compilation: #c795f5;
   --type-soundtrack: #4fcfd6;
 
@@ -69,6 +70,7 @@
   --type-album: #1f5fd1;
   --type-ep: #12804a;
   --type-single: #a8630a;
+  --type-remix: #b8326a;
   --type-compilation: #7d3cc4;
   --type-soundtrack: #0e7f87;
   color-scheme: light;
@@ -513,6 +515,7 @@ input:focus-visible { outline: none; }
 .release-type.album { --type: var(--type-album); }
 .release-type.ep { --type: var(--type-ep); }
 .release-type.single { --type: var(--type-single); }
+.release-type.remix { --type: var(--type-remix); }
 .release-type.compilation { --type: var(--type-compilation); }
 .release-type.soundtrack { --type: var(--type-soundtrack); }
 .album-info h1 { font-size: 28px; font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
@@ -523,6 +526,9 @@ input:focus-visible { outline: none; }
 .row-artist { height: auto; padding: 0; background: transparent; color: inherit;
   font-size: inherit; font-weight: inherit; display: inline; }
 .row-artist:hover:not(:disabled) { color: var(--text); text-decoration: underline; background: transparent; }
+.title-artist { height: auto; padding: 0; background: transparent; color: inherit;
+  font-size: inherit; font-weight: inherit; display: inline; }
+.title-artist:hover:not(:disabled) { text-decoration: underline; background: transparent; }
 
 /* ---- Artist page ------------------------------------------------------- */
 .artist-page { display: flex; flex-direction: column; gap: 20px; padding-bottom: 16px;
@@ -554,8 +560,24 @@ input:focus-visible { outline: none; }
 .card-kind.album { color: var(--type-album); }
 .card-kind.ep { color: var(--type-ep); }
 .card-kind.single { color: var(--type-single); }
+.card-kind.remix { color: var(--type-remix); }
 .card-kind.compilation { color: var(--type-compilation); }
 .card-kind.soundtrack { color: var(--type-soundtrack); }
+.artist-remixes { background: color-mix(in srgb, var(--panel) 72%, transparent); }
+.remix-tracks col.art-col { width: 48px; }
+.remix-tracks col.artist { width: 22%; }
+.remix-tracks col.album-col { width: 26%; }
+.remix-tracks td { height: 44px; }
+.remix-tracks td.art-cell { padding: 4px 4px 4px 8px; }
+.remix-art { display: grid; width: 36px; height: 36px; }
+.remix-art > * { grid-area: 1 / 1; }
+.remix-art .cover { width: 36px; height: 36px; }
+.remix-row-play { visibility: hidden; width: 36px; height: 36px; padding: 0;
+  border-radius: var(--r-control); background: rgb(0 0 0 / .55); color: #fff; }
+.remix-row-play .icon { width: 15px; height: 15px; fill: currentColor; margin-left: 1px; }
+.remix-tracks tr:hover .remix-row-play,
+.remix-row-play:focus-visible { visibility: visible; }
+.remix-year { opacity: .7; font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) {
   .artist-header { flex-direction: column; align-items: flex-start; gap: 16px; }
   .artist-art { width: 120px; }
@@ -738,6 +760,7 @@ input:focus-visible { outline: none; }
 .np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
 .np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
 .np-view-artist { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-view-remixer { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .np-view-artist-link { height: auto; padding: 0; background: transparent; display: inline;
   color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
 .np-view-artist-link:hover:not(:disabled) { text-decoration: underline; background: transparent; }
