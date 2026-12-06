@@ -262,17 +262,28 @@
     }, 30);
     setTimeout(() => { if (!seen) clearInterval(watch); }, 2000);
   };
-  // Selects queue entry `id` once the list has it at index `at` (-1: anywhere),
-  // after a move or a removal re-renders it.
+  // Selects queue entry `id` once the list has it at queue index `at` (-1:
+  // anywhere), after a move or a removal re-renders it. The list renders a
+  // window of rows, and re-rendering can move a row's node, which drops its
+  // focus: for a moment after, focus lost that way is given back.
   keys.focusEntry = (id, at) => {
-    const seq = ++focusSeq;
-    let tries = 0;
+    let seq = ++focusSeq;
+    let tries = 0, held = 0;
     const attempt = () => {
       if (seq !== focusSeq) return;
-      const rows = [...document.querySelectorAll(SONG)];
-      const i = rows.findIndex(r => Number(r.dataset.entry) === id);
-      if (i >= 0 && (at < 0 || i === at)) select(rows[i]);
-      else if (tries++ < 30) setTimeout(attempt, 16);
+      const row = [...document.querySelectorAll(SONG)].find(r => Number(r.dataset.entry) === id);
+      if (!row || (at >= 0 && Number(row.dataset.index) !== at)) {
+        if (tries++ < 30) setTimeout(attempt, 16);
+        return;
+      }
+      const now = document.activeElement;
+      if (now !== row) {
+        // Once selected, something else taking focus is left with it.
+        if (held && now && now !== document.body) return;
+        select(row);
+        seq = focusSeq;
+      }
+      if (held++ < 40) setTimeout(attempt, 16);
     };
     attempt();
   };

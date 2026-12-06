@@ -977,6 +977,8 @@ fn QueueRow(
     rsx! {
         li { class: "queue-row {class} {mark}",
             "data-entry": "{id}",
+            // Its place in the queue, not among the rows rendered (keys.js).
+            "data-index": "{index}",
             // Selectable from the keyboard (keys.rs), not a Tab stop.
             tabindex: "-1",
             onmounted: move |e| async move {
