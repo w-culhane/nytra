@@ -131,4 +131,117 @@
   document.addEventListener('focusout', event => {
     if (event.target?.closest?.('.np-tl-seg')) hideTip();
   });
+
+  // The title's one line. One that fits stays put. One too long for it rests
+  // at its start, faded at the edge, and slides to its end and back: once for
+  // each song, after a pause, and again when pointed at.
+  const FADE = 28;      // .np-view-title-clip's --np-title-fade: the end clears it
+  const SPEED = 45;     // px a second
+  const WAIT = 2000, HOVER_WAIT = 350, HOLD = 1600;
+  let clip = null, text = null, sizes = null, anim = null, timer = 0, hovered = false, shift = 0;
+
+  const still = () => window.__npTitleStill
+    || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = 0;
+    const a = anim;
+    anim = null;
+    a?.cancel();
+    clip?.classList.remove('moving');
+    if (text) text.style.transform = '';
+  };
+  const measure = () => {
+    if (!clip?.isConnected) return 0;
+    const over = text.getBoundingClientRect().width - clip.clientWidth
+      + parseFloat(getComputedStyle(clip).paddingLeft) * 2;
+    shift = over > 1 ? Math.ceil(over) + FADE : 0;
+    clip.classList.toggle('overflows', shift > 0);
+    // The whole title on hover, for one that's cut short.
+    if (shift) clip.title = text.textContent;
+    else clip.removeAttribute('title');
+    return shift;
+  };
+  const slide = () => {
+    timer = 0;
+    if (!measure() || still()) return;
+    const move = shift / SPEED * 1000, total = move * 2 + HOLD;
+    const end = `translateX(${-shift}px)`, easing = 'ease-in-out';
+    clip.classList.add('moving');
+    const a = anim = text.animate([
+      { transform: 'translateX(0)', easing, offset: 0 },
+      { transform: end, offset: move / total },
+      { transform: end, easing, offset: (move + HOLD) / total },
+      { transform: 'translateX(0)', offset: 1 },
+    ], { duration: total });
+    a.onfinish = () => {
+      if (anim !== a) return;
+      anim = null;
+      clip?.classList.remove('moving');
+    };
+  };
+  const run = (wait, byHover = false) => {
+    if (anim || timer || !measure() || still()) return;
+    hovered = byHover;
+    timer = setTimeout(slide, wait);
+  };
+  const resized = () => {
+    const was = shift;
+    if (measure() !== was && (anim || timer)) {
+      stop();
+      run(WAIT);
+    }
+  };
+  // Called for each song shown (app/src/now_playing.rs), once it's drawn.
+  const sync = () => requestAnimationFrame(() => {
+    stop();
+    const next = document.querySelector('.np-view-title-clip');
+    if (next !== clip) {
+      sizes?.disconnect();
+      clip = next;
+      text = clip?.querySelector('.np-view-title-text') ?? null;
+      if (clip && text) {
+        sizes = new ResizeObserver(resized);
+        sizes.observe(clip);
+        sizes.observe(text);
+      } else {
+        clip = text = null;
+      }
+    }
+    if (clip) run(WAIT);
+  });
+  window.__npTitle = { sync };
+
+  const titleLink = '.np-view-title-text .np-view-artist-link';
+  document.addEventListener('pointerover', event => {
+    if (event.pointerType !== 'mouse' || !clip) return;
+    // A name in the title holds still under the pointer, to be clicked.
+    if (event.target.closest?.(titleLink)) anim?.pause();
+    else if (clip.contains(event.target) && !clip.contains(event.relatedTarget)) run(HOVER_WAIT, true);
+  });
+  document.addEventListener('pointerout', event => {
+    if (!clip || !clip.contains(event.target)) return;
+    if (event.target.closest?.(titleLink) && anim?.playState === 'paused') anim.play();
+    // Passed over, and gone before it set off: it stays put.
+    if (!clip.contains(event.relatedTarget) && timer && hovered) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+  });
+  // A name reached with the keyboard is brought into view, and stays there.
+  document.addEventListener('focusin', event => {
+    const link = event.target?.closest?.(titleLink);
+    if (!link || !clip?.contains(link) || !measure()) return;
+    stop();
+    const hidden = link.getBoundingClientRect().right - text.getBoundingClientRect().left
+      + FADE - clip.clientWidth;
+    const x = Math.max(0, Math.min(shift, Math.ceil(hidden)));
+    if (x > 0) {
+      text.style.transform = `translateX(${-x}px)`;
+      clip.classList.add('moving');
+    }
+  });
+  document.addEventListener('focusout', event => {
+    if (event.target?.closest?.(titleLink) && !anim) stop();
+  });
 })();

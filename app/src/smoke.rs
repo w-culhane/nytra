@@ -2161,6 +2161,55 @@ async fn now_playing_view() -> Result<(), String> {
     )
     .await?;
     shot("04i-now-playing").await?;
+    // The title keeps to one line, the heart beside it, however long it is:
+    // with too little room it's cut short with its whole text on hover, and
+    // slides along when pointed at.
+    let one_line = eval::<bool>(
+        "const h = document.querySelector('.np-view-title'); \
+         const heart = h.querySelector('.np-view-favourite').getBoundingClientRect(); \
+         const clip = h.querySelector('.np-view-title-clip'); \
+         const c = clip.getBoundingClientRect(); \
+         const ok = c.height < parseFloat(getComputedStyle(h).fontSize) * 1.5 \
+             && heart.left >= c.right - 1 && heart.top < c.bottom && heart.bottom > c.top; \
+         clip.style.maxWidth = '90px'; \
+         return ok;",
+    )
+    .await?;
+    if !one_line {
+        return Err("the title isn't one line with the heart beside it".into());
+    }
+    wait_for(
+        "a title too long for its line cut short",
+        &format!(
+            "document.querySelector('.np-view-title-clip.overflows')?.title === {:?}",
+            song.title
+        ),
+    )
+    .await?;
+    eval::<bool>(
+        "document.querySelector('.np-view-title-text').dispatchEvent(\
+            new PointerEvent('pointerover', { pointerType: 'mouse', bubbles: true })); \
+         return true;",
+    )
+    .await?;
+    wait_for(
+        "the title sliding along its line",
+        "document.querySelector('.np-view-title-clip.moving .np-view-title-text')\
+            ?.getAnimations().length === 1",
+    )
+    .await?;
+    shot("04i2-title-sliding").await?;
+    eval::<bool>(
+        "document.querySelector('.np-view-title-clip').style.maxWidth = ''; \
+         window.__npTitle.sync(); return true;",
+    )
+    .await?;
+    wait_for(
+        "the title back at rest",
+        "!document.querySelector('.np-view-title-clip.moving') \
+            && document.querySelector('.np-view-title-text').getAnimations().length === 0",
+    )
+    .await?;
     // A long queue's up next scrolls in its own list; the view stays put.
     if expected.len() > 12 {
         let [list, view] = eval::<[f64; 2]>(

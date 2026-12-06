@@ -850,14 +850,24 @@ input:focus-visible { outline: none; }
   gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
 .np-view-details { flex: none; display: flex; flex-direction: column; gap: 14px; grid-row: 2; }
 .np-view-song { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.np-view-title { font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.26;
-  overflow-wrap: anywhere; }
-.np-view-title.long { font-size: clamp(21px, 2.5vw, 30px); }
-.np-view-title.longer { font-size: clamp(18px, 1.9vw, 23px); }
+/* The title keeps to one line, the heart after it. One too long for the line
+   fades out at its edge and slides to its end and back (app/assets/now-playing.js). */
+.np-view-title { display: flex; align-items: center; gap: 0.25em; min-width: 0;
+  font-size: clamp(24px, 3.2vw, 38px); font-weight: 600; line-height: 1.26; }
+.np-view-title-clip { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap;
+  --np-title-fade: 28px; padding: 0 2px; margin: 0 -2px; }
+.np-view-title-clip.overflows {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--np-title-fade)), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--np-title-fade)), transparent); }
+.np-view-title-clip.overflows.moving {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16px,
+    #000 calc(100% - var(--np-title-fade)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 16px,
+    #000 calc(100% - var(--np-title-fade)), transparent); }
+.np-view-title-text { display: inline-block; vertical-align: top; }
 .np-view-artist { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Remixers the title doesn't name, after the artist. */
 .np-view-remixer::before { content: "·"; margin: 0 .4em; }
-/* A remixer's name in the title wraps with it. */
 .np-view-title .np-view-artist-link { cursor: pointer; border-radius: var(--r-control); }
 .np-view-artist-link { height: auto; padding: 0; background: transparent; display: inline;
   color: inherit; font-size: inherit; font-weight: inherit; text-align: left; }
@@ -1086,8 +1096,6 @@ kbd { font: inherit; }
 .row-favourite .icon { width: 15px; height: 15px; }
 .row-favourite:hover:not(:disabled) { color: var(--accent); }
 :is(.tracks tr:hover, .tracks tr:focus) .row-favourite, .row-favourite.starred { visibility: visible; }
-/* The now playing view: after the title's last word, never wrapped apart from it. */
-.np-view-title-end { white-space: nowrap; }
-.np-view-favourite { display: inline-flex; vertical-align: middle; margin: -0.12em 0 0 0.25em;
-  height: var(--control-h); }
+/* The now playing view: after the title, on its line. */
+.np-view-favourite { flex: none; display: inline-flex; height: var(--control-h); }
 .np-view-favourite .icon { width: 0.6em; height: 0.6em; min-width: 18px; min-height: 18px; }
