@@ -45,7 +45,7 @@ const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # Nytra can download this media again from the server.\n";
 /// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -350,7 +350,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 5);
+    if version < 6 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE INDEX IF NOT EXISTS song_starred
+                 ON song (json_extract(json, '$.starred'))
+                 WHERE json_extract(json, '$.starred') IS NOT NULL;
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+    }
+    debug_assert_eq!(SCHEMA_VERSION, 6);
     Ok(())
 }
 
