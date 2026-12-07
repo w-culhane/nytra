@@ -302,18 +302,18 @@ impl Drop for AbortOnDrop {
 /// `check_stop` is true and `shared.sync_stopped()` becomes true: then this
 /// returns `None`. Stopping mid-file leaves only a `.part` file, cleaned up
 /// when the library is next opened.
-async fn on_worker<T, F>(
+async fn on_worker<T, F, Fut>(
     shared: &Arc<Shared>,
     work: impl FnOnce(tokio::sync::mpsc::UnboundedSender<library::SyncProgress>) -> F,
-    mut on_progress: impl AsyncFnMut(library::SyncProgress),
+    mut on_progress: impl FnMut(library::SyncProgress) -> Fut,
     check_stop: bool,
 ) -> Option<library::Result<T>>
 where
     T: Send + 'static,
     F: Future<Output = library::Result<T>> + Send + 'static,
+    Fut: Future<Output = ()> + Send,
 {
-    let stopped = || check_stop && shared.sync_stopped();
-    if stopped() {
+    if check_stop && shared.sync_stopped() {
         return None;
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -327,7 +327,7 @@ where
             },
             _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if check_stop => {}
         }
-        if stopped() {
+        if check_stop && shared.sync_stopped() {
             return None;
         }
     }
@@ -343,48 +343,72 @@ where
 /// loading screen's progress before, if nothing is shown yet). Records whether
 /// the server could be reached. Returns `None` if stopped.
 pub async fn sync_metadata(
-    shared: &Arc<Shared>,
-    client: &Client,
+    shared: Arc<Shared>,
+    client: Client,
     store: Arc<library::Store>,
     check_stop: bool,
 ) -> Option<library::Result<library::MetadataReport>> {
     let showing = matches!(shared.catalog(), Catalog::Ready(_));
     shared.set_metadata_step(MetadataStep::Starting);
-    let covers = (client.clone(), store.clone());
-    let client = client.clone();
+    let covers_client = client.clone();
+    let covers_store = store.clone();
     let result = on_worker(
-        shared,
-        move |tx| async move {
-            store
-                .sync_metadata(&client, |p| {
-                    let _ = tx.send(p);
-                })
-                .await
+        &shared,
+        {
+            let client = client.clone();
+            let store = Arc::clone(&store);
+            move |tx| async move {
+                store
+                    .sync_metadata(&client, |p| {
+                        let _ = tx.send(p);
+                    })
+                    .await
+            }
         },
-        async |p| match p {
-            library::SyncProgress::Albums { done, total } if !showing => {
-                shared.set_catalog(Catalog::Loading {
-                    done,
-                    total: Some(total),
-                    covers: None,
-                });
-            }
-            library::SyncProgress::AlbumsListed(albums) => {
-                if !showing {
-                    first_covers(shared, &covers.0, &covers.1, &albums).await;
+        {
+            let shared = Arc::clone(&shared);
+            let covers_client = client.clone();
+            let covers_store = Arc::clone(&store);
+            move |p| {
+                let shared = Arc::clone(&shared);
+                let covers_client = covers_client.clone();
+                let covers_store = Arc::clone(&covers_store);
+                async move {
+                    match p {
+                        library::SyncProgress::Albums { done, total } if !showing => {
+                            shared.set_catalog(Catalog::Loading {
+                                done,
+                                total: Some(total),
+                                covers: None,
+                            });
+                        }
+                        library::SyncProgress::AlbumsListed(albums) => {
+                            if !showing {
+                                first_covers(
+                                    Arc::clone(&shared),
+                                    covers_client,
+                                    covers_store,
+                                    albums.clone(),
+                                )
+                                .await;
+                            }
+                            if crate::smoke::dir().is_some() && !showing {
+                                // Smoke runs only: libraries that load instantly would
+                                // otherwise leave nothing of the loading screen to capture.
+                                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                            }
+                            shared.set_catalog(Catalog::Ready(Arc::new(albums)));
+                        }
+                        library::SyncProgress::Songs { done, total } => {
+                            shared.set_metadata_step(MetadataStep::Songs { done, total });
+                        }
+                        library::SyncProgress::Saving => {
+                            shared.set_metadata_step(MetadataStep::Saving);
+                        }
+                        _ => {}
+                    }
                 }
-                if crate::smoke::dir().is_some() && !showing {
-                    // Smoke runs only: libraries that load instantly would
-                    // otherwise leave nothing of the loading screen to capture.
-                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                }
-                shared.set_catalog(Catalog::Ready(Arc::new(albums)));
             }
-            library::SyncProgress::Songs { done, total } => {
-                shared.set_metadata_step(MetadataStep::Songs { done, total });
-            }
-            library::SyncProgress::Saving => shared.set_metadata_step(MetadataStep::Saving),
-            _ => {}
         },
         check_stop,
     )
@@ -395,10 +419,10 @@ pub async fn sync_metadata(
     ));
     if let Ok(report) = &result {
         shared.set_catalog(Catalog::Ready(Arc::new(report.albums.clone())));
-        cache_album_covers(shared, covers.0, covers.1, &report.albums);
+        cache_album_covers(&shared, covers_client, covers_store, &report.albums);
     }
     // The sync sent any favourites waiting, and may have brought others.
-    crate::favourites::reload(shared).await;
+    crate::favourites::reload(&shared).await;
     Some(result)
 }
 
@@ -435,15 +459,15 @@ fn grid_covers(shared: &Shared, albums: &[subsonic::Album]) -> Vec<String> {
 /// all turns at once, with the loading screen counting them down (for at
 /// most [`FIRST_COVERS_WAIT`]), so the grid opens with its covers showing.
 async fn first_covers(
-    shared: &Arc<Shared>,
-    client: &Client,
-    store: &library::Store,
-    albums: &[subsonic::Album],
+    shared: Arc<Shared>,
+    client: Client,
+    store: Arc<library::Store>,
+    albums: Vec<subsonic::Album>,
 ) {
-    let ids = grid_covers(shared, albums).into_iter().take(FIRST_COVERS);
+    let ids = grid_covers(&shared, &albums).into_iter().take(FIRST_COVERS);
     let n = albums.len();
     let mut of = 0;
-    let fetch = store.cache_covers(client, ids, GRID_COVER_SIZE, FIRST_COVERS, |left| {
+    let fetch = store.cache_covers(&client, ids, GRID_COVER_SIZE, FIRST_COVERS, |left| {
         of = of.max(left);
         if of > 0 {
             shared.set_catalog(Catalog::Loading {
@@ -588,6 +612,21 @@ impl From<&library::Error> for Stopped {
     }
 }
 
+fn fail_sync(shared: &Arc<Shared>, session_gen: u64, trigger: SyncTrigger, stopped: Stopped) {
+    if shared.generation() != session_gen {
+        return;
+    }
+    if trigger == SyncTrigger::Automatic && stopped.passing {
+        tracing::info!(
+            "automatic sync stopped; trying again later: {}",
+            stopped.why
+        );
+        shared.set_sync_state(SyncState::Idle);
+    } else {
+        shared.set_sync_state(SyncState::Failed(stopped.why));
+    }
+}
+
 /// A sync: metadata first, so the files match what the server has now, then
 /// the files (see `library::sync`). Does nothing while one runs;
 /// `shared.stop_sync()` stops it.
@@ -602,20 +641,6 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
     shared.begin_sync();
     shared.set_skipped(None);
     shared.set_sync_state(SyncState::Listing);
-    let fail = |stopped: Stopped| {
-        if shared.generation() != session_gen {
-            return;
-        }
-        if trigger == SyncTrigger::Automatic && stopped.passing {
-            tracing::info!(
-                "automatic sync stopped; trying again later: {}",
-                stopped.why
-            );
-            shared.set_sync_state(SyncState::Idle);
-        } else {
-            shared.set_sync_state(SyncState::Failed(stopped.why));
-        }
-    };
     let meta = if shared.refreshing() {
         while shared.refreshing() && !shared.sync_stopped() {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -632,7 +657,7 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
         }
     } else {
         shared.set_refreshing(true);
-        let meta = sync_metadata(&shared, &client, store.clone(), true).await;
+        let meta = sync_metadata(Arc::clone(&shared), client.clone(), store.clone(), true).await;
         shared.set_refreshing(false);
         meta.map(|m| {
             m.map(drop).map_err(|e| {
@@ -651,7 +676,7 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
             return;
         }
         Some(Err(stopped)) => {
-            fail(stopped);
+            fail_sync(&shared, session_gen, trigger, stopped);
             refresh_usage_now(&shared).await;
             return;
         }
@@ -694,7 +719,8 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
     let (before, songs_before) = shared.usage().map_or((0, 0), |u| (u.bytes, u.offline));
     let mut badges_at = Instant::now();
     let mut badges_downloaded = 0;
-    let mut meter = None;
+    let mut meter: Option<DownloadMeter> = None;
+    let progress_shared = Arc::clone(&shared);
     let result = on_worker(
         &shared,
         {
@@ -707,8 +733,8 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
                     .await
             }
         },
-        async |p| {
-            if let library::SyncProgress::Downloading(p) = p {
+        move |p| {
+            let activity_and_next = if let library::SyncProgress::Downloading(p) = p {
                 let now = Instant::now();
                 let downloaded = p.downloaded;
                 let next = SyncState::Downloading {
@@ -720,12 +746,24 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
                 let activity = meter
                     .get_or_insert_with(|| DownloadMeter::new(now))
                     .sample(now, p);
-                shared.set_download_activity(activity);
-                shared.set_sync_state(next);
-                if downloaded != badges_downloaded && badges_at.elapsed() >= SAVED_BADGES_EVERY {
+                let refresh =
+                    downloaded != badges_downloaded && badges_at.elapsed() >= SAVED_BADGES_EVERY;
+                if refresh {
                     badges_at = now;
                     badges_downloaded = downloaded;
-                    refresh_saved(&shared).await;
+                }
+                Some((activity, next, refresh))
+            } else {
+                None
+            };
+            let shared = Arc::clone(&progress_shared);
+            async move {
+                if let Some((activity, next, refresh)) = activity_and_next {
+                    shared.set_download_activity(activity);
+                    shared.set_sync_state(next);
+                    if refresh {
+                        refresh_saved(&shared).await;
+                    }
                 }
             }
         },
@@ -760,7 +798,7 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
             if e.is_network() {
                 shared.set_unreachable(true);
             }
-            fail(Stopped::from(&e));
+            fail_sync(&shared, session_gen, trigger, Stopped::from(&e));
         }
     }
 }

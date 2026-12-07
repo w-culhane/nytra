@@ -76,7 +76,9 @@ pub async fn refresh(shared: Arc<Shared>, client: Client) {
     let result = match shared.offline().0 {
         Some(store) => {
             shared.begin_sync();
-            match crate::offline::sync_metadata(&shared, &client, store, true).await {
+            match crate::offline::sync_metadata(Arc::clone(&shared), client.clone(), store, true)
+                .await
+            {
                 Some(result) => result.map(drop),
                 None => {
                     tracing::info!("refresh stopped");
@@ -89,7 +91,7 @@ pub async fn refresh(shared: Arc<Shared>, client: Client) {
                 }
             }
         }
-        None => fetch_albums(&shared, &client, showing).await,
+        None => fetch_albums(Arc::clone(&shared), client, showing).await,
     };
     if shared.generation() != session_gen {
         return;
@@ -127,21 +129,22 @@ pub async fn refresh(shared: Arc<Shared>, client: Client) {
     }
 }
 
+fn report_progress(shared: &Arc<Shared>, showing: bool, done: usize, total: Option<usize>) {
+    if !showing {
+        shared.set_catalog(Catalog::Loading {
+            done,
+            total,
+            covers: None,
+        });
+    }
+}
+
 /// The album list alone, with progress, for when there's no offline library.
-async fn fetch_albums(shared: &Arc<Shared>, client: &Client, showing: bool) -> library::Result<()> {
-    let progress = |done, total| {
-        if !showing {
-            shared.set_catalog(Catalog::Loading {
-                done,
-                total,
-                covers: None,
-            });
-        }
-    };
+async fn fetch_albums(shared: Arc<Shared>, client: Client, showing: bool) -> library::Result<()> {
     let total = client.album_count().await?;
-    progress(0, Some(total));
+    report_progress(&shared, showing, 0, Some(total));
     let albums = client
-        .all_albums(|done| progress(done, Some(total.max(done))))
+        .all_albums(|done| report_progress(&shared, showing, done, Some(total.max(done))))
         .await?;
     shared.set_catalog(Catalog::Ready(Arc::new(albums)));
     Ok(())

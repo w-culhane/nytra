@@ -5,6 +5,7 @@ mod album;
 mod artist;
 mod catalog;
 mod config;
+mod controller;
 mod covers;
 mod favourites;
 mod icons;
@@ -76,12 +77,34 @@ fn main() {
     ));
     shared.init_player(player_handle.clone());
 
+    let app = MainWindow::new().expect("create Slint MainWindow");
+    let _ = slint::set_xdg_app_id(APP_ID);
+    let _controller = controller::Controller::init(&app, Arc::clone(&shared));
+
     #[cfg(target_os = "linux")]
     if output == Output::Device {
-        let m = mpris::Mpris::start(player_handle, shared.volume(), |action| match action {
-            mpris::WindowAction::Raise => {}
+        let weak_win = app.as_weak();
+        let quit_shared = Arc::clone(&shared);
+        let m = mpris::Mpris::start(player_handle, shared.volume(), move |action| match action {
+            mpris::WindowAction::Raise => {
+                let w = weak_win.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    use slint::winit_030::WinitWindowAccessor;
+                    if let Some(app) = w.upgrade() {
+                        let _ = app.show();
+                        app.window().with_winit_window(|win| {
+                            win.set_minimized(false);
+                            win.focus_window();
+                        });
+                    }
+                });
+            }
             mpris::WindowAction::Quit => {
-                let _ = slint::quit_event_loop();
+                let s = Arc::clone(&quit_shared);
+                let _ = slint::invoke_from_event_loop(move || {
+                    save_queues_before_close(&s);
+                    let _ = slint::quit_event_loop();
+                });
             }
         });
         shared.set_mpris(Some(m));
@@ -150,7 +173,6 @@ fn main() {
         }
     });
 
-    let app = MainWindow::new().expect("create Slint MainWindow");
     app.run().expect("run Slint event loop");
     save_queues_before_close(&shared);
 }

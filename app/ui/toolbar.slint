@@ -1,0 +1,497 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { IconButton, SearchField, Dropdown, NytraButton } from "widgets.slint";
+
+export global WindowActions {
+    callback start-drag();
+    callback start-resize(string);
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+}
+
+export component WindowControls inherits HorizontalLayout {
+    spacing: 2px;
+
+    IconButton {
+        icon: Icons.minimize;
+        icon-size: 14px;
+        flat: true;
+        clicked => {
+            WindowActions.minimize();
+        }
+    }
+
+    IconButton {
+        icon: Icons.maximize;
+        icon-size: 14px;
+        flat: true;
+        clicked => {
+            WindowActions.toggle-maximize();
+        }
+    }
+
+    IconButton {
+        icon: Icons.close;
+        icon-size: 14px;
+        flat: true;
+        danger-hover: true;
+        clicked => {
+            WindowActions.close-window();
+        }
+    }
+}
+
+component ResizeStrip inherits TouchArea {
+    in property <string> dir;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            WindowActions.start-resize(root.dir);
+        }
+    }
+}
+
+export component ResizeHandles inherits Rectangle {
+    // 5px edge strips, 12px corner squares, matching main.css.
+    property <length> e: 5px;
+    property <length> c: 12px;
+
+    ResizeStrip {
+        dir: "n";
+        x: root.c;
+        y: 0px;
+        width: parent.width - 2 * root.c;
+        height: root.e;
+        mouse-cursor: ns-resize;
+    }
+
+    ResizeStrip {
+        dir: "s";
+        x: root.c;
+        y: parent.height - root.e;
+        width: parent.width - 2 * root.c;
+        height: root.e;
+        mouse-cursor: ns-resize;
+    }
+
+    ResizeStrip {
+        dir: "w";
+        x: 0px;
+        y: root.c;
+        width: root.e;
+        height: parent.height - 2 * root.c;
+        mouse-cursor: ew-resize;
+    }
+
+    ResizeStrip {
+        dir: "e";
+        x: parent.width - root.e;
+        y: root.c;
+        width: root.e;
+        height: parent.height - 2 * root.c;
+        mouse-cursor: ew-resize;
+    }
+
+    ResizeStrip {
+        dir: "nw";
+        x: 0px;
+        y: 0px;
+        width: root.c;
+        height: root.c;
+        mouse-cursor: nwse-resize;
+    }
+
+    ResizeStrip {
+        dir: "ne";
+        x: parent.width - root.c;
+        y: 0px;
+        width: root.c;
+        height: root.c;
+        mouse-cursor: nesw-resize;
+    }
+
+    ResizeStrip {
+        dir: "sw";
+        x: 0px;
+        y: parent.height - root.c;
+        width: root.c;
+        height: root.c;
+        mouse-cursor: nesw-resize;
+    }
+
+    ResizeStrip {
+        dir: "se";
+        x: parent.width - root.c;
+        y: parent.height - root.c;
+        width: root.c;
+        height: root.c;
+        mouse-cursor: nwse-resize;
+    }
+}
+
+export component Toolbar inherits Rectangle {
+    in property <bool> show-shell-tools: false;
+    in property <bool> away: false;
+    in property <string> active-tab: "albums"; // "albums" | "playlists"
+    in-out property <string> search-query: "";
+    in property <string> search-placeholder: "Search albums…";
+    in property <[string]> sort-options: ["Name", "Artist", "Release Date", "Recently Added"];
+    in-out property <int> sort-index: 0;
+    in property <bool> sort-reversed: false;
+    in property <bool> favourites-only: false;
+    in property <bool> show-album-tools: false;
+
+    in property <bool> server-unreachable: false;
+    in property <bool> sync-active: false;
+    in property <bool> sync-failed: false;
+    in property <string> sync-label: "";
+    in property <float> sync-progress: -1.0; // < 0 => indeterminate
+    in property <bool> can-refresh: false;
+    in property <bool> queue-open: false;
+    in property <bool> settings-open: false;
+    in property <bool> help-open: false;
+
+    callback go-back();
+    callback switch-tab(string);
+    callback search-edited(string);
+    callback search-down();
+    callback sort-selected(int);
+    callback toggle-sort-dir();
+    callback toggle-favourites-only();
+    callback new-playlist();
+    callback stop-sync();
+    callback open-sync-settings();
+    callback refresh();
+    callback toggle-help();
+    callback toggle-queue();
+    callback toggle-settings();
+
+    public function focus-search() {
+        search-box.focus-field();
+    }
+
+    height: Theme.edge + Theme.control-h;
+    background: transparent;
+
+    // Full-bleed drag area (covers top edge strip & all free gaps).
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                WindowActions.start-drag();
+            }
+        }
+        double-clicked => {
+            WindowActions.toggle-maximize();
+        }
+    }
+
+    HorizontalLayout {
+        x: Theme.edge;
+        y: Theme.edge;
+        width: parent.width - 2 * Theme.edge;
+        height: Theme.control-h;
+        spacing: 6px;
+        alignment: start;
+
+        // Logo (shown when not away)
+        if !root.away: VerticalLayout {
+            alignment: center;
+            padding-left: 2px;
+            padding-right: 2px;
+            Image {
+                width: 26px;
+                height: 26px;
+                source: Icons.logo;
+            }
+        }
+
+        // Back button (shown when away from top-level library)
+        if root.show-shell-tools && root.away: IconButton {
+            icon: Icons.back;
+            clicked => {
+                root.go-back();
+            }
+        }
+
+        // Albums / Playlists segmented switch
+        if root.show-shell-tools && !root.away: Rectangle {
+            height: 28px;
+            y: (Theme.control-h - self.height) / 2;
+            background: Theme.panel;
+            border-radius: Theme.r-control;
+
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+
+                Rectangle {
+                    height: 24px;
+                    min-width: albums-lbl.preferred-width + 20px;
+                    border-radius: 1px;
+                    background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                    albums-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.switch-tab("albums");
+                        }
+                    }
+
+                    albums-lbl := Text {
+                        text: "Albums";
+                        font-size: 13px;
+                        font-weight: root.active-tab == "albums" ? 600 : 500;
+                        color: root.active-tab == "albums" || albums-ta.has-hover ? Theme.text : Theme.muted;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 24px;
+                    min-width: playlists-lbl.preferred-width + 20px;
+                    border-radius: 1px;
+                    background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                    playlists-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.switch-tab("playlists");
+                        }
+                    }
+
+                    playlists-lbl := Text {
+                        text: "Playlists";
+                        font-size: 13px;
+                        font-weight: root.active-tab == "playlists" ? 600 : 500;
+                        color: root.active-tab == "playlists" || playlists-ta.has-hover ? Theme.text : Theme.muted;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Library / Playlist tools (take free width)
+        Rectangle {
+            visible: root.show-shell-tools && !root.away;
+            horizontal-stretch: self.visible ? 1 : 0;
+            min-width: self.visible ? 140px : 0px;
+            max-width: self.visible ? 100000px : 0px;
+            height: Theme.control-h;
+            clip: true;
+
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 6px;
+
+                search-box := SearchField {
+                    horizontal-stretch: 1;
+                    text <=> root.search-query;
+                    placeholder: root.search-placeholder;
+                    edited(q) => {
+                        root.search-edited(q);
+                    }
+                    down-pressed => {
+                        root.search-down();
+                    }
+                }
+
+                if root.show-album-tools: HorizontalLayout {
+                    spacing: 2px;
+                    Dropdown {
+                        width: 150px;
+                        options: root.sort-options;
+                        selected <=> root.sort-index;
+                        selected-changed(idx) => {
+                            root.sort-selected(idx);
+                        }
+                    }
+
+                    IconButton {
+                        icon: root.sort-reversed ? Icons.sort-descending : Icons.sort-ascending;
+                        clicked => {
+                            root.toggle-sort-dir();
+                        }
+                    }
+
+                    Rectangle {
+                        width: 2px;
+                        background: transparent;
+                    }
+
+                    IconButton {
+                        icon: root.favourites-only ? Icons.heart-filled : Icons.heart;
+                        toggle: true;
+                        pressed: root.favourites-only;
+                        use-active-color: root.favourites-only;
+                        active-color: Theme.accent;
+                        clicked => {
+                            root.toggle-favourites-only();
+                        }
+                    }
+                }
+
+                if !root.show-album-tools: NytraButton {
+                    text: "New playlist";
+                    icon: Icons.plus;
+                    has-icon: true;
+                    enabled: !root.server-unreachable;
+                    clicked => {
+                        root.new-playlist();
+                    }
+                }
+            }
+        }
+
+        // Drag spacer when not showing growing library tools
+        if !root.show-shell-tools || root.away: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 48px;
+            background: transparent;
+        }
+
+        // Fixed-width status slot (230px) so right-side buttons never shift
+        if root.show-shell-tools: Rectangle {
+            width: 230px;
+            height: 24px;
+            y: (Theme.control-h - self.height) / 2;
+            background: transparent;
+
+            if root.sync-active || root.sync-failed: Rectangle {
+                width: 100%;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: root.sync-failed ? Theme.danger : Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 4px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    TouchArea {
+                        horizontal-stretch: 1;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open-sync-settings();
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                if root.sync-failed: Image {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: Icons.warning;
+                                    colorize: Theme.danger;
+                                }
+                                if !root.sync-failed: Rectangle {
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: Theme.accent;
+                                }
+                            }
+
+                            Text {
+                                text: root.sync-label;
+                                font-size: 12px;
+                                color: root.sync-failed ? Theme.danger : Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+
+                    if root.sync-active: IconButton {
+                        width: 20px;
+                        height: 20px;
+                        icon: Icons.stop-filled;
+                        icon-size: 10px;
+                        flat: true;
+                        clicked => {
+                            root.stop-sync();
+                        }
+                    }
+                }
+            }
+
+            if !root.sync-active && !root.sync-failed && root.server-unreachable: Rectangle {
+                x: parent.width - self.width;
+                height: 24px;
+                width: offline-row.preferred-width + 16px;
+                border-radius: 12px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                offline-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: Icons.offline;
+                            colorize: Theme.muted;
+                        }
+                    }
+
+                    Text {
+                        text: "Offline";
+                        font-size: 12px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Right-aligned shell actions
+        if root.show-shell-tools: HorizontalLayout {
+            spacing: 6px;
+            IconButton {
+                icon: Icons.refresh;
+                enabled: root.can-refresh;
+                clicked => {
+                    root.refresh();
+                }
+            }
+
+            IconButton {
+                icon: Icons.help;
+                toggle: true;
+                pressed: root.help-open;
+                clicked => {
+                    root.toggle-help();
+                }
+            }
+
+            IconButton {
+                icon: Icons.queue;
+                toggle: true;
+                pressed: root.queue-open;
+                clicked => {
+                    root.toggle-queue();
+                }
+            }
+
+            IconButton {
+                icon: Icons.settings;
+                toggle: true;
+                pressed: root.settings-open;
+                clicked => {
+                    root.toggle-settings();
+                }
+            }
+        }
+
+        WindowControls {}
+    }
+}

@@ -1,0 +1,79 @@
+import { Theme } from "theme.slint";
+import { NytraButton } from "widgets.slint";
+import { Toolbar } from "toolbar.slint";
+
+export component PopupModal inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> show-play-next: false;
+
+    callback close-popup();
+    callback play-next();
+
+    background: Theme.bg;
+
+    // Consume clicks so underlying UI is blocked.
+    TouchArea { }
+
+    VerticalLayout {
+        Toolbar {
+            show-shell-tools: false;
+            away: true;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            Rectangle {
+                width: Math.min(760px, parent.width - 48px);
+                height: box-layout.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.tile;
+                border-radius: 5px;
+
+                box-layout := VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+
+                    Text {
+                        text: root.title;
+                        font-size: 24px;
+                        font-weight: 500;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.detail;
+                        font-size: 15px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+
+                        NytraButton {
+                            text: "Close · Esc";
+                            kind: "primary";
+                            clicked => {
+                                root.close-popup();
+                            }
+                        }
+
+                        if root.show-play-next: NytraButton {
+                            text: "Play next";
+                            clicked => {
+                                root.play-next();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

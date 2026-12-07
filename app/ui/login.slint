@@ -1,0 +1,142 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { NytraButton, NytraInput } from "widgets.slint";
+
+export component LoginView inherits Rectangle {
+    in-out property <string> server: "";
+    in-out property <string> username: "";
+    in-out property <string> password: "";
+    in property <string> note: "";
+    in property <string> error: "";
+    in property <bool> busy: false;
+
+    callback submit();
+
+    public function focus-initial() {
+        if root.server == "" {
+            server-field.focus-field();
+        } else if root.username == "" {
+            user-field.focus-field();
+        } else {
+            pass-field.focus-field();
+        }
+    }
+
+    background: transparent;
+
+    Rectangle {
+        width: 340px;
+        height: form-col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.panel;
+        border-radius: Theme.r-panel;
+
+        form-col := VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                padding-bottom: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        source: Icons.logo;
+                    }
+                }
+
+                Text {
+                    text: "Nytra";
+                    font-size: 22px;
+                    font-weight: 500;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.note != "": Text {
+                text: root.note;
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Server";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+
+                server-field := NytraInput {
+                    text <=> root.server;
+                    placeholder: "https://music.example.com";
+                    enabled: !root.busy;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Username";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+
+                user-field := NytraInput {
+                    text <=> root.username;
+                    enabled: !root.busy;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Password";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+
+                pass-field := NytraInput {
+                    text <=> root.password;
+                    is-password: true;
+                    enabled: !root.busy;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 6px;
+                background: transparent;
+            }
+
+            NytraButton {
+                text: root.busy ? "Connecting…" : "Connect";
+                kind: "primary";
+                enabled: !root.busy;
+                clicked => {
+                    root.submit();
+                }
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                font-size: 14px;
+                color: Theme.danger;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

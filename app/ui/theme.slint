@@ -1,0 +1,46 @@
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <color> accent: #5865f2;
+    in-out property <color> on-accent: #ffffff;
+
+    out property <color> bg: root.dark ? #2b2d31 : #ffffff;
+    out property <color> panel: root.dark ? #323539 : #f5f5f5;
+    out property <color> tile: root.dark ? #43474e : #dedede;
+    out property <color> control: root.dark ? #595c61 : #c5c5c5;
+    out property <color> button: root.dark ? #888a90 : #969696;
+    out property <color> button-text: root.dark ? #1d1e1f : #000000;
+    out property <color> button-hover: root.dark ? #979ba4 : #7d7d7d;
+    out property <color> text: root.dark ? #e6e6e6 : #000000;
+    out property <color> muted: root.dark ? #a3a5aa : #595959;
+    out property <color> focus: root.dark ? #fef993 : #b38600;
+    out property <color> danger: root.dark ? #e5534b : #c3423f;
+    out property <color> danger-btn: #c3423f;
+    out property <color> scroll: root.dark ? #5d626d : #bebebe;
+    out property <color> border: root.dark ? #50545d : #cecece;
+
+    out property <color> depressed: root.dark ? #282828 : #d3d3d3;
+    out property <color> depressed-rim: root.dark ? #161616 : #747474;
+    out property <color> depressed-highlight: root.dark ? #ffffff1f : #ffffffb3;
+    out property <color> row-hover: root.dark ? #ffffff12 : #0000000f;
+    out property <color> album-row-bg: root.dark ? #3235398c : #f5f5f58c;
+
+    // Release type colors
+    out property <color> type-album: root.dark ? #74a8ff : #1f5fd1;
+    out property <color> type-ep: root.dark ? #5fd39a : #12804a;
+    out property <color> type-single: root.dark ? #f2b45a : #a8630a;
+    out property <color> type-remix: root.dark ? #f07aa6 : #b8326a;
+    out property <color> type-compilation: root.dark ? #c795f5 : #7d3cc4;
+    out property <color> type-soundtrack: root.dark ? #4fcfd6 : #0e7f87;
+
+    // Spacing & metrics
+    out property <length> edge: 12px;
+    out property <length> section: 10px;
+    out property <length> gap: 4px;
+    out property <length> control-h: 31px;
+    out property <length> card-pad: 6px;
+    out property <length> card-min: 182px;
+    out property <length> card-gap: 2px;
+    out property <length> r-control: 2px;
+    out property <length> r-panel: 6px;
+    out property <string> font-family: "Noto Sans";
+}

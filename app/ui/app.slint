@@ -1,11 +1,198 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
+import { LoginView } from "login.slint";
+import { PopupModal } from "overlays.slint";
+
+export { Theme, Icons, WindowActions }
+
 export component MainWindow inherits Window {
     title: "Nytra";
+    icon: @image-url("../assets/nytra.png");
+    no-frame: true;
     preferred-width: 1200px;
     preferred-height: 800px;
-    background: #2b2d31;
+    min-width: 640px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-family: Theme.font-family;
+    default-font-size: 15px;
 
-    Text {
-        text: "Nytra";
-        color: #e6e6e6;
+    // Auth / session state
+    in property <bool> restoring: true;
+    in property <bool> signed-in: false;
+    in-out property <string> login-server: "";
+    in-out property <string> login-username: "";
+    in-out property <string> login-password: "";
+    in property <string> login-note: "";
+    in property <string> login-error: "";
+    in property <bool> login-busy: false;
+
+    // Shell toolbar state
+    in property <string> active-view: "albums"; // "albums" | "playlists" | "album" | "playlist" | "artist" | "settings"
+    in-out property <string> search-query: "";
+    in property <[string]> sort-options: ["Name", "Artist", "Release Date", "Recently Added"];
+    in-out property <int> sort-index: 0;
+    in property <bool> sort-reversed: false;
+    in property <bool> favourites-only: false;
+    in property <bool> server-unreachable: false;
+    in property <bool> sync-active: false;
+    in property <bool> sync-failed: false;
+    in property <string> sync-label: "";
+    in property <float> sync-progress: -1.0;
+    in property <bool> can-refresh: false;
+    in property <bool> queue-open: false;
+    in property <bool> help-open: false;
+
+    // Popup state
+    in property <bool> popup-visible: false;
+    in property <string> popup-title: "";
+    in property <string> popup-detail: "";
+    in property <bool> popup-playback: false;
+
+    // Callbacks
+    callback login-submit();
+    callback sign-out();
+    callback go-back();
+    callback switch-tab(string);
+    callback search-edited(string);
+    callback sort-selected(int);
+    callback toggle-sort-dir();
+    callback toggle-favourites-only();
+    callback refresh();
+    callback stop-sync();
+    callback toggle-help();
+    callback toggle-queue();
+    callback toggle-settings();
+    callback close-popup();
+    callback popup-play-next();
+
+    public function focus-login() {
+        login.focus-initial();
+    }
+
+    property <bool> is-away: root.active-view != "albums" && root.active-view != "playlists";
+
+    // Main page stack
+    VerticalLayout {
+        spacing: Theme.section;
+
+        Toolbar {
+            show-shell-tools: !root.restoring && root.signed-in;
+            away: root.is-away || !root.signed-in || root.restoring;
+            active-tab: root.active-view == "playlists" ? "playlists" : "albums";
+            search-query <=> root.search-query;
+            search-placeholder: root.active-view == "playlists" ? "Search playlists…" : "Search albums…";
+            sort-options: root.sort-options;
+            sort-index <=> root.sort-index;
+            sort-reversed: root.sort-reversed;
+            favourites-only: root.favourites-only;
+            show-album-tools: root.active-view == "albums";
+            server-unreachable: root.server-unreachable;
+            sync-active: root.sync-active;
+            sync-failed: root.sync-failed;
+            sync-label: root.sync-label;
+            sync-progress: root.sync-progress;
+            can-refresh: root.can-refresh;
+            queue-open: root.queue-open;
+            settings-open: root.active-view == "settings";
+            help-open: root.help-open;
+
+            go-back => {
+                root.go-back();
+            }
+            switch-tab(tab) => {
+                root.switch-tab(tab);
+            }
+            search-edited(q) => {
+                root.search-edited(q);
+            }
+            sort-selected(idx) => {
+                root.sort-selected(idx);
+            }
+            toggle-sort-dir => {
+                root.toggle-sort-dir();
+            }
+            toggle-favourites-only => {
+                root.toggle-favourites-only();
+            }
+            refresh => {
+                root.refresh();
+            }
+            stop-sync => {
+                root.stop-sync();
+            }
+            open-sync-settings => {
+                if root.active-view != "settings" {
+                    root.toggle-settings();
+                }
+            }
+            toggle-help => {
+                root.toggle-help();
+            }
+            toggle-queue => {
+                root.toggle-queue();
+            }
+            toggle-settings => {
+                root.toggle-settings();
+            }
+        }
+
+        // Content area
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            if root.restoring: Rectangle {
+                background: transparent;
+            }
+
+            login := LoginView {
+                visible: !root.restoring && !root.signed-in;
+                width: 100%;
+                height: 100%;
+                server <=> root.login-server;
+                username <=> root.login-username;
+                password <=> root.login-password;
+                note: root.login-note;
+                error: root.login-error;
+                busy: root.login-busy;
+                submit => {
+                    root.login-submit();
+                }
+            }
+
+            if !root.restoring && root.signed-in: Rectangle {
+                width: 100%;
+                height: 100%;
+                Text {
+                    text: "Signed in — loading library…";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Error popup covers the page cleanly while preserving state beneath.
+    if root.popup-visible: PopupModal {
+        width: 100%;
+        height: 100%;
+        title: root.popup-title;
+        detail: root.popup-detail;
+        show-play-next: root.popup-playback;
+        close-popup => {
+            root.close-popup();
+        }
+        play-next => {
+            root.popup-play-next();
+        }
+    }
+
+    // Window edge/corner resize strips always sit on top.
+    ResizeHandles {
+        width: 100%;
+        height: 100%;
     }
 }

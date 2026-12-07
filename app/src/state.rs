@@ -99,14 +99,24 @@ pub struct LoginForm {
     pub note: Option<String>,
 }
 
-type UiWake = Box<dyn Fn(u32) + Send + Sync>;
+type UiWake = Box<dyn Fn(u32)>;
+
+thread_local! {
+    static UI_WAKE: std::cell::RefCell<Option<UiWake>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Registers a UI-thread callback invoked whenever [`Shared`] notifies dirty bits.
+pub fn set_ui_wake(wake: impl Fn(u32) + 'static) {
+    UI_WAKE.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(wake));
+    });
+}
 
 /// Thread-safe application state shared between background Tokio tasks and the
 /// Slint UI thread.
 pub struct Shared {
     dirty: AtomicU32,
     notify_pending: AtomicBool,
-    ui_wake: Mutex<Option<UiWake>>,
 
     generation: AtomicU64,
     look: Mutex<Look>,
@@ -154,7 +164,6 @@ impl Shared {
         Arc::new(Self {
             dirty: AtomicU32::new(0),
             notify_pending: AtomicBool::new(false),
-            ui_wake: Mutex::new(None),
             generation: AtomicU64::new(0),
             look: Mutex::new(look),
             session: RwLock::new(None),
@@ -194,10 +203,6 @@ impl Shared {
         })
     }
 
-    pub fn set_ui_wake(self: &Arc<Self>, wake: impl Fn(u32) + Send + Sync + 'static) {
-        *self.ui_wake.lock().unwrap() = Some(Box::new(wake));
-    }
-
     pub fn notify(self: &Arc<Self>, bits: u32) {
         self.dirty.fetch_or(bits, Ordering::Release);
         if self.notify_pending.swap(true, Ordering::AcqRel) {
@@ -219,9 +224,12 @@ impl Shared {
         if bits == 0 {
             return;
         }
-        if let Some(wake) = self.ui_wake.lock().unwrap().as_ref() {
-            wake(bits);
-        }
+        UI_WAKE.with(|cell| {
+            let guard = cell.borrow();
+            if let Some(wake) = guard.as_ref() {
+                wake(bits);
+            }
+        });
     }
 
     pub fn take_dirty(&self) -> u32 {

@@ -1,0 +1,461 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+
+export component NytraButton inherits Rectangle {
+    in property <string> text;
+    in property <string> kind: "default"; // "default" | "primary" | "danger"
+    in property <bool> enabled: true;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    callback clicked();
+
+    height: Theme.control-h;
+    min-width: content.preferred-width + 28px;
+    border-radius: Theme.r-control;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.kind == "primary" ? (ta.has-hover && root.enabled ? Theme.accent.brighter(0.12) : Theme.accent) : root.kind == "danger" ? (ta.has-hover && root.enabled ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : (ta.has-hover && root.enabled ? Theme.button-hover : Theme.button);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    content := HorizontalLayout {
+        alignment: center;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 16px;
+                height: 16px;
+                colorize: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : Theme.button-text;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 15px;
+            color: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : Theme.button-text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 16px;
+    in property <bool> flat: false;
+    in property <bool> toggle: false;
+    in property <bool> pressed: false;
+    in property <bool> danger-hover: false;
+    in property <bool> enabled: true;
+    in property <color> active-color: Theme.text;
+    in property <bool> use-active-color: false;
+    callback clicked();
+
+    width: Theme.control-h;
+    height: Theme.control-h;
+    border-radius: Theme.r-control;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    property <bool> is-depressed: root.toggle && root.pressed;
+    background: root.is-depressed ? Theme.depressed : (root.danger-hover && ta.has-hover && root.enabled) ? Theme.danger : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.button-hover) : (root.flat ? transparent : Theme.button);
+    border-width: root.is-depressed ? 1px : 0px;
+    border-color: root.is-depressed ? Theme.depressed-rim : transparent;
+
+    if root.is-depressed: Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.depressed-highlight;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        colorize: root.use-active-color ? root.active-color : (root.danger-hover && ta.has-hover && root.enabled) ? #ffffff : root.is-depressed ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.button-text;
+    }
+}
+
+export component NytraInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> is-password: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted();
+
+    public function focus-field() {
+        input.focus();
+    }
+
+    public function select-all() {
+        input.select-all();
+    }
+
+    height: Theme.control-h;
+    border-radius: Theme.r-control;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.text : Theme.border);
+
+    hover := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    if root.text == "" && root.placeholder != "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        enabled: root.enabled;
+        input-type: root.is-password ? InputType.password : InputType.text;
+        font-size: 15px;
+        color: Theme.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+        }
+        accepted => {
+            root.accepted();
+        }
+    }
+}
+
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "Search…";
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback cleared();
+    callback down-pressed();
+
+    public function focus-field() {
+        input.focus();
+        input.select-all();
+    }
+
+    height: Theme.control-h;
+    min-width: 140px;
+    border-radius: Theme.r-control;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.text : Theme.border);
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    if root.text == "" && root.placeholder != "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: 15px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 10px;
+        y: 0px;
+        width: parent.width - (root.text != "" ? 38px : 20px);
+        height: parent.height;
+        text <=> root.text;
+        font-size: 15px;
+        color: Theme.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+        }
+        key-pressed(event) => {
+            if event.text == Key.DownArrow || event.text == Key.Return {
+                root.down-pressed();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.text != "": Rectangle {
+        x: parent.width - 24px;
+        y: (parent.height - 18px) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 4px;
+        background: clear-ta.has-hover ? Theme.text.with-alpha(0.25) : Theme.text.with-alpha(0.12);
+        clear-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.text = "";
+                root.edited("");
+                root.cleared();
+            }
+        }
+
+        Image {
+            width: 12px;
+            height: 12px;
+            x: 3px;
+            y: 3px;
+            source: Icons.close;
+            colorize: Theme.text;
+        }
+    }
+}
+
+export component Dropdown inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected: 0;
+    in property <bool> enabled: true;
+    in property <bool> bold: false;
+    callback selected-changed(int);
+
+    height: Theme.control-h;
+    border-radius: Theme.r-control;
+    background: Theme.tile;
+    border-width: 1px;
+    border-color: (ta.has-hover && root.enabled) ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    property <int> highlighted: root.selected;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.highlighted = root.selected;
+            popup.show();
+        }
+        scroll-event(event) => {
+            if !root.enabled || root.options.length <= 1 {
+                return reject;
+            }
+            if event.delta-y < 0 {
+                let next = mod(root.selected + 1, root.options.length);
+                root.selected = next;
+                root.selected-changed(next);
+                return accept;
+            } else if event.delta-y > 0 {
+                let next = mod(root.selected + root.options.length - 1, root.options.length);
+                root.selected = next;
+                root.selected-changed(next);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.selected >= 0 && root.selected < root.options.length ? root.options[root.selected] : "";
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: root.bold ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: Icons.chevron-down;
+                colorize: Theme.muted;
+            }
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height - 1px;
+        width: root.width;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+
+        Rectangle {
+            background: Theme.tile;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.r-control;
+
+            VerticalLayout {
+                for opt[idx] in root.options: Rectangle {
+                    height: 30px;
+                    background: (item-ta.has-hover || idx == root.highlighted) ? Theme.accent : transparent;
+
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            popup.close();
+                            if idx != root.selected {
+                                root.selected = idx;
+                                root.selected-changed(idx);
+                            }
+                        }
+                    }
+
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text: opt;
+                        font-size: 15px;
+                        color: (item-ta.has-hover || idx == root.highlighted) ? Theme.on-accent : Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component NytraSlider inherits Rectangle {
+    in-out property <float> value: 0.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1.0;
+    in property <bool> enabled: true;
+    in property <color> fill-color: Theme.accent;
+    in property <color> track-color: Theme.tile;
+    out property <bool> dragging: ta.pressed;
+    callback moved(float);
+    callback committed(float);
+    callback scrolled(float);
+
+    height: 16px;
+    background: transparent;
+
+    property <float> span: Math.max(0.0001, root.maximum - root.minimum);
+    property <float> ratio: Math.clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+
+    // Track
+    Rectangle {
+        x: 0px;
+        y: (parent.height - 4px) / 2;
+        width: parent.width;
+        height: 4px;
+        border-radius: 2px;
+        background: root.track-color;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            border-radius: 2px;
+            background: root.fill-color;
+        }
+    }
+
+    // Thumb (visible when enabled and hovered or pressed)
+    Rectangle {
+        visible: root.enabled && (ta.has-hover || ta.pressed);
+        x: Math.clamp(parent.width * root.ratio - 6px, 0px, parent.width - 12px);
+        y: (parent.height - 12px) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.text;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        moved => {
+            if self.pressed && root.width > 0px {
+                let r = Math.clamp(self.mouse-x / root.width, 0.0, 1.0);
+                let v = root.minimum + r * root.span;
+                root.value = v;
+                root.moved(v);
+            }
+        }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && root.width > 0px {
+                let r = Math.clamp(self.mouse-x / root.width, 0.0, 1.0);
+                let v = root.minimum + r * root.span;
+                if event.kind == PointerEventKind.down {
+                    root.value = v;
+                    root.moved(v);
+                } else if event.kind == PointerEventKind.up {
+                    root.value = v;
+                    root.committed(v);
+                }
+            }
+        }
+        scroll-event(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if event.delta-y != 0 {
+                root.scrolled(event.delta-y / 1px);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component CoverImage inherits Rectangle {
+    in property <image> source;
+    in property <length> radius: Theme.r-control;
+    background: Theme.tile;
+    border-radius: root.radius;
+    clip: true;
+
+    if root.source.width > 0: Image {
+        width: 100%;
+        height: 100%;
+        source: root.source;
+        image-fit: cover;
+    }
+}
