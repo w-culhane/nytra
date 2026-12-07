@@ -245,10 +245,86 @@
     if (event.target?.closest?.(titleLink) && !anim) stop();
   });
 
+  // Periodic "glint & rest" scheduler for the Now Playing cover rim: runs a
+  // single eased orbit, then rests with zero active animations between orbits.
+  const RIM_INITIAL_WAIT = 2200;
+  const RIM_REST = 12000;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let rimTimer = 0, activeRim = null, watchedView = null, viewObserver = null;
+
+  const findRim = () => {
+    if (document.hidden || reducedMotion.matches) return null;
+    return document.querySelector('.np-view.playing:not(.scrolling) .np-view-art-rim');
+  };
+  const clearRim = () => {
+    clearTimeout(rimTimer);
+    rimTimer = 0;
+    activeRim?.classList.remove('orbiting');
+    activeRim = null;
+  };
+  const scheduleRim = delay => {
+    if (rimTimer || activeRim || !findRim()) return;
+    rimTimer = setTimeout(() => {
+      rimTimer = 0;
+      const rim = findRim();
+      if (!rim) return;
+      activeRim = rim;
+      rim.classList.add('orbiting');
+    }, delay);
+  };
+  const syncRim = () => {
+    const view = document.querySelector('.np-view');
+    if (view !== watchedView) {
+      viewObserver?.disconnect();
+      watchedView = view;
+      if (view) {
+        viewObserver = new MutationObserver(syncRim);
+        viewObserver.observe(view, { attributes: true, attributeFilter: ['class'] });
+      } else {
+        viewObserver = null;
+      }
+    }
+    if (!view) {
+      if (activeRim || rimTimer) clearRim();
+      return;
+    }
+    const rim = findRim();
+    if (!rim) {
+      if ((document.hidden || view.classList.contains('scrolling')) && activeRim?.isConnected) {
+        // Keep an in-flight orbit paused by CSS while hidden/scrolling; clear pending timer.
+        clearTimeout(rimTimer);
+        rimTimer = 0;
+      } else if (view.classList.contains('scrolling')) {
+        clearTimeout(rimTimer);
+        rimTimer = 0;
+      } else {
+        clearRim();
+      }
+      return;
+    }
+    if (activeRim && activeRim !== rim) clearRim();
+    scheduleRim(RIM_INITIAL_WAIT);
+  };
+
+  document.addEventListener('animationend', event => {
+    if (event.animationName !== 'np-rim-orbit' || !event.target?.matches?.('.np-view-art-rim')) return;
+    event.target.classList.remove('orbiting');
+    if (activeRim === event.target) activeRim = null;
+    scheduleRim(RIM_REST);
+  });
+
+  // Watch for .np-view mounting/unmounting (or cover art appearing/disappearing).
+  new MutationObserver(syncRim).observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+  });
+
   // Pause ambient cover animations while the window/document is hidden so a
   // minimized or occluded window doesn't tick compositor frames.
-  const syncVisibility = () =>
+  const syncVisibility = () => {
     document.documentElement.classList.toggle('page-hidden', document.hidden);
+    syncRim();
+  };
   document.addEventListener('visibilitychange', syncVisibility);
   syncVisibility();
 
@@ -260,6 +336,9 @@
     if (!view) return;
     view.classList.add('scrolling');
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(() => view.classList.remove('scrolling'), 180);
+    scrollTimer = setTimeout(() => {
+      view.classList.remove('scrolling');
+      syncRim();
+    }, 180);
   }, true);
 })();

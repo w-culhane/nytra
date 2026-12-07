@@ -844,38 +844,34 @@ input:focus-visible { outline: none; }
 .np-view:has(.np-tl) .np-view-main { padding-bottom: clamp(12px, 3vh, 28px); }
 .np-view-art { position: relative; flex: none; width: min(56vh, 44vw); }
 .np-view:has(.np-tl) .np-view-art { width: min(50vh, 42vw); }
-/* Luminous sleeve rim: a soft cover-tinted light slowly orbits the 2px
-   perimeter while playing and fades back when paused. No blur on the moving
-   layer so WebKitGTK composites it cheaply. */
-.np-view-art-rim { position: absolute; inset: -2px; z-index: 0; border-radius: 6px;
-  overflow: hidden; pointer-events: none; opacity: .9;
-  transition: opacity .3s ease, transform .26s cubic-bezier(.2, .8, .2, 1); }
+/* Luminous sleeve rim: a single cover-tinted light arc periodically glides
+   around the 1.5px perimeter while playing, resting completely idle between
+   orbits (scheduled in app/assets/now-playing.js). */
+.np-view-art-rim { position: absolute; inset: -1.5px; z-index: 0; border-radius: 5.5px;
+  overflow: hidden; pointer-events: none; opacity: 1;
+  transition: opacity .35s ease, transform .26s cubic-bezier(.2, .8, .2, 1); }
 .np-view.paused .np-view-art-rim { opacity: 0; transform: scale(.965); }
-.np-view-art-rim::before { content: ""; position: absolute; inset: -50%;
-  background: conic-gradient(from 0deg,
+.np-view-art-rim::before { content: ""; position: absolute; inset: -50%; opacity: 0;
+  background: conic-gradient(from -45deg,
     transparent 0deg,
-    rgb(var(--wash-glow, 155 160 170) / .85) 38deg,
-    rgb(255 255 255 / .55) 54deg,
-    rgb(var(--wash-glow, 155 160 170) / .85) 70deg,
-    transparent 118deg,
-    transparent 185deg,
-    rgb(var(--wash-glow, 155 160 170) / .45) 230deg,
-    transparent 280deg);
-  will-change: transform; }
+    rgb(var(--wash-glow, 155 160 170) / .78) 42deg,
+    rgb(255 255 255 / .58) 62deg,
+    rgb(var(--wash-glow, 155 160 170) / .78) 82deg,
+    transparent 136deg); }
 .app.light .np-view-art-rim::before {
-  background: conic-gradient(from 0deg,
+  background: conic-gradient(from -45deg,
     transparent 0deg,
-    rgb(var(--wash-glow, 120 125 135) / .75) 38deg,
-    rgb(var(--wash-glow, 120 125 135) / .95) 54deg,
-    rgb(var(--wash-glow, 120 125 135) / .75) 70deg,
-    transparent 118deg,
-    transparent 185deg,
-    rgb(var(--wash-glow, 120 125 135) / .38) 230deg,
-    transparent 280deg); }
-.np-view.playing .np-view-art-rim::before {
-  animation: np-rim-orbit 12s linear infinite; }
+    rgb(var(--wash-glow, 120 125 135) / .68) 42deg,
+    rgb(var(--wash-glow, 120 125 135) / .92) 62deg,
+    rgb(var(--wash-glow, 120 125 135) / .68) 82deg,
+    transparent 136deg); }
+.np-view.playing .np-view-art-rim.orbiting::before {
+  will-change: transform, opacity;
+  animation: np-rim-orbit 7.5s cubic-bezier(.42, 0, .58, 1) forwards; }
 @keyframes np-rim-orbit {
-  to { transform: rotate(360deg); }
+  0% { transform: rotate(0deg); opacity: 0; }
+  14%, 86% { opacity: 1; }
+  100% { transform: rotate(360deg); opacity: 0; }
 }
 /* Cover physicality: crisp sleeve rim, static cover-tinted ambient halo, and
    a gentle settle when paused. */
