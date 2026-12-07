@@ -924,10 +924,8 @@ input:focus-visible { outline: none; }
 .np-view-next h2 { font-size: 15px; color: var(--muted); }
 /* Always scroll (the track is transparent): WebKitGTK doesn't widen the rows
    again when an auto scrollbar goes away, leaving some durations out of line. */
-.np-view-next ol { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0 4px 12px 0;
-  overflow-y: scroll;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent); }
+.np-view-next ol { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0 4px 0 0;
+  overflow-y: scroll; }
 /* Rows off screen skip layout and painting, as in the queue panel. */
 .np-view-next-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center;
   gap: 10px; height: 46px; padding: 0 8px; border-radius: var(--r-control); cursor: pointer;
@@ -970,8 +968,7 @@ input:focus-visible { outline: none; }
   .np-view-main { flex-direction: column; justify-content: flex-start; overflow-y: auto; }
   .np-view-art { width: min(50vh, 80vw); }
   .np-view-side { flex: none; width: min(var(--np-side-width), 100%); align-self: center; padding-top: 0; }
-  .np-view-next ol { overflow: visible; padding-bottom: 0;
-    -webkit-mask-image: none; mask-image: none; }
+  .np-view-next ol { overflow: visible; }
 }
 
 /* ---- Now playing chronological timeline -------------------------------- */
