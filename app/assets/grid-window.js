@@ -46,7 +46,9 @@
       for (const n of r.addedNodes) {
         if (n.nodeType !== 1 || !n.closest('.grid-window')) continue;
         for (const img of n.matches('img.cover') ? [n] : n.querySelectorAll('img.cover')) {
-          if (img.src) keep(img.src);
+          if (!img.src) continue;
+          if (img.complete && img.naturalWidth) keep(img.src);
+          else img.addEventListener('load', () => keep(img.src), { once: true });
         }
       }
     }

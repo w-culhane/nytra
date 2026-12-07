@@ -214,11 +214,90 @@ pub struct Store {
     cover_cache: PathBuf,
     /// Held while stars are sent (see [`Store::send_stars`]), one sender at a time.
     sending_stars: tokio::sync::Mutex<()>,
-    /// Covers being fetched from the server, at most [`COVER_FETCHES`].
-    cover_fetches: tokio::sync::Semaphore,
+    /// Covers being fetched from the server, at most [`COVER_FETCHES`], waking
+    /// the most recent waiter first so visible covers aren't stuck behind ones
+    /// scrolled past.
+    cover_fetches: CoverGate,
     /// One lock per cover file being fetched: a second request for it waits,
     /// then finds the file.
     fetching_covers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// Concurrency limit for cover fetches that wakes the most recent waiter first
+/// (LIFO). Scrolling quickly through uncached albums queues hundreds of cover
+/// requests; waking the newest first lets the covers currently on screen load
+/// ahead of ones already scrolled past.
+struct CoverGate {
+    state: Mutex<CoverGateState>,
+}
+
+struct CoverGateState {
+    available: usize,
+    waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+}
+
+struct CoverPermit<'a>(&'a CoverGate);
+
+impl CoverGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            state: Mutex::new(CoverGateState {
+                available: limit,
+                waiters: Vec::new(),
+            }),
+        }
+    }
+
+    async fn acquire(&self) -> CoverPermit<'_> {
+        struct Waiter<'a> {
+            gate: &'a CoverGate,
+            rx: Option<tokio::sync::oneshot::Receiver<()>>,
+        }
+        impl Drop for Waiter<'_> {
+            fn drop(&mut self) {
+                if let Some(mut rx) = self.rx.take() {
+                    rx.close();
+                    if rx.try_recv().is_ok() {
+                        self.gate.release();
+                    }
+                }
+            }
+        }
+
+        let rx = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.available > 0 {
+                state.available -= 1;
+                return CoverPermit(self);
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            state.waiters.push(tx);
+            rx
+        };
+        let mut waiter = Waiter {
+            gate: self,
+            rx: Some(rx),
+        };
+        let _ = waiter.rx.as_mut().unwrap().await;
+        waiter.rx = None;
+        CoverPermit(self)
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while let Some(tx) = state.waiters.pop() {
+            if tx.send(()).is_ok() {
+                return;
+            }
+        }
+        state.available += 1;
+    }
+}
+
+impl Drop for CoverPermit<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 /// Covers fetched from the server at once. Navidrome makes a few at a time
@@ -480,7 +559,7 @@ impl Store {
             covers,
             cover_cache,
             sending_stars: tokio::sync::Mutex::new(()),
-            cover_fetches: tokio::sync::Semaphore::new(COVER_FETCHES),
+            cover_fetches: CoverGate::new(COVER_FETCHES),
             fetching_covers: Mutex::new(HashMap::new()),
         })
     }
@@ -1148,11 +1227,7 @@ impl Store {
         let mut wait = COVER_RETRY;
         loop {
             let fetched = {
-                let _turn = self
-                    .cover_fetches
-                    .acquire()
-                    .await
-                    .expect("the semaphore is never closed");
+                let _turn = self.cover_fetches.acquire().await;
                 match unless_stalled(client.media(url.as_str())).await {
                     Ok(resp) => save_media(resp, path, &on_bytes).await,
                     Err(e) => Err(e),
@@ -1445,6 +1520,39 @@ mod tests {
         assert_eq!(asked(), before + 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "cover c0");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cover_gate_wakes_newest_waiter_first_and_releases_on_cancel() {
+        let gate = Arc::new(CoverGate::new(1));
+        let first = gate.acquire().await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+
+        let spawn_waiter = |id: usize| {
+            let gate = Arc::clone(&gate);
+            let order = Arc::clone(&order);
+            tokio::spawn(async move {
+                let _permit = gate.acquire().await;
+                order.lock().unwrap().push(id);
+            })
+        };
+
+        let w1 = spawn_waiter(1);
+        tokio::task::yield_now().await;
+        let w2 = spawn_waiter(2);
+        tokio::task::yield_now().await;
+        let w3 = spawn_waiter(3);
+        tokio::task::yield_now().await;
+        // Cancel the newest waiter before releasing: w2 should wake next, not leak.
+        w3.abort();
+        let _ = w3.await;
+
+        drop(first);
+        w2.await.unwrap();
+        w1.await.unwrap();
+        assert_eq!(*order.lock().unwrap(), vec![2, 1]);
+        // Gate still has its single permit available.
+        let _again = gate.acquire().await;
     }
 
     #[tokio::test]

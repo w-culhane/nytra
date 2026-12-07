@@ -317,7 +317,22 @@ const IMAGES_LOADED: &str = "[...document.images].every(i => { \
 
 async fn shot(name: &str) -> Result<(), String> {
     // Let layout and image decoding settle before capturing.
-    wait_for("images", IMAGES_LOADED).await?;
+    if let Err(e) = wait_for("images", IMAGES_LOADED).await {
+        let pending = eval::<Vec<String>>(
+            "return [...document.images].filter(i => { \
+                const r = i.getBoundingClientRect(); \
+                const page = i.closest('main.page')?.getBoundingClientRect(); \
+                const [top, bottom] = page ? [page.top, page.bottom] : [0, innerHeight]; \
+                return !(i.complete || r.top >= bottom || r.bottom <= top || (r.width === 0 && r.height === 0)); \
+             }).map(i => `${i.getAttribute('src')} (complete=${i.complete} ${i.naturalWidth}x${i.naturalHeight})`);",
+        )
+        .await
+        .unwrap_or_default();
+        return Err(format!(
+            "{e} ({name}: {} pending: {pending:?})",
+            pending.len()
+        ));
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let path = snapshot(name).await?;
     println!("smoke: wrote {}", path.display());
