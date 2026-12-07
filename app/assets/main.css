@@ -904,10 +904,11 @@ input:focus-visible { outline: none; }
   box-shadow: 0 6px 20px rgb(0 0 0 / .16),
     0 0 24px -8px rgb(var(--wash-glow, 0 0 0) / .10),
     0 0 0 1px rgb(0 0 0 / .06); }
-/* One-shot diagonal sleeve sheen when a track starts; idle (zero cost) after. */
+/* One-shot diagonal sleeve sheen on open and when changing releases; idle
+   (zero cost) after, and hidden without resetting on pause/resume. */
 .np-view-art-sheen { position: absolute; inset: 0; z-index: 2; border-radius: 4px;
   overflow: hidden; pointer-events: none; }
-.np-view.paused .np-view-art-sheen { display: none; }
+.np-view.paused .np-view-art-sheen { visibility: hidden; }
 .np-view-art-sheen::after { content: ""; position: absolute; inset: -20%;
   background: linear-gradient(112deg, transparent 40%, rgb(255 255 255 / .13) 50%, transparent 60%);
   transform: translateX(-85%); opacity: 0;

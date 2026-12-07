@@ -185,8 +185,12 @@ pub fn NowPlayingView() -> Element {
                     // The bar's size, which it has, until this one comes.
                     Cover { cover: song.cover_art.clone(), size: cover_size(), album: song.album_id.clone(),
                         placeholder: 96 }
-                    if song.cover_art.is_some() {
-                        span { key: "{song.id}", class: "np-view-art-sheen", aria_hidden: "true" }
+                    if let Some(sheen_key) = song
+                        .cover_art
+                        .as_deref()
+                        .map(|cover| song.album_id.as_deref().unwrap_or(cover))
+                    {
+                        span { key: "{sheen_key}", class: "np-view-art-sheen", aria_hidden: "true" }
                     }
                 }
                 div { class: "np-view-side",
