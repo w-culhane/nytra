@@ -150,6 +150,9 @@
     const fade = safeFade(el, wash);
     if (fade) el.style.setProperty('--wash-safe-fade', fade);
     else el.style.removeProperty('--wash-safe-fade');
+    if (el.classList.contains('np-view-backdrop')) {
+      el.parentElement?.style.setProperty('--wash-glow', wash.base.join(' '));
+    }
     el.style.background = wash.background;
   };
 
@@ -192,6 +195,9 @@
     }
     el.style.removeProperty('--wash-safe-fade');
     el.style.removeProperty('background');
+    if (el.classList.contains('np-view-backdrop')) {
+      el.parentElement?.style.removeProperty('--wash-glow');
+    }
     const img = new Image();
     img.onload = () => {
       const wash = washOf(img, t);

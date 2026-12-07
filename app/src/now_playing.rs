@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use dioxus::prelude::*;
-use player::{Command, Entry, Queue, Repeat};
+use player::{Command, Entry, PlaybackState, Queue, Repeat};
 
 use subsonic::Client;
 
@@ -119,10 +119,15 @@ pub fn NowPlayingView() -> Element {
     if !open() {
         return rsx! {};
     }
-    let NowPlaying { track, queue, .. } = np();
+    let NowPlaying {
+        track,
+        state,
+        queue,
+    } = np();
     let Some(t) = track else {
         return rsx! {};
     };
+    let playing = matches!(state, PlaybackState::Playing | PlaybackState::Loading);
     let song = t.song;
     // Remixers the title names link from it; any others follow the artist.
     let (title_parts, extra_remixer) = crate::artist::title_with_remixers(&song);
@@ -131,7 +136,12 @@ pub fn NowPlayingView() -> Element {
     let (w_drag, w_dbl) = (window.clone(), window);
 
     rsx! {
-        div { class: "np-view", role: "dialog", aria_label: "Now playing", tabindex: "-1",
+        div {
+            class: "np-view",
+            class: if playing { "playing" } else { "paused" },
+            role: "dialog",
+            aria_label: "Now playing",
+            tabindex: "-1",
             onmounted: move |e| async move { _ = e.set_focus(true).await; },
             onkeydown: move |e: KeyboardEvent| {
                 if e.key() == Key::Named(NamedKey::Escape) {
@@ -241,7 +251,12 @@ pub fn NowPlayingView() -> Element {
                                             let id = e.id;
                                             move |_| player.send(Command::Jump(id))
                                         },
-                                        Cover { cover: e.track.song.cover_art.clone(), size: 96, album: e.track.song.album_id.clone() }
+                                        div { class: "np-view-next-art",
+                                            Cover { cover: e.track.song.cover_art.clone(), size: 96, album: e.track.song.album_id.clone() }
+                                            span { class: "np-view-next-play", aria_hidden: "true",
+                                                Svg { icon: Icon::Play }
+                                            }
+                                        }
                                         div { class: "np-view-next-text",
                                             div { class: "title", "{e.track.song.title}" }
                                             div { class: "muted", {e.track.song.artist.clone().unwrap_or_default()} }
