@@ -842,22 +842,55 @@ input:focus-visible { outline: none; }
 .np-view-main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
   gap: clamp(24px, 5vw, 72px); padding: 12px clamp(24px, 6vw, 96px) clamp(24px, 6vh, 64px); }
 .np-view:has(.np-tl) .np-view-main { padding-bottom: clamp(12px, 3vh, 28px); }
-.np-view-art { flex: none; width: min(56vh, 44vw); }
+.np-view-art { position: relative; flex: none; width: min(56vh, 44vw); }
 .np-view:has(.np-tl) .np-view-art { width: min(50vh, 42vw); }
-/* Cover physicality: crisp sleeve rim, cover-tinted ambient halo when a wash
-   is active, and a gentle settle when paused. */
-.np-view-art .cover { border-radius: 4px;
+/* Luminous sleeve rim: a soft cover-tinted light slowly orbits the 2px
+   perimeter while playing and fades back when paused. No blur on the moving
+   layer so WebKitGTK composites it cheaply. */
+.np-view-art-rim { position: absolute; inset: -2px; z-index: 0; border-radius: 6px;
+  overflow: hidden; pointer-events: none; opacity: .9;
+  transition: opacity .3s ease, transform .26s cubic-bezier(.2, .8, .2, 1); }
+.np-view.paused .np-view-art-rim { opacity: 0; transform: scale(.965); }
+.np-view-art-rim::before { content: ""; position: absolute; inset: -50%;
+  background: conic-gradient(from 0deg,
+    transparent 0deg,
+    rgb(var(--wash-glow, 155 160 170) / .85) 38deg,
+    rgb(255 255 255 / .55) 54deg,
+    rgb(var(--wash-glow, 155 160 170) / .85) 70deg,
+    transparent 118deg,
+    transparent 185deg,
+    rgb(var(--wash-glow, 155 160 170) / .45) 230deg,
+    transparent 280deg);
+  will-change: transform; }
+.app.light .np-view-art-rim::before {
+  background: conic-gradient(from 0deg,
+    transparent 0deg,
+    rgb(var(--wash-glow, 120 125 135) / .75) 38deg,
+    rgb(var(--wash-glow, 120 125 135) / .95) 54deg,
+    rgb(var(--wash-glow, 120 125 135) / .75) 70deg,
+    transparent 118deg,
+    transparent 185deg,
+    rgb(var(--wash-glow, 120 125 135) / .38) 230deg,
+    transparent 280deg); }
+.np-view.playing .np-view-art-rim::before {
+  animation: np-rim-orbit 12s linear infinite; }
+@keyframes np-rim-orbit {
+  to { transform: rotate(360deg); }
+}
+/* Cover physicality: crisp sleeve rim, static cover-tinted ambient halo, and
+   a gentle settle when paused. */
+.np-view-art .cover { position: relative; z-index: 1; border-radius: 4px;
   box-shadow: 0 14px 48px rgb(0 0 0 / .46), 0 0 0 1px rgb(255 255 255 / .08);
   transition: transform .26s cubic-bezier(.2, .8, .2, 1), box-shadow .26s ease; }
 .np-view:has(.np-view-backdrop) .np-view-art .cover {
   box-shadow: 0 14px 48px rgb(0 0 0 / .46),
-    0 0 60px -6px rgb(var(--wash-glow, 0 0 0) / .34),
+    0 0 64px -4px rgb(var(--wash-glow, 0 0 0) / .38),
     0 0 0 1px rgb(255 255 255 / .08); }
 .app.light .np-view-art .cover {
   box-shadow: 0 14px 40px rgb(0 0 0 / .22), 0 0 0 1px rgb(0 0 0 / .08); }
 .app.light .np-view:has(.np-view-backdrop) .np-view-art .cover {
   box-shadow: 0 14px 40px rgb(0 0 0 / .22),
-    0 0 48px -6px rgb(var(--wash-glow, 0 0 0) / .22),
+    0 0 52px -4px rgb(var(--wash-glow, 0 0 0) / .26),
     0 0 0 1px rgb(0 0 0 / .08); }
 .np-view.paused .np-view-art .cover { transform: scale(.965);
   box-shadow: 0 6px 24px rgb(0 0 0 / .34), 0 0 0 1px rgb(255 255 255 / .06); }
@@ -871,6 +904,24 @@ input:focus-visible { outline: none; }
   box-shadow: 0 6px 20px rgb(0 0 0 / .16),
     0 0 24px -8px rgb(var(--wash-glow, 0 0 0) / .10),
     0 0 0 1px rgb(0 0 0 / .06); }
+/* One-shot diagonal sleeve sheen when a track starts; idle (zero cost) after. */
+.np-view-art-sheen { position: absolute; inset: 0; z-index: 2; border-radius: 4px;
+  overflow: hidden; pointer-events: none; }
+.np-view.paused .np-view-art-sheen { display: none; }
+.np-view-art-sheen::after { content: ""; position: absolute; inset: -20%;
+  background: linear-gradient(112deg, transparent 40%, rgb(255 255 255 / .13) 50%, transparent 60%);
+  transform: translateX(-85%); opacity: 0;
+  animation: np-art-sheen .9s cubic-bezier(.22, .61, .36, 1) .08s both; }
+.app.light .np-view-art-sheen::after {
+  background: linear-gradient(112deg, transparent 40%, rgb(255 255 255 / .24) 50%, transparent 60%); }
+@keyframes np-art-sheen {
+  0% { transform: translateX(-85%); opacity: 0; }
+  25%, 75% { opacity: 1; }
+  100% { transform: translateX(85%); opacity: 0; }
+}
+html.page-hidden .np-view-art-rim::before,
+.np-view.scrolling .np-view-art-rim::before,
+html.page-hidden .np-view-art-sheen::after { animation-play-state: paused; }
 /* Up next fills the space below the song and controls and scrolls within the column. */
 .np-view-side { flex: 0 1 var(--np-side-width); min-width: 0; align-self: stretch; display: flex; flex-direction: column;
   gap: 14px; padding-top: clamp(0px, 4vh, 48px); }
@@ -950,6 +1001,8 @@ input:focus-visible { outline: none; }
 .np-view-next-row .dur { font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) {
   .np-view-art .cover, .np-view .np-controls button { transition: none; }
+  .np-view-art-rim { display: none; }
+  .np-view-art-sheen { display: none; }
 }
 @media (width > 799px) and (aspect-ratio > 1/1) {
   .np-view-side:not([data-controls-position="top"], :has(> .np-view-next)) {

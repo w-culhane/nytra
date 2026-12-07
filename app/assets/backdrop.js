@@ -76,7 +76,20 @@
     const tone = c => saturate(c, SATURATE).map(v => Math.round(Math.max(0, Math.min(255, v * bright))));
     const color = rgb => `rgb(${rgb.join(' ')} / ${alpha})`;
     const h = SIZE / 2, q = SIZE / 4;
-    const base = tone(average(data, 0, 0, SIZE, SIZE));
+    const rawBase = average(data, 0, 0, SIZE, SIZE);
+    const base = tone(rawBase);
+    // A luminous cover-tinted glow for the Now Playing cover halo: base is
+    // darkened by --backdrop-brightness in dark mode, so lift dim covers here
+    // while keeping their hue (and prevent pure white from vanishing on light).
+    const sat = saturate(rawBase, 1.8).map(v => Math.max(0, Math.min(255, v)));
+    const peak = Math.max(...sat);
+    const halo = bright < 1
+      ? (peak < 12
+        ? [155, 160, 170]
+        : sat.map(v => Math.round(Math.min(255, v * Math.max(1, 175 / peak)))))
+      : (peak > 220
+        ? [140, 145, 155]
+        : sat.map(v => Math.round(v)));
     const glows = [
       ['0% 0%', average(data, 0, 0, h, h)],
       ['100% 0%', average(data, h, 0, SIZE, h)],
@@ -87,7 +100,7 @@
     const layers = glows.map(([at, rgb], i) =>
       `radial-gradient(ellipse at ${at}, ${color(rgb)}, transparent ${i === 4 ? '60%' : '70%'})`);
     layers.push(`linear-gradient(${color(base)}, ${color(base)})`);
-    return { background: layers.join(', '), base, glows: glows.map(([, rgb]) => rgb), alpha };
+    return { background: layers.join(', '), base, halo, glows: glows.map(([, rgb]) => rgb), alpha };
   };
 
   const mix = (under, over, alpha) => under.map((v, i) => v + (over[i] - v) * alpha);
@@ -151,7 +164,7 @@
     if (fade) el.style.setProperty('--wash-safe-fade', fade);
     else el.style.removeProperty('--wash-safe-fade');
     if (el.classList.contains('np-view-backdrop')) {
-      el.parentElement?.style.setProperty('--wash-glow', wash.base.join(' '));
+      el.parentElement?.style.setProperty('--wash-glow', wash.halo.join(' '));
     }
     el.style.background = wash.background;
   };

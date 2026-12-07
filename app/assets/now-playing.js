@@ -244,4 +244,22 @@
   document.addEventListener('focusout', event => {
     if (event.target?.closest?.(titleLink) && !anim) stop();
   });
+
+  // Pause ambient cover animations while the window/document is hidden so a
+  // minimized or occluded window doesn't tick compositor frames.
+  const syncVisibility = () =>
+    document.documentElement.classList.toggle('page-hidden', document.hidden);
+  document.addEventListener('visibilitychange', syncVisibility);
+  syncVisibility();
+
+  // Pause the orbiting cover rim while scrolling Up Next so WebKitGTK doesn't
+  // union the cover and list dirty rects into a full-window repaint per frame.
+  let scrollTimer = 0;
+  document.addEventListener('scroll', event => {
+    const view = event.target?.closest?.('.np-view');
+    if (!view) return;
+    view.classList.add('scrolling');
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => view.classList.remove('scrolling'), 180);
+  }, true);
 })();
