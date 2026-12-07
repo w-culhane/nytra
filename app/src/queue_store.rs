@@ -8,21 +8,18 @@
 //!
 //! Smoke runs keep it in their own directory and never restore at startup.
 
-use std::cell::Cell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dioxus::prelude::*;
 use player::{Command, PlaybackState, PlayerHandle, Queue, Repeat, SavedQueue};
 use serde::{Deserialize, Serialize};
 use subsonic::{Client, Song};
 
 use crate::offline::{Offline, to_tracks};
 use crate::queues::{DEFAULT_NAME, Parked, Queues, Slot};
-use crate::{NowPlaying, Position, Session, use_player};
+use crate::state::Shared;
 
 /// How often the position is saved while playing (queue changes are saved
 /// within a second).
@@ -32,6 +29,18 @@ const SAVE_EVERY: Duration = Duration::from_secs(15);
 /// that, the UI's queue is the empty one it starts with, and saving it would
 /// overwrite the queues being restored.
 static READY: AtomicBool = AtomicBool::new(false);
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_ready() {
+    READY.store(true, Ordering::SeqCst);
+    DIRTY.store(true, Ordering::SeqCst);
+}
+
+pub fn mark_dirty() {
+    if READY.load(Ordering::SeqCst) {
+        DIRTY.store(true, Ordering::SeqCst);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -206,48 +215,34 @@ fn read() -> Option<Saved> {
 /// Saves the queues as the UI last heard them, now. Does nothing before this
 /// session's queue has been heard from, when signed out, or while a switch is
 /// under way (the next save catches up).
-pub fn save_now() -> Result<(), String> {
+pub fn save_now(shared: &Shared) -> Result<(), String> {
     if !READY.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let (Some(session), Some(np), Some(queues), Some(Position(position))) = (
-        try_consume_context::<Session>(),
-        try_consume_context::<Signal<NowPlaying>>(),
-        try_consume_context::<Signal<Queues>>(),
-        try_consume_context::<Position>(),
-    ) else {
+    let Some(client) = shared.client() else {
         return Ok(());
     };
-    let Some(client) = session.peek().clone() else {
-        return Ok(());
-    };
-    let played = np.peek().queue.clone();
-    match Saved::of(&client, &queues.peek(), &played, *position.peek()) {
+    let played = shared.with_now_playing(|np| np.queue.clone());
+    let queues = shared.queues();
+    let position = shared.position();
+    match Saved::of(&client, &queues, &played, position) {
         Some(saved) => write(&saved),
         None => Err("a queue switch is under way".into()),
     }
 }
 
-/// Snapshots the current queue handles (`Arc::clone` only — cheap on the UI
-/// thread) and serializes + writes `queues.json` on a background blocking thread.
-async fn save_async() -> Result<(), String> {
+/// Snapshots the current queue handles (`Arc::clone` only — cheap) and
+/// serializes + writes `queues.json` on a background blocking thread.
+async fn save_async(shared: &Shared) -> Result<(), String> {
     if !READY.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let (Some(session), Some(np), Some(queues), Some(Position(position))) = (
-        try_consume_context::<Session>(),
-        try_consume_context::<Signal<NowPlaying>>(),
-        try_consume_context::<Signal<Queues>>(),
-        try_consume_context::<Position>(),
-    ) else {
+    let Some(client) = shared.client() else {
         return Ok(());
     };
-    let Some(client) = session.peek().clone() else {
-        return Ok(());
-    };
-    let queues_snapshot = queues.peek().clone();
-    let played = np.peek().queue.clone();
-    let pos = *position.peek();
+    let queues_snapshot = shared.queues();
+    let played = shared.with_now_playing(|np| np.queue.clone());
+    let pos = shared.position();
     tokio::task::spawn_blocking(
         move || match Saved::of(&client, &queues_snapshot, &played, pos) {
             Some(saved) => write(&saved),
@@ -264,7 +259,7 @@ pub fn restore(
     client: &Client,
     offline: &Offline,
     player: &PlayerHandle,
-    mut queues: Signal<Queues>,
+    shared: &Arc<Shared>,
 ) -> bool {
     let Some(saved) = read() else {
         return false;
@@ -307,64 +302,53 @@ pub fn restore(
             }
         })
         .collect();
-    queues.write().restore(slots, active);
+    shared.update_queues(|q| q.restore(slots, active));
     if let Some(q) = played {
         player.send(Command::Restore(q));
     }
     true
 }
 
-/// For the signed-in shell: restores the saved queues (if the player has
-/// nothing queued yet and there's only the one queue), then saves them
-/// whenever they change and the position every so often while playing.
-pub fn use_queue_store(client: Client, offline: Offline) {
-    let np = use_context::<Signal<NowPlaying>>();
-    let queues = use_context::<Signal<Queues>>();
-    let player = use_player();
-    // The queue the UI started with (or had at sign-in), to tell when the
-    // player has reported one since.
-    let initial = use_hook(|| np.peek().queue.clone());
-    use_hook(|| {
-        READY.store(false, Ordering::SeqCst);
-        let empty = np.peek().queue.is_empty() && queues.peek().slots().len() == 1;
-        if crate::smoke::dir().is_none() && empty {
-            restore(&client, &offline, &player, queues);
-        }
-    });
-    let dirty = use_hook(|| Rc::new(Cell::new(false)));
-    use_effect({
-        let dirty = dirty.clone();
-        move || {
-            // Any change to the queues (a switch, a rename) is one to save.
-            queues.read();
-            if !Arc::ptr_eq(&np.read().queue, &initial) {
-                READY.store(true, Ordering::SeqCst);
-                dirty.set(true);
+/// Starts queue persistence for a signed-in session: restores saved queues (if
+/// the player has nothing queued yet and there's only one queue), then returns
+/// a background task handle that saves on change and periodically while playing.
+pub fn start_session(
+    shared: Arc<Shared>,
+    client: &Client,
+    offline: &Offline,
+) -> tokio::task::JoinHandle<()> {
+    READY.store(false, Ordering::SeqCst);
+    DIRTY.store(false, Ordering::SeqCst);
+    let empty = shared.with_now_playing(|np| np.queue.is_empty())
+        && shared.with_queues(|q| q.slots().len() == 1);
+    if crate::smoke::dir().is_none()
+        && empty
+        && let Some(player) = shared.player()
+    {
+        restore(client, offline, player, &shared);
+    }
+    let session_gen = shared.generation();
+    crate::runtime::spawn(async move {
+        let mut saved_at = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if shared.generation() != session_gen {
+                break;
             }
-        }
-    });
-    use_future(move || {
-        let dirty = dirty.clone();
-        async move {
-            let mut saved_at = Instant::now();
-            loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let playing = np.peek().state == PlaybackState::Playing;
-                if dirty.get() || (playing && saved_at.elapsed() >= SAVE_EVERY) {
-                    saved_at = Instant::now();
-                    if !queues.peek().settled() {
-                        // Mid-switch: try again next time round.
-                        dirty.set(true);
-                        continue;
-                    }
-                    dirty.set(false);
-                    if let Err(e) = save_async().await {
-                        tracing::warn!("couldn't save the queues: {e}");
-                    }
+            let playing = shared.with_now_playing(|np| np.state == PlaybackState::Playing);
+            if DIRTY.swap(false, Ordering::SeqCst) || (playing && saved_at.elapsed() >= SAVE_EVERY)
+            {
+                saved_at = Instant::now();
+                if !shared.with_queues(|q| q.settled()) {
+                    DIRTY.store(true, Ordering::SeqCst);
+                    continue;
+                }
+                if let Err(e) = save_async(&shared).await {
+                    tracing::warn!("couldn't save the queues: {e}");
                 }
             }
         }
-    });
+    })
 }
 
 #[cfg(test)]

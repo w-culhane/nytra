@@ -62,15 +62,13 @@ impl Look {
         }
     }
 
-    /// Per-look CSS: the accent colors. Theme tokens live in main.css.
-    pub fn css(self) -> String {
-        let [r, g, b] = self.accent;
-        let on_accent = if contrast_with_white(self.accent) >= MIN_CONTRAST {
-            "#ffffff"
+    /// Foreground color for text/icons on the accent (`#ffffff` or `#000000`).
+    pub fn on_accent(self) -> [u8; 3] {
+        if contrast_with_white(self.accent) >= MIN_CONTRAST {
+            [0xff, 0xff, 0xff]
         } else {
-            "#000000"
-        };
-        format!(":root {{ --accent: #{r:02x}{g:02x}{b:02x}; --on-accent: {on_accent}; }}")
+            [0x00, 0x00, 0x00]
+        }
     }
 
     fn with_overrides(mut self) -> Self {
@@ -141,11 +139,11 @@ mod tests {
     fn accent_text_follows_contrast() {
         // Every stock GNOME accent (red, blue, and yellow at exactly 3:1) takes
         // white text; a pale custom accent needs black.
-        let css = |accent| Look { dark: true, accent }.css();
-        assert!(css([0xe6, 0x2d, 0x42]).contains("#ffffff"));
-        assert!(css([0x35, 0x84, 0xe4]).contains("#ffffff"));
-        assert!(css([0xc8, 0x88, 0x00]).contains("#ffffff"));
-        assert!(css([0xf6, 0xd3, 0x2d]).contains("#000000"));
+        let on = |accent| Look { dark: true, accent }.on_accent();
+        assert_eq!(on([0xe6, 0x2d, 0x42]), [0xff, 0xff, 0xff]);
+        assert_eq!(on([0x35, 0x84, 0xe4]), [0xff, 0xff, 0xff]);
+        assert_eq!(on([0xc8, 0x88, 0x00]), [0xff, 0xff, 0xff]);
+        assert_eq!(on([0xf6, 0xd3, 0x2d]), [0x00, 0x00, 0x00]);
     }
 
     #[test]

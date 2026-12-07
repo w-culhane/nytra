@@ -5,13 +5,18 @@
   cmake,
   cacert,
   desktop-file-utils,
-  wrapGAppsHook3,
-  gtk3,
-  webkitgtk_4_1,
-  libsoup_3,
-  glib-networking,
+  makeWrapper,
+  fontconfig,
+  freetype,
+  expat,
   dbus,
-  openssl,
+  libxkbcommon,
+  wayland,
+  libGL,
+  libx11,
+  libxcursor,
+  libxi,
+  libxrandr,
   gst_all_1,
 }:
 
@@ -29,29 +34,52 @@ let
     ];
   };
 
+  runtimeLibs = [
+    wayland
+    libxkbcommon
+    libGL
+    libx11
+    libxcursor
+    libxi
+    libxrandr
+    fontconfig
+    freetype
+  ];
+
+  gstPluginPath = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (
+    with gst_all_1;
+    [
+      gstreamer
+      gst-plugins-base
+      gst-plugins-good
+      gst-libav
+    ]
+  );
+
   commonArgs = {
     pname = "nytra";
     version = (builtins.fromTOML (builtins.readFile (src + "/Cargo.toml"))).workspace.package.version;
     inherit src;
     strictDeps = true;
 
-    # wrapGAppsHook3 is only needed to install, but it adds librsvg and
-    # dconf to the build environment (PKG_CONFIG_PATH, the C and linker
-    # flags). Left out of cargoArtifacts, it makes every -sys crate's build
-    # script, and all that depends on them, run again in the package.
     nativeBuildInputs = [
       pkg-config
       cmake
-      wrapGAppsHook3
+      makeWrapper
     ];
     dontUseCmakeConfigure = true;
     buildInputs = [
-      gtk3
-      webkitgtk_4_1
-      libsoup_3
-      glib-networking
+      fontconfig
+      freetype
+      expat
       dbus
-      openssl
+      libxkbcommon
+      wayland
+      libGL
+      libx11
+      libxcursor
+      libxi
+      libxrandr
     ]
     ++ (with gst_all_1; [
       gstreamer
@@ -92,12 +120,21 @@ craneLib.buildPackage (
     installPhase = ''
       runHook preInstall
       sh packaging/linux/install.sh target/release/nytra "$out/bin" "$out/share"
+      wrapProgram "$out/bin/nytra" \
+        --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
+        --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${gstPluginPath}"
       desktop-file-validate "$out/share/applications/com.nytra.desktop.desktop"
       runHook postInstall
     '';
 
     passthru = {
-      inherit commonArgs cargoArtifacts testArgs;
+      inherit
+        commonArgs
+        cargoArtifacts
+        testArgs
+        runtimeLibs
+        gstPluginPath
+        ;
     };
 
     meta = {

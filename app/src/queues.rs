@@ -11,10 +11,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dioxus::prelude::*;
-use player::{Command, PlaybackState, PlayerHandle, Queue, SavedQueue, Track};
+use player::{Command, PlaybackState, Queue, SavedQueue, Track};
 
-use crate::NowPlaying;
+use crate::state::{NowPlaying, Shared};
 
 pub const MAX_QUEUES: usize = 20;
 
@@ -367,6 +366,7 @@ fn playing(np: &NowPlaying) -> bool {
 /// is replaced. `shuffle`: whether to shuffle (`None`: a new queue isn't,
 /// a replaced one keeps its setting).
 pub fn play(
+    shared: &Arc<Shared>,
     tracks: Vec<Track>,
     start: usize,
     shuffle: Option<bool>,
@@ -376,51 +376,55 @@ pub fn play(
     if tracks.is_empty() {
         return;
     }
-    let player = consume_context::<PlayerHandle>();
-    let np = consume_context::<Signal<NowPlaying>>();
-    let mut queues = consume_context::<Signal<Queues>>();
-    let replace = {
-        let q = queues.peek();
-        let active = q.active_slot();
-        (source.is_some() && active.source == source) || np.peek().queue.is_empty()
+    let Some(player) = shared.player() else {
+        return;
     };
+    let replace = shared.with_queues(|q| {
+        let active = q.active_slot();
+        (source.is_some() && active.source == source)
+            || shared.with_now_playing(|np| np.queue.is_empty())
+    });
     if replace {
-        queues.write().rename_active(name, source);
+        shared.update_queues(|q| q.rename_active(name, source));
         if let Some(on) = shuffle {
             player.send(Command::SetShuffle(on));
         }
         player.send(Command::PlayQueue { tracks, start });
     } else {
-        let token = queues.write().start(name, source);
+        let token = shared.update_queues(|q| q.start(name, source));
         player.send(Command::Switch {
             token,
             to: new_queue(tracks, start, shuffle.unwrap_or(false)),
             play: true,
         });
     }
+    crate::queue_store::mark_dirty();
 }
 
 /// Plays parked queue `id` in place of the one played: it carries on from
 /// where it was if the player is playing, else waits there.
-pub fn switch_to(id: QueueId) {
-    let player = consume_context::<PlayerHandle>();
-    let np = consume_context::<Signal<NowPlaying>>();
-    let mut queues = consume_context::<Signal<Queues>>();
-    let Some((token, parked)) = queues.write().switch_to(id) else {
+pub fn switch_to(shared: &Arc<Shared>, id: QueueId) {
+    let Some(player) = shared.player() else {
         return;
     };
+    let Some((token, parked)) = shared.update_queues(|q| q.switch_to(id)) else {
+        return;
+    };
+    let is_playing = shared.with_now_playing(playing);
     player.send(Command::Switch {
         token,
         to: SavedQueue::of(&parked.queue, parked.position),
-        play: playing(&np.peek()),
+        play: is_playing,
     });
+    crate::queue_store::mark_dirty();
 }
 
 /// Removes queue `id` (see [`Queues::remove`]).
-pub fn remove(id: QueueId) {
-    let player = consume_context::<PlayerHandle>();
-    let mut queues = consume_context::<Signal<Queues>>();
-    let removed = queues.write().remove(id);
+pub fn remove(shared: &Arc<Shared>, id: QueueId) {
+    let Some(player) = shared.player() else {
+        return;
+    };
+    let removed = shared.update_queues(|q| q.remove(id));
     match removed {
         Removed::Parked => {}
         Removed::Switch(token, parked) => player.send(Command::Switch {
@@ -430,14 +434,17 @@ pub fn remove(id: QueueId) {
         }),
         Removed::Cleared => player.send(Command::Clear),
     }
+    crate::queue_store::mark_dirty();
 }
 
 /// Drops every queue but one, emptied, and stops the player.
-pub fn clear_all() {
-    let player = consume_context::<PlayerHandle>();
-    let mut queues = consume_context::<Signal<Queues>>();
-    queues.write().clear_all();
+pub fn clear_all(shared: &Arc<Shared>) {
+    let Some(player) = shared.player() else {
+        return;
+    };
+    shared.update_queues(|q| q.clear_all());
     player.send(Command::Clear);
+    crate::queue_store::mark_dirty();
 }
 
 #[cfg(test)]

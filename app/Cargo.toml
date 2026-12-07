@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-dioxus = { workspace = true, features = ["desktop"] }
+slint.workspace = true
+image.workspace = true
 subsonic.workspace = true
 player.workspace = true
 library.workspace = true
@@ -28,11 +29,10 @@ url.workspace = true
 # with these features, so it adds no crate.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 
-# Offscreen UI snapshots (see src/smoke.rs). Versions must match what wry links.
+[build-dependencies]
+slint-build.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = "2.0.1"
-cairo-rs = { version = "0.18", features = ["png"] }
-gio = "0.18"
-gtk = "0.18"
 async-io = "2.6"
 mpris-server = "0.11"
+rustix = { version = "1", features = ["fs"] }

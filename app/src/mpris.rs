@@ -3,7 +3,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dioxus::prelude::*;
 use futures_util::future::{Either, select};
 use mpris_server::{
     LoopStatus, Metadata, PlaybackStatus, PlayerInterface, Property, RootInterface, Server, Time,
@@ -13,7 +12,13 @@ use mpris_server::{
 use player::{Command, EntryId, Event, PlaybackState, PlayerHandle, Queue, Repeat};
 use tokio::sync::{mpsc, watch};
 
-use crate::{NowPlaying, offline::Offline, volume::Volume};
+use crate::volume::Volume;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAction {
+    Raise,
+    Quit,
+}
 
 const PLAYER_NAME: &str = "nytra";
 const TRACK_PATH: &str = "/com/nytra/desktop/track/";
@@ -156,21 +161,15 @@ impl Mpris {
     pub fn start(
         player: PlayerHandle,
         volume: Volume,
-        window: dioxus::desktop::DesktopContext,
+        mut on_window: impl FnMut(WindowAction) + Send + 'static,
     ) -> Self {
         let (mpris, notices) = Self::new(player, volume);
         let handle = mpris.clone();
-        spawn(async move {
+        crate::runtime::spawn(async move {
             let outcome = handle
                 .run(notices, |notice| match notice {
-                    Notice::Raise => {
-                        window.set_minimized(false);
-                        window.set_focus();
-                    }
-                    Notice::Quit => {
-                        crate::save_queues_before_close();
-                        window.close();
-                    }
+                    Notice::Raise => on_window(WindowAction::Raise),
+                    Notice::Quit => on_window(WindowAction::Quit),
                     _ => {}
                 })
                 .await;
@@ -560,56 +559,60 @@ impl PlayerInterface for Mpris {
 /// once, then the big one when it lands (as long as that can take:
 /// [`library::STALL_LIMIT`], when the server is slow), since desktop media
 /// controls draw it well above thumbnail size.
-pub fn use_cover_art(offline: Offline) {
-    let mpris = use_context::<Option<Mpris>>();
-    let now_playing = use_context::<Signal<NowPlaying>>();
-    let current = use_memo(move || now_playing.read().queue.current_id());
-    use_resource(move || {
-        let id = current();
-        let wanted = crate::now_playing::cover_size();
-        let job = mpris
-            .clone()
-            .zip(offline.0.clone())
-            .zip(id)
-            .and_then(|((mpris, store), id)| {
-                let queue = &now_playing.peek().queue;
-                let song = &queue.get(id)?.track.song;
-                if song.cover_art.is_none() && song.album_id.is_none() {
-                    return None;
-                }
-                Some((
-                    mpris,
-                    store,
-                    id,
-                    song.cover_art.clone(),
-                    song.album_id.clone(),
-                ))
-            });
-        async move {
-            let Some((mpris, store, id, cover, album)) = job else {
-                return;
-            };
-            let give_up = Instant::now() + library::STALL_LIMIT + Duration::from_secs(5);
-            let mut shown = None;
-            while Instant::now() < give_up {
-                if let Some((path, size)) = crate::offline::nearest_cached_cover(
-                    &store,
-                    cover.as_deref(),
-                    wanted,
-                    album.as_deref(),
-                ) && shown.as_ref() != Some(&path)
-                    && let Ok(url) = url::Url::from_file_path(&path)
-                {
-                    mpris.set_art(id, url.into());
-                    shown = Some(path);
-                    if size >= wanted {
-                        break;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
+pub fn sync_cover_art(
+    shared: &Arc<crate::state::Shared>,
+    last_id: &mut Option<EntryId>,
+    task: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    let queue = shared.with_now_playing(|np| np.queue.clone());
+    let current_id = queue.current_id();
+    if *last_id == current_id {
+        return;
+    }
+    *last_id = current_id;
+    if let Some(prev) = task.take() {
+        prev.abort();
+    }
+    let Some(id) = current_id else {
+        return;
+    };
+    let Some(mpris) = shared.mpris() else {
+        return;
+    };
+    let Some(store) = shared.offline().0 else {
+        return;
+    };
+    let Some((cover, album)) = queue.get(id).and_then(|entry| {
+        let song = &entry.track.song;
+        if song.cover_art.is_none() && song.album_id.is_none() {
+            return None;
         }
-    });
+        Some((song.cover_art.clone(), song.album_id.clone()))
+    }) else {
+        return;
+    };
+    let wanted = crate::now_playing::cover_size();
+    *task = Some(crate::runtime::spawn(async move {
+        let give_up = Instant::now() + library::STALL_LIMIT + Duration::from_secs(5);
+        let mut shown = None;
+        while Instant::now() < give_up {
+            if let Some((path, size)) = crate::offline::nearest_cached_cover(
+                &store,
+                cover.as_deref(),
+                wanted,
+                album.as_deref(),
+            ) && shown.as_ref() != Some(&path)
+                && let Ok(url) = url::Url::from_file_path(&path)
+            {
+                mpris.set_art(id, url.into());
+                shown = Some(path);
+                if size >= wanted {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }));
 }
 
 #[cfg(test)]

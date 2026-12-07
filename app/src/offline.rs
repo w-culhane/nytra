@@ -2,14 +2,15 @@
 //! open, whether the server is reachable, album loading that falls back to the
 //! store, syncing the whole library, and cover art served from disk.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dioxus::prelude::*;
 use library::Store;
 use player::Track;
 use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Playlist, PlaylistWithSongs, Song};
+
+use crate::catalog::Catalog;
+use crate::state::Shared;
 
 /// Downloads at once: bounds the load on the server, as a song can start a
 /// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
@@ -73,28 +74,6 @@ impl Offline {
     /// Why the library couldn't be opened, if it wasn't.
     pub fn problem(&self) -> Option<&str> {
         self.1.as_deref()
-    }
-}
-
-/// What the app knows about the server connection.
-#[derive(Clone, Copy)]
-pub struct Server {
-    /// The last request couldn't reach the server: prefer saved data, and say so.
-    pub unreachable: Signal<bool>,
-    /// The album list is being refreshed behind what's shown.
-    pub refreshing: Signal<bool>,
-}
-
-/// Where long-running work (syncs) is spawned: the logged-in shell's scope.
-/// Spawned from a page instead, it would be dropped when the page is left,
-/// stopping the sync midway and leaving its state stuck as running.
-#[derive(Clone, Copy)]
-pub struct Background(pub ScopeId);
-
-impl Background {
-    /// Runs `fut` until it ends or the shell goes (sign-out).
-    pub fn spawn(self, fut: impl Future<Output = ()> + 'static) {
-        dioxus::core::Runtime::current().spawn(self.0, fut);
     }
 }
 
@@ -249,87 +228,48 @@ impl MetadataStep {
     }
 }
 
-/// What's syncing and how far along, for the toolbar's indicator and
-/// Settings, and the offline library's size.
-#[derive(Clone, Copy)]
-pub struct LibrarySync {
-    pub state: Signal<SyncState>,
-    /// Live transfer details read by Settings.
-    pub download_activity: Signal<DownloadActivity>,
-    /// How far the metadata sync under way has got (Refresh's or the file
-    /// sync's own; see [`Server::refreshing`]).
-    pub metadata: Signal<MetadataStep>,
-    /// Asked to stop the file sync under way.
-    stop: Signal<bool>,
-    /// `None` until first measured.
-    pub usage: Signal<Option<library::Usage>>,
-    /// Songs the last sync couldn't download: how many, and the first reason.
-    pub skipped: Signal<Option<(usize, String)>>,
-    /// Why the last automatic sync didn't download (see [`auto_sync`]).
-    pub held: Signal<Option<Held>>,
-    /// Albums with every song downloaded, for their badges. Also changes
-    /// when songs are (see [`LibrarySync::refresh_saved`]).
-    pub saved: Signal<Arc<HashSet<String>>>,
+/// Looks up which albums are saved again (off the UI thread). Called
+/// when songs come or go: after a sync, a Refresh, and every few seconds
+/// during a file sync.
+pub async fn refresh_saved(shared: &Arc<Shared>) {
+    let Some(store) = shared.offline().0 else {
+        return;
+    };
+    let session_gen = shared.generation();
+    match tokio::task::spawn_blocking(move || store.saved_albums()).await {
+        Ok(Ok(saved)) => {
+            if shared.generation() == session_gen {
+                shared.set_saved(Arc::new(saved));
+            }
+        }
+        Ok(Err(e)) => tracing::warn!("saved albums: {e}"),
+        Err(e) => tracing::warn!("saved albums: {e}"),
+    }
 }
 
-impl LibrarySync {
-    pub fn new() -> Self {
-        Self {
-            state: Signal::new(SyncState::Idle),
-            download_activity: Signal::new(DownloadActivity::default()),
-            metadata: Signal::new(MetadataStep::Starting),
-            stop: Signal::new(false),
-            usage: Signal::new(None),
-            skipped: Signal::new(None),
-            held: Signal::new(None),
-            saved: Signal::new(Arc::default()),
-        }
-    }
+/// Measures the offline library again, and which albums are saved (off the UI
+/// thread).
+pub fn refresh_usage(shared: Arc<Shared>) {
+    crate::runtime::spawn(async move {
+        refresh_usage_now(&shared).await;
+    });
+}
 
-    /// Stops the sync under way (a Refresh's metadata sync, or Settings'
-    /// sync). Songs already downloaded stay, and the next sync carries on.
-    pub fn stop(mut self) {
-        self.stop.set(true);
-    }
-
-    /// For a sync starting: clears any earlier stop and returns the signal
-    /// that stops this one.
-    pub fn begin(mut self) -> Signal<bool> {
-        self.stop.set(false);
-        self.stop
-    }
-
-    /// Looks up which albums are saved again (off the UI thread). Called
-    /// when songs come or go: after a sync, a Refresh, and every few seconds
-    /// during a file sync. Albums shown with badges change only if it did.
-    pub async fn refresh_saved(mut self, offline: Offline) {
-        let Some(store) = offline.0 else {
-            return;
-        };
-        match tokio::task::spawn_blocking(move || store.saved_albums()).await {
-            Ok(Ok(saved)) => {
-                if **self.saved.peek() != saved {
-                    self.saved.set(Arc::new(saved));
-                }
+pub async fn refresh_usage_now(shared: &Arc<Shared>) {
+    refresh_saved(shared).await;
+    let Some(store) = shared.offline().0 else {
+        return;
+    };
+    let session_gen = shared.generation();
+    let kbps = crate::config::offline().kbps;
+    match tokio::task::spawn_blocking(move || store.usage(kbps)).await {
+        Ok(Ok(usage)) => {
+            if shared.generation() == session_gen {
+                shared.set_usage(Some(usage));
             }
-            Ok(Err(e)) => tracing::warn!("saved albums: {e}"),
-            Err(e) => tracing::warn!("saved albums: {e}"),
         }
-    }
-
-    /// Measures the offline library again, and which albums are saved (off
-    /// the UI thread).
-    pub async fn refresh_usage(mut self, offline: Offline) {
-        self.refresh_saved(offline.clone()).await;
-        let Some(store) = offline.0.clone() else {
-            return;
-        };
-        let kbps = crate::config::offline().kbps;
-        match tokio::task::spawn_blocking(move || store.usage(kbps)).await {
-            Ok(Ok(usage)) => self.usage.set(Some(usage)),
-            Ok(Err(e)) => tracing::warn!("offline library size: {e}"),
-            Err(e) => tracing::warn!("offline library size: {e}"),
-        }
+        Ok(Err(e)) => tracing::warn!("offline library size: {e}"),
+        Err(e) => tracing::warn!("offline library size: {e}"),
     }
 }
 
@@ -358,19 +298,21 @@ impl Drop for AbortOnDrop {
 }
 
 /// Runs `work` (a sync) on a Tokio worker, passing its progress to `on_progress`
-/// here. The work stops if this task is dropped (e.g. on sign-out), or, with
-/// `stop`, when that's set: then this returns `None`. Stopping mid-file leaves
-/// only a `.part` file, cleaned up when the library is next opened.
+/// here. The work stops if this task is dropped (e.g. on sign-out), or, when
+/// `check_stop` is true and `shared.sync_stopped()` becomes true: then this
+/// returns `None`. Stopping mid-file leaves only a `.part` file, cleaned up
+/// when the library is next opened.
 async fn on_worker<T, F>(
+    shared: &Arc<Shared>,
     work: impl FnOnce(tokio::sync::mpsc::UnboundedSender<library::SyncProgress>) -> F,
     mut on_progress: impl AsyncFnMut(library::SyncProgress),
-    stop: Option<Signal<bool>>,
+    check_stop: bool,
 ) -> Option<library::Result<T>>
 where
     T: Send + 'static,
     F: Future<Output = library::Result<T>> + Send + 'static,
 {
-    let stopped = || stop.is_some_and(|s| *s.peek());
+    let stopped = || check_stop && shared.sync_stopped();
     if stopped() {
         return None;
     }
@@ -383,7 +325,7 @@ where
                 Some(p) => on_progress(p).await,
                 None => break,
             },
-            _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if stop.is_some() => {}
+            _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if check_stop => {}
         }
         if stopped() {
             return None;
@@ -398,25 +340,20 @@ where
 
 /// Metadata sync (see `library::sync`): makes the saved albums and songs match
 /// the server's. The album list goes on screen as soon as it arrives (with a
-/// loading screen's progress before, if nothing is shown yet), and
-/// [`LibrarySync::metadata`] follows it. Records whether the server could
-/// be reached. The caller makes sure only one runs at a time and sets
-/// [`Server::refreshing`]. Returns `None` if `stop` stopped it.
+/// loading screen's progress before, if nothing is shown yet). Records whether
+/// the server could be reached. Returns `None` if stopped.
 pub async fn sync_metadata(
+    shared: &Arc<Shared>,
     client: &Client,
     store: Arc<library::Store>,
-    server: Server,
-    mut catalog: Signal<crate::catalog::Catalog>,
-    sync: LibrarySync,
-    stop: Option<Signal<bool>>,
+    check_stop: bool,
 ) -> Option<library::Result<library::MetadataReport>> {
-    use crate::catalog::Catalog;
-    let showing = matches!(*catalog.peek(), Catalog::Ready(_));
-    let mut step = sync.metadata;
-    step.set(MetadataStep::Starting);
+    let showing = matches!(shared.catalog(), Catalog::Ready(_));
+    shared.set_metadata_step(MetadataStep::Starting);
     let covers = (client.clone(), store.clone());
     let client = client.clone();
     let result = on_worker(
+        shared,
         move |tx| async move {
             store
                 .sync_metadata(&client, |p| {
@@ -426,7 +363,7 @@ pub async fn sync_metadata(
         },
         async |p| match p {
             library::SyncProgress::Albums { done, total } if !showing => {
-                catalog.set(Catalog::Loading {
+                shared.set_catalog(Catalog::Loading {
                     done,
                     total: Some(total),
                     covers: None,
@@ -434,37 +371,34 @@ pub async fn sync_metadata(
             }
             library::SyncProgress::AlbumsListed(albums) => {
                 if !showing {
-                    first_covers(&covers.0, &covers.1, &albums, catalog).await;
+                    first_covers(shared, &covers.0, &covers.1, &albums).await;
                 }
                 if crate::smoke::dir().is_some() && !showing {
                     // Smoke runs only: libraries that load instantly would
                     // otherwise leave nothing of the loading screen to capture.
                     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 }
-                catalog.set(Catalog::Ready(Arc::new(albums)));
+                shared.set_catalog(Catalog::Ready(Arc::new(albums)));
             }
             library::SyncProgress::Songs { done, total } => {
-                step.set(MetadataStep::Songs { done, total })
+                shared.set_metadata_step(MetadataStep::Songs { done, total });
             }
-            library::SyncProgress::Saving => step.set(MetadataStep::Saving),
+            library::SyncProgress::Saving => shared.set_metadata_step(MetadataStep::Saving),
             _ => {}
         },
-        stop,
+        check_stop,
     )
     .await?;
-    let mut unreachable = server.unreachable;
-    unreachable.set(matches!(&result, Err(library::Error::Server(e)) if e.is_unreachable()));
+    shared.set_unreachable(matches!(
+        &result,
+        Err(library::Error::Server(e)) if e.is_unreachable()
+    ));
     if let Ok(report) = &result {
-        catalog.set(Catalog::Ready(Arc::new(report.albums.clone())));
-        cache_album_covers(covers.0, covers.1, &report.albums);
+        shared.set_catalog(Catalog::Ready(Arc::new(report.albums.clone())));
+        cache_album_covers(shared, covers.0, covers.1, &report.albums);
     }
     // The sync sent any favourites waiting, and may have brought others.
-    if let (Some(favourites), Some(offline)) = (
-        try_consume_context::<crate::favourites::Favourites>(),
-        try_consume_context::<Offline>(),
-    ) {
-        crate::favourites::reload(favourites, offline).await;
-    }
+    crate::favourites::reload(shared).await;
     Some(result)
 }
 
@@ -489,10 +423,8 @@ const FIRST_COVERS: usize = 48;
 const FIRST_COVERS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The albums' cover ids in the grid's order, as it's sorted now.
-fn grid_covers(albums: &[subsonic::Album]) -> Vec<String> {
-    let order = try_consume_context::<Signal<crate::Library>>()
-        .map(|l| l.peek().order)
-        .unwrap_or_default();
+fn grid_covers(shared: &Shared, albums: &[subsonic::Album]) -> Vec<String> {
+    let order = shared.library().order;
     crate::catalog::arrange(albums, order, "", None, None)
         .into_iter()
         .filter_map(|i| albums[i].cover_art.clone())
@@ -503,18 +435,18 @@ fn grid_covers(albums: &[subsonic::Album]) -> Vec<String> {
 /// all turns at once, with the loading screen counting them down (for at
 /// most [`FIRST_COVERS_WAIT`]), so the grid opens with its covers showing.
 async fn first_covers(
+    shared: &Arc<Shared>,
     client: &Client,
     store: &library::Store,
     albums: &[subsonic::Album],
-    mut catalog: Signal<crate::catalog::Catalog>,
 ) {
-    let ids = grid_covers(albums).into_iter().take(FIRST_COVERS);
+    let ids = grid_covers(shared, albums).into_iter().take(FIRST_COVERS);
     let n = albums.len();
     let mut of = 0;
     let fetch = store.cache_covers(client, ids, GRID_COVER_SIZE, FIRST_COVERS, |left| {
         of = of.max(left);
         if of > 0 {
-            catalog.set(crate::catalog::Catalog::Loading {
+            shared.set_catalog(Catalog::Loading {
                 done: n,
                 total: Some(n),
                 covers: Some((of - left, of)),
@@ -532,7 +464,12 @@ async fn first_covers(
 /// background and in the grid's order, so the whole grid shows at once and
 /// offline. One pass at a time; not in smoke runs, whose timings it would
 /// disturb.
-fn cache_album_covers(client: Client, store: Arc<library::Store>, albums: &[subsonic::Album]) {
+fn cache_album_covers(
+    shared: &Shared,
+    client: Client,
+    store: Arc<library::Store>,
+    albums: &[subsonic::Album],
+) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if crate::smoke::dir().is_some() {
@@ -548,7 +485,7 @@ fn cache_album_covers(client: Client, store: Arc<library::Store>, albums: &[subs
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let ids = grid_covers(albums);
+    let ids = grid_covers(shared, albums);
     tokio::spawn(async move {
         let cached = store
             .cache_covers(&client, ids, GRID_COVER_SIZE, ALBUM_COVERS_PARALLEL, |_| {})
@@ -593,14 +530,11 @@ fn held_for_space(free: Option<u64>, remaining: u64) -> Option<Held> {
 /// Free space on the disk holding `dir`.
 #[cfg(target_os = "linux")]
 fn free_space(dir: &std::path::Path) -> Option<u64> {
-    use gio::prelude::*;
-    let free = gio::FILE_ATTRIBUTE_FILESYSTEM_FREE.as_str();
-    let info = gio::File::for_path(dir)
-        .query_filesystem_info(free, gio::Cancellable::NONE)
+    let stat = rustix::fs::statvfs(dir)
         .inspect_err(|e| tracing::debug!("couldn't ask for free space: {e}"))
         .ok()?;
-    info.has_attribute(free)
-        .then(|| info.attribute_uint64(free))
+    #[allow(clippy::unnecessary_cast)]
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -609,15 +543,28 @@ fn free_space(_: &std::path::Path) -> Option<u64> {
 }
 
 /// Whether the system says the connection is metered (NetworkManager's
-/// setting, through GIO). Call on the UI thread.
+/// `Metered` D-Bus property).
 #[cfg(target_os = "linux")]
-fn metered() -> bool {
-    use gio::prelude::*;
-    gio::NetworkMonitor::default().is_network_metered()
+async fn metered() -> bool {
+    let Ok(conn) = mpris_server::zbus::Connection::system().await else {
+        return false;
+    };
+    let Ok(proxy) = mpris_server::zbus::Proxy::new(
+        &conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+    )
+    .await
+    else {
+        return false;
+    };
+    // NM_METERED_YES (1) or NM_METERED_GUESS_YES (3).
+    matches!(proxy.get_property::<u32>("Metered").await, Ok(1 | 3))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn metered() -> bool {
+async fn metered() -> bool {
     false
 }
 
@@ -643,52 +590,39 @@ impl From<&library::Error> for Stopped {
 
 /// A sync: metadata first, so the files match what the server has now, then
 /// the files (see `library::sync`). Does nothing while one runs;
-/// [`LibrarySync::stop`] stops it.
-pub async fn run_sync(
-    client: Client,
-    offline: Offline,
-    sync: LibrarySync,
-    mut server: Server,
-    catalog: Signal<crate::catalog::Catalog>,
-    trigger: SyncTrigger,
-) {
-    let LibrarySync {
-        mut state,
-        mut download_activity,
-        mut skipped,
-        mut held,
-        ..
-    } = sync;
-    let Some(store) = offline.0.clone() else {
+/// `shared.stop_sync()` stops it.
+pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger) {
+    let session_gen = shared.generation();
+    let Some(store) = shared.offline().0 else {
         return;
     };
-    if state.peek().running() {
+    if shared.sync_state().running() {
         return;
     }
-    let stop = sync.begin();
-    skipped.set(None);
-    state.set(SyncState::Listing);
-    // A failure the person needn't hear about from an automatic sync leaves
-    // it idle; the next one tries again.
-    let mut fail = move |stopped: Stopped| {
+    shared.begin_sync();
+    shared.set_skipped(None);
+    shared.set_sync_state(SyncState::Listing);
+    let fail = |stopped: Stopped| {
+        if shared.generation() != session_gen {
+            return;
+        }
         if trigger == SyncTrigger::Automatic && stopped.passing {
             tracing::info!(
                 "automatic sync stopped; trying again later: {}",
                 stopped.why
             );
-            state.set(SyncState::Idle);
+            shared.set_sync_state(SyncState::Idle);
         } else {
-            state.set(SyncState::Failed(stopped.why));
+            shared.set_sync_state(SyncState::Failed(stopped.why));
         }
     };
-    let meta = if *server.refreshing.peek() {
-        // A Refresh is already syncing the metadata: wait for it instead.
-        while *server.refreshing.peek() && !*stop.peek() {
+    let meta = if shared.refreshing() {
+        while shared.refreshing() && !shared.sync_stopped() {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         }
-        if *stop.peek() {
+        if shared.sync_stopped() {
             None
-        } else if *server.unreachable.peek() {
+        } else if shared.unreachable() {
             Some(Err(Stopped {
                 why: "Couldn't reach the server. Check the address and your connection.".to_owned(),
                 passing: true,
@@ -697,9 +631,9 @@ pub async fn run_sync(
             Some(Ok(()))
         }
     } else {
-        server.refreshing.set(true);
-        let meta = sync_metadata(&client, store.clone(), server, catalog, sync, Some(stop)).await;
-        server.refreshing.set(false);
+        shared.set_refreshing(true);
+        let meta = sync_metadata(&shared, &client, store.clone(), true).await;
+        shared.set_refreshing(false);
         meta.map(|m| {
             m.map(drop).map_err(|e| {
                 tracing::warn!("metadata sync stopped: {e}");
@@ -707,28 +641,32 @@ pub async fn run_sync(
             })
         })
     };
+    if shared.generation() != session_gen {
+        return;
+    }
     match meta {
         None => {
             tracing::info!("sync stopped");
-            state.set(SyncState::Idle);
+            shared.set_sync_state(SyncState::Idle);
             return;
         }
         Some(Err(stopped)) => {
             fail(stopped);
-            sync.refresh_usage(offline).await;
+            refresh_usage_now(&shared).await;
             return;
         }
         Some(Ok(())) => {}
     }
 
-    // Progress counts this sync's bytes; what was on disk before comes first.
-    state.set(SyncState::Preparing);
-    sync.refresh_usage(offline.clone()).await;
+    shared.set_sync_state(SyncState::Preparing);
+    refresh_usage_now(&shared).await;
+    if shared.generation() != session_gen {
+        return;
+    }
     if trigger == SyncTrigger::Automatic {
-        let usage = sync.usage.peek().clone();
-        // Downloads removed meanwhile: nothing to keep current anymore.
+        let usage = shared.usage();
         if usage.as_ref().is_none_or(|u| u.offline == 0) {
-            state.set(SyncState::Idle);
+            shared.set_sync_state(SyncState::Idle);
             return;
         }
         let remaining = usage.map_or(0, |u| u.remaining);
@@ -737,7 +675,7 @@ pub async fn run_sync(
             .await
             .ok()
             .flatten();
-        let reason = if metered() {
+        let reason = if metered().await {
             Some(Held::Metered)
         } else {
             held_for_space(free, remaining)
@@ -747,23 +685,18 @@ pub async fn run_sync(
                 ?reason,
                 "automatic sync: library updated, nothing downloaded"
             );
-            held.set(Some(reason));
-            state.set(SyncState::Idle);
+            shared.set_held(Some(reason));
+            shared.set_sync_state(SyncState::Idle);
             return;
         }
     }
-    held.set(None);
-    let (before, songs_before) = sync
-        .usage
-        .peek()
-        .as_ref()
-        .map_or((0, 0), |u| (u.bytes, u.offline));
-    // Badges follow the download, a few times a minute (each look-up
-    // redraws the grid's albums).
+    shared.set_held(None);
+    let (before, songs_before) = shared.usage().map_or((0, 0), |u| (u.bytes, u.offline));
     let mut badges_at = Instant::now();
     let mut badges_downloaded = 0;
     let mut meter = None;
     let result = on_worker(
+        &shared,
         {
             let (store, client) = (store.clone(), client.clone());
             move |tx| async move {
@@ -787,27 +720,26 @@ pub async fn run_sync(
                 let activity = meter
                     .get_or_insert_with(|| DownloadMeter::new(now))
                     .sample(now, p);
-                if *download_activity.peek() != activity {
-                    download_activity.set(activity);
-                }
-                if *state.peek() != next {
-                    state.set(next);
-                }
+                shared.set_download_activity(activity);
+                shared.set_sync_state(next);
                 if downloaded != badges_downloaded && badges_at.elapsed() >= SAVED_BADGES_EVERY {
                     badges_at = now;
                     badges_downloaded = downloaded;
-                    sync.refresh_saved(offline.clone()).await;
+                    refresh_saved(&shared).await;
                 }
             }
         },
-        Some(stop),
+        true,
     )
     .await;
-    sync.refresh_usage(offline).await;
+    if shared.generation() != session_gen {
+        return;
+    }
+    refresh_usage_now(&shared).await;
     match result {
         None => {
             tracing::info!("sync stopped");
-            state.set(SyncState::Idle);
+            shared.set_sync_state(SyncState::Idle);
         }
         Some(Ok(report)) => {
             tracing::info!(
@@ -815,18 +747,18 @@ pub async fn run_sync(
                 skipped = report.skipped.len(),
                 "files synced"
             );
-            skipped.set(report.skipped.first().map(|(song, e)| {
+            shared.set_skipped(report.skipped.first().map(|(song, e)| {
                 (
                     report.skipped.len(),
                     format!("{}: {}", song.title, e.describe()),
                 )
             }));
-            state.set(SyncState::Idle);
+            shared.set_sync_state(SyncState::Idle);
         }
         Some(Err(e)) => {
             tracing::warn!("file sync stopped: {e}");
             if e.is_network() {
-                server.unreachable.set(true);
+                shared.set_unreachable(true);
             }
             fail(Stopped::from(&e));
         }
@@ -845,36 +777,31 @@ const AUTO_SYNC_CHECK: Duration = Duration::from_secs(15);
 
 /// Keeps a started offline library (one with something downloaded) a mirror
 /// of the server's: a sync shortly after start, every [`AUTO_SYNC_EVERY`],
-/// and whenever the server answers again after being unreachable. Off with
-/// `[offline] auto_sync = false`, and in smoke runs. A Sync started by hand
-/// counts as the one due; a Refresh only puts it off until it's done.
-pub async fn auto_sync(
-    client: Client,
-    offline: Offline,
-    sync: LibrarySync,
-    server: Server,
-    catalog: Signal<crate::catalog::Catalog>,
-) {
+/// and whenever the server answers again after being unreachable.
+pub async fn auto_sync(shared: Arc<Shared>, client: Client) {
     if crate::smoke::dir().is_some() {
         return;
     }
-    let Some(store) = offline.0.clone() else {
+    let session_gen = shared.generation();
+    let Some(store) = shared.offline().0 else {
         return;
     };
     let mut due = Instant::now() + AUTO_SYNC_AFTER_START;
     let mut was_unreachable = false;
     loop {
         tokio::time::sleep(AUTO_SYNC_CHECK).await;
-        let unreachable = *server.unreachable.peek();
+        if shared.generation() != session_gen {
+            return;
+        }
+        let unreachable = shared.unreachable();
         if std::mem::replace(&mut was_unreachable, unreachable) && !unreachable {
             due = Instant::now();
         }
-        if sync.state.peek().running() {
-            // That sync brings the files up to date: the next is due after it.
+        if shared.sync_state().running() {
             due = Instant::now() + AUTO_SYNC_EVERY;
             continue;
         }
-        if *server.refreshing.peek() {
+        if shared.refreshing() {
             continue;
         }
         if unreachable || Instant::now() < due || !crate::config::offline().auto_sync {
@@ -889,15 +816,7 @@ pub async fn auto_sync(
             continue;
         }
         tracing::info!("automatic sync");
-        run_sync(
-            client.clone(),
-            offline.clone(),
-            sync,
-            server,
-            catalog,
-            SyncTrigger::Automatic,
-        )
-        .await;
+        run_sync(Arc::clone(&shared), client.clone(), SyncTrigger::Automatic).await;
     }
 }
 
@@ -909,32 +828,27 @@ const RECONNECT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// While the server is unreachable, pings it now and then and clears the
 /// Offline state once it answers, then sends the favourites changed meanwhile.
-/// (Nothing else is synced: that's Refresh's job.)
-pub async fn watch_reconnect(client: Client, mut server: Server) {
+pub async fn watch_reconnect(shared: Arc<Shared>, client: Client) {
+    let session_gen = shared.generation();
     loop {
         tokio::time::sleep(RECONNECT_EVERY).await;
-        if !*server.unreachable.peek() || *server.refreshing.peek() {
+        if shared.generation() != session_gen {
+            return;
+        }
+        if !shared.unreachable() || shared.refreshing() {
             continue;
         }
         match client.ping().await {
             Ok(()) => {
                 tracing::info!("server reachable again");
-                server.unreachable.set(false);
-                if let (Some(favourites), Some(offline)) = (
-                    try_consume_context::<crate::favourites::Favourites>(),
-                    try_consume_context::<Offline>(),
-                ) && *favourites.waiting.peek() > 0
-                {
-                    crate::favourites::send(client.clone(), offline, server, favourites).await;
+                shared.set_unreachable(false);
+                if shared.favourites_waiting() > 0 {
+                    crate::favourites::send(&shared, client.clone()).await;
                 }
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }
     }
-}
-
-pub fn use_offline() -> Offline {
-    use_context::<Offline>()
 }
 
 /// Queue entries for `songs`: downloaded files where there are some, else
@@ -969,7 +883,7 @@ pub fn tracks_from(client: &Client, songs: &[Song], files: &[Option<String>]) ->
 pub async fn load_album(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
     id: &str,
 ) -> Result<AlbumWithSongs, subsonic::Error> {
     if let Some(album) = offline.store().and_then(|s| {
@@ -982,10 +896,9 @@ pub async fn load_album(
     }
     match client.album(id).await {
         Ok(album) => {
-            if let Some(mut server) = server {
-                server.unreachable.set(false);
+            if let Some(shared) = shared {
+                shared.set_unreachable(false);
             }
-            // As saved: with any favourites changed here and not sent yet.
             let album = match offline.store() {
                 Some(store) => match store.save_album(&album).and_then(|()| store.album(id)) {
                     Ok(Some(saved)) => saved,
@@ -997,14 +910,16 @@ pub async fn load_album(
                 },
                 None => album,
             };
-            crate::favourites::note_album(&album);
+            if let Some(shared) = shared {
+                crate::favourites::note_album(shared, &album);
+            }
             Ok(album)
         }
         Err(e) => {
-            if let Some(mut server) = server
+            if let Some(shared) = shared
                 && e.is_unreachable()
             {
-                server.unreachable.set(true);
+                shared.set_unreachable(true);
             }
             Err(e)
         }
@@ -1030,17 +945,17 @@ pub async fn cached_playlists(offline: &Offline) -> Option<Vec<Playlist>> {
 pub async fn load_playlists(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
 ) -> Result<Vec<Playlist>, subsonic::Error> {
-    if server.is_some_and(|s| *s.unreachable.peek())
+    if shared.is_some_and(|s| s.unreachable())
         && let Some(saved) = cached_playlists(offline).await
     {
         return Ok(saved);
     }
     match client.playlists().await {
         Ok(playlists) => {
-            if let Some(mut server) = server {
-                server.unreachable.set(false);
+            if let Some(shared) = shared {
+                shared.set_unreachable(false);
             }
             if let Some(store) = offline.0.clone() {
                 let to_save = playlists.clone();
@@ -1055,8 +970,8 @@ pub async fn load_playlists(
         }
         Err(e) => {
             if e.is_unreachable() {
-                if let Some(mut server) = server {
-                    server.unreachable.set(true);
+                if let Some(shared) = shared {
+                    shared.set_unreachable(true);
                 }
                 if let Some(saved) = cached_playlists(offline).await {
                     return Ok(saved);
@@ -1072,7 +987,7 @@ pub async fn load_playlists(
 pub async fn load_playlist(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
     id: &str,
 ) -> Result<PlaylistWithSongs, subsonic::Error> {
     if let Some(store) = offline.0.clone() {
@@ -1093,8 +1008,8 @@ pub async fn load_playlist(
     }
     match client.playlist(id).await {
         Ok(playlist) => {
-            if let Some(mut server) = server {
-                server.unreachable.set(false);
+            if let Some(shared) = shared {
+                shared.set_unreachable(false);
             }
             let playlist = match offline.0.clone() {
                 Some(store) => {
@@ -1121,10 +1036,10 @@ pub async fn load_playlist(
             Ok(playlist)
         }
         Err(e) => {
-            if let Some(mut server) = server
+            if let Some(shared) = shared
                 && e.is_unreachable()
             {
-                server.unreachable.set(true);
+                shared.set_unreachable(true);
             }
             Err(e)
         }
@@ -1136,7 +1051,7 @@ pub async fn load_playlist(
 pub async fn load_favourites_playlist(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
 ) -> Result<PlaylistWithSongs, subsonic::Error> {
     let synthesize = |entry: Vec<Song>| {
         let duration = entry.iter().filter_map(|s| s.duration).sum();
@@ -1152,7 +1067,7 @@ pub async fn load_favourites_playlist(
             entry,
         }
     };
-    let unreachable = server.is_some_and(|s| *s.unreachable.peek());
+    let unreachable = shared.is_some_and(|s| s.unreachable());
     if let Some(store) = offline.0.clone() {
         let local = tokio::task::spawn_blocking(move || {
             if store.metadata_synced() || unreachable {
@@ -1173,16 +1088,16 @@ pub async fn load_favourites_playlist(
     }
     match client.starred_songs().await {
         Ok(mut songs) => {
-            if let Some(mut server) = server {
-                server.unreachable.set(false);
+            if let Some(shared) = shared {
+                shared.set_unreachable(false);
             }
             songs.sort_by(|a, b| b.starred.cmp(&a.starred).then_with(|| a.id.cmp(&b.id)));
             Ok(synthesize(songs))
         }
         Err(e) => {
             if e.is_unreachable() {
-                if let Some(mut server) = server {
-                    server.unreachable.set(true);
+                if let Some(shared) = shared {
+                    shared.set_unreachable(true);
                 }
                 if let Some(store) = offline.0.clone()
                     && let Ok(Ok(songs)) =
@@ -1200,15 +1115,15 @@ pub async fn load_favourites_playlist(
 pub async fn load_playlist_by_id(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
     id: &crate::playlists::PlaylistId,
 ) -> Result<PlaylistWithSongs, subsonic::Error> {
     match id {
         crate::playlists::PlaylistId::Favourites => {
-            load_favourites_playlist(client, offline, server).await
+            load_favourites_playlist(client, offline, shared).await
         }
         crate::playlists::PlaylistId::Server(id) => {
-            load_playlist(client, offline, server, id).await
+            load_playlist(client, offline, shared, id).await
         }
     }
 }
@@ -1252,7 +1167,7 @@ async fn load_artist_extras(
 pub async fn load_artist(
     client: &Client,
     offline: &Offline,
-    server: Option<Server>,
+    shared: Option<&Arc<Shared>>,
     id: &str,
 ) -> Result<ArtistPageData, subsonic::Error> {
     if let Some(store) = offline.0.clone() {
@@ -1286,8 +1201,8 @@ pub async fn load_artist(
     }
     match client.artist(id).await {
         Ok(artist) => {
-            if let Some(mut server) = server {
-                server.unreachable.set(false);
+            if let Some(shared) = shared {
+                shared.set_unreachable(false);
             }
             let artist = match offline.0.clone() {
                 Some(store) => {
@@ -1311,7 +1226,9 @@ pub async fn load_artist(
                 }
                 None => artist,
             };
-            crate::favourites::note_artist(&artist.artist);
+            if let Some(shared) = shared {
+                crate::favourites::note_artist(shared, &artist.artist);
+            }
             let (remixes, appears_on) = load_artist_extras(offline.0.clone(), id).await;
             Ok(ArtistPageData {
                 artist,
@@ -1320,10 +1237,10 @@ pub async fn load_artist(
             })
         }
         Err(e) => {
-            if let Some(mut server) = server
+            if let Some(shared) = shared
                 && e.is_unreachable()
             {
-                server.unreachable.set(true);
+                shared.set_unreachable(true);
             }
             if let Some(store) = offline.0.clone() {
                 let id_owned = id.to_owned();
@@ -1359,82 +1276,41 @@ pub async fn load_artist(
     }
 }
 
-/// Where the webview loads a cover from: [`use_cover_handler`], which serves
-/// it from disk when it can. `album_id` names an album whose cover can stand
-/// in (a song's own cover may not be saved, its album's is).
-pub fn cover_src(cover_id: &str, size: u32, album_id: Option<&str>) -> String {
-    let mut q = url::form_urlencoded::Serializer::new(String::new());
-    q.append_pair("id", cover_id)
-        .append_pair("size", &size.to_string());
-    if let Some(album) = album_id {
-        q.append_pair("album", album);
-    }
-    format!("/cover/?{}", q.finish())
-}
-
-/// Serves `/cover/` requests ([`cover_src`]): the saved cover if there is one;
-/// else the server's, cached; else, when the server can't be reached, the
-/// nearest saved size or the album's cover.
-pub fn use_cover_handler(client: Client, offline: Offline, server: Server) {
-    dioxus::desktop::use_asset_handler("cover", move |request, responder| {
-        let (client, offline) = (client.clone(), offline.clone());
-        let query = request.uri().query().unwrap_or_default().to_owned();
-        spawn(async move {
-            responder.respond(serve_cover(&client, &offline, server, &query).await);
-        });
-    });
-}
-
-type HttpResponse = dioxus::desktop::wry::http::Response<Vec<u8>>;
-
-async fn serve_cover(
+/// Resolves raw cover bytes from disk, server, or cache fallback.
+/// Returns `(bytes, exact_match)` where `exact_match == false` means a stand-in
+/// or stale cover was served and an exact fetch was queued in the background.
+pub async fn load_cover_bytes(
     client: &Client,
     offline: &Offline,
-    server: Server,
-    query: &str,
-) -> HttpResponse {
-    let (mut id, mut size, mut album) = (None, 300, None);
-    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
-        match &*k {
-            "id" => id = Some(v.into_owned()),
-            "size" => size = v.parse().unwrap_or(size),
-            "album" => album = Some(v.into_owned()),
-            _ => {}
-        }
-    }
-    let Some(id) = id else {
-        return not_found();
-    };
+    unreachable: bool,
+    id: &str,
+    size: u32,
+    album: Option<&str>,
+    on_upgraded: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Option<Vec<u8>> {
     let Some(store) = offline.store() else {
-        // No offline library: pass the server's through.
-        let url = client.cover_art_url(&id, size);
-        return match client.media(url.as_str()).await {
-            Ok(resp) => match resp.bytes().await {
-                Ok(bytes) => image(bytes.to_vec()),
-                Err(_) => not_found(),
-            },
-            Err(_) => not_found(),
-        };
+        let url = client.cover_art_url(id, size);
+        let resp = client.media(url.as_str()).await.ok()?;
+        let bytes = resp.bytes().await.ok()?;
+        return Some(bytes.to_vec());
     };
-    if let Some((path, fetch_behind)) = from_disk(store, &id, size, album.as_deref()) {
+    if let Some((path, fetch_behind)) = from_disk(store, id, size, album) {
         if fetch_behind
-            && !*server.unreachable.peek()
+            && !unreachable
             && let Some(store) = offline.0.clone()
         {
-            fetch_cover_later(client.clone(), store, id, size);
+            fetch_cover_later(client.clone(), store, id.to_owned(), size, on_upgraded);
         }
-        return file(&path).await;
+        return tokio::fs::read(&path).await.ok();
     }
-    if !*server.unreachable.peek() {
-        match store.fetch_cover(client, &id, size).await {
-            Ok(path) => return file(&path).await,
+    if !unreachable {
+        match store.fetch_cover(client, id, size).await {
+            Ok(path) => return tokio::fs::read(&path).await.ok(),
             Err(e) => tracing::debug!(cover = %id, "couldn't fetch the cover: {e}"),
         }
     }
-    match cached_cover(store, Some(&id), size, album.as_deref()) {
-        Some(path) => file(&path).await,
-        None => not_found(),
-    }
+    let path = cached_cover(store, Some(id), size, album)?;
+    tokio::fs::read(&path).await.ok()
 }
 
 /// What [`serve_cover`] can show at once, without asking the server: the
@@ -1546,23 +1422,29 @@ fn stand_in_sizes(size: u32) -> Vec<u32> {
 /// Fetches a cover at `size` into the cache in the background, unless it's
 /// saved already or the server can't be reached: so it shows at once when
 /// it's wanted.
-pub fn prefetch_cover(client: &Client, offline: &Offline, server: Server, id: &str, size: u32) {
+pub fn prefetch_cover(client: &Client, offline: &Offline, unreachable: bool, id: &str, size: u32) {
     let Some(store) = offline.0.clone() else {
         return;
     };
-    if *server.unreachable.peek()
+    if unreachable
         || store
             .cover(id, size)
             .is_some_and(|p| !store.cover_is_stale(&p))
     {
         return;
     }
-    fetch_cover_later(client.clone(), store, id.to_owned(), size);
+    fetch_cover_later(client.clone(), store, id.to_owned(), size, None);
 }
 
 /// Fetches a cover into the cache in the background, once at a time per cover
 /// and size.
-fn fetch_cover_later(client: Client, store: Arc<Store>, id: String, size: u32) {
+fn fetch_cover_later(
+    client: Client,
+    store: Arc<Store>,
+    id: String,
+    size: u32,
+    on_done: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
     static FETCHING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
     let key = (id.clone(), size);
     {
@@ -1572,28 +1454,36 @@ fn fetch_cover_later(client: Client, store: Arc<Store>, id: String, size: u32) {
         }
         fetching.push(key.clone());
     }
-    tokio::spawn(async move {
-        if let Err(e) = store.fetch_cover(&client, &id, size).await {
-            tracing::debug!(cover = %id, "couldn't fetch the cover: {e}");
-        }
+    crate::runtime::spawn(async move {
+        let fetched = store.fetch_cover(&client, &id, size).await;
         FETCHING
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k| *k != key);
+        match fetched {
+            Ok(_) => {
+                if let Some(cb) = on_done {
+                    cb();
+                }
+            }
+            Err(e) => tracing::debug!(cover = %id, "couldn't fetch the cover: {e}"),
+        }
     });
 }
 
-async fn file(path: &std::path::Path) -> HttpResponse {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => image(bytes),
-        Err(e) => {
-            tracing::warn!("couldn't read {}: {e}", path.display());
-            not_found()
-        }
+#[cfg(test)]
+fn cover_src(cover_id: &str, size: u32, album_id: Option<&str>) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair("id", cover_id)
+        .append_pair("size", &size.to_string());
+    if let Some(album) = album_id {
+        q.append_pair("album", album);
     }
+    format!("/cover/?{}", q.finish())
 }
 
 /// Covers are saved without an extension; the bytes say what they are.
+#[cfg(test)]
 fn image_type(b: &[u8]) -> &'static str {
     if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "image/jpeg"
@@ -1606,21 +1496,6 @@ fn image_type(b: &[u8]) -> &'static str {
     } else {
         "application/octet-stream"
     }
-}
-
-fn image(bytes: Vec<u8>) -> HttpResponse {
-    dioxus::desktop::wry::http::Response::builder()
-        .header("Content-Type", image_type(&bytes))
-        .header("Cache-Control", "max-age=3600")
-        .body(bytes)
-        .expect("valid response")
-}
-
-fn not_found() -> HttpResponse {
-    dioxus::desktop::wry::http::Response::builder()
-        .status(404)
-        .body(Vec::new())
-        .expect("valid response")
 }
 
 #[cfg(test)]

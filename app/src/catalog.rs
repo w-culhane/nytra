@@ -6,11 +6,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dioxus::prelude::*;
 use subsonic::{Album, Client};
 
-use crate::offline::{LibrarySync, Offline, Server};
-use crate::{Form, Popup, Popups, Session, show_popup};
+use crate::state::{Popup, Shared};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Catalog {
@@ -29,18 +27,22 @@ pub enum Catalog {
 /// been fully synced (first launch, new account, or a library saved before
 /// metadata sync existed) does it also run a metadata sync; otherwise nothing
 /// contacts the server until Refresh.
-pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) {
-    if let Some(store) = try_consume_context::<Offline>().and_then(|o| o.0) {
+pub async fn load(shared: Arc<Shared>, client: Client) {
+    let session_gen = shared.generation();
+    if let Some(store) = shared.offline().0 {
         let saved = tokio::task::spawn_blocking(move || {
             store
                 .albums()
                 .map(|albums| (albums, store.metadata_synced()))
         })
         .await;
+        if shared.generation() != session_gen {
+            return;
+        }
         match saved {
             Ok(Ok((albums, synced))) => {
                 if !albums.is_empty() {
-                    catalog.set(Catalog::Ready(Arc::new(albums)));
+                    shared.set_catalog(Catalog::Ready(Arc::new(albums)));
                 }
                 if synced {
                     return;
@@ -50,58 +52,52 @@ pub async fn load(client: Client, mut catalog: Signal<Catalog>, popups: Popups) 
             Err(e) => tracing::warn!("saved library: {e}"),
         }
     }
-    refresh(client, catalog, popups).await;
+    refresh(shared, client).await;
 }
 
 /// Refresh: a metadata sync (see `library::sync`), which updates the saved
 /// albums and songs and the library shown. If the server can't be reached,
 /// what's shown stays and the toolbar says Offline. Without an offline
 /// library, just the album list is fetched.
-pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popups) {
-    let store = try_consume_context::<Offline>().and_then(|o| o.0);
-    let Some(mut server) = try_consume_context::<Server>() else {
-        return;
-    };
-    if *server.refreshing.peek()
-        || try_consume_context::<LibrarySync>().is_some_and(|s| s.state.peek().running())
-    {
+pub async fn refresh(shared: Arc<Shared>, client: Client) {
+    let session_gen = shared.generation();
+    if shared.refreshing() || shared.sync_state().running() {
         return;
     }
-    server.refreshing.set(true);
-    let showing = matches!(*catalog.peek(), Catalog::Ready(_));
+    shared.set_refreshing(true);
+    let showing = matches!(shared.catalog(), Catalog::Ready(_));
     if !showing {
-        catalog.set(Catalog::Loading {
+        shared.set_catalog(Catalog::Loading {
             done: 0,
             total: None,
             covers: None,
         });
     }
-    let result = match (store, try_consume_context::<LibrarySync>()) {
-        (Some(store), Some(sync)) => {
-            let stop = sync.begin();
-            match crate::offline::sync_metadata(&client, store, server, catalog, sync, Some(stop))
-                .await
-            {
+    let result = match shared.offline().0 {
+        Some(store) => {
+            shared.begin_sync();
+            match crate::offline::sync_metadata(&shared, &client, store, true).await {
                 Some(result) => result.map(drop),
                 None => {
                     tracing::info!("refresh stopped");
-                    if !matches!(*catalog.peek(), Catalog::Ready(_)) {
-                        catalog.set(Catalog::Failed);
+                    if shared.generation() == session_gen
+                        && !matches!(shared.catalog(), Catalog::Ready(_))
+                    {
+                        shared.set_catalog(Catalog::Failed);
                     }
                     Ok(())
                 }
             }
         }
-        _ => fetch_albums(&client, catalog, showing).await,
+        None => fetch_albums(&shared, &client, showing).await,
     };
-    server.refreshing.set(false);
-    // The songs known changed, and with them Settings' estimate.
-    if let (Some(sync), Some(offline)) = (
-        try_consume_context::<LibrarySync>(),
-        try_consume_context::<Offline>(),
-    ) {
-        spawn(sync.refresh_usage(offline));
+    if shared.generation() != session_gen {
+        return;
     }
+    shared.set_refreshing(false);
+    // The songs known changed, and with them Settings' estimate.
+    crate::offline::refresh_usage(Arc::clone(&shared));
+
     let Err(e) = result else {
         return;
     };
@@ -111,15 +107,8 @@ pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popup
     };
     if let Some(e) = server_error.filter(|e| e.is_auth()) {
         // A saved login that stopped working (e.g. the password changed).
-        let contexts = (
-            try_consume_context::<Session>(),
-            try_consume_context::<Form>(),
-            try_consume_context::<player::PlayerHandle>(),
-        );
-        if let (Some(session), Some(form), Some(player)) = contexts {
-            let note = format!("{} Sign in again.", e.describe());
-            crate::sign_out(session, form, player, Some(note)).await;
-        }
+        let note = format!("{} Sign in again.", e.describe());
+        crate::sign_out(Arc::clone(&shared), Some(note)).await;
         return;
     }
     let popup = |title: &str| Popup {
@@ -130,23 +119,19 @@ pub async fn refresh(client: Client, mut catalog: Signal<Catalog>, popups: Popup
     if showing && server_error.is_some_and(|e| e.is_unreachable()) {
         // Offline with a saved library: keep showing it (the toolbar says offline).
         tracing::info!("server unreachable, showing the saved library: {e}");
-    } else if matches!(*catalog.peek(), Catalog::Ready(_)) {
-        show_popup(popups, popup("Couldn't refresh the library"));
+    } else if matches!(shared.catalog(), Catalog::Ready(_)) {
+        shared.show_popup(popup("Couldn't refresh the library"));
     } else {
-        catalog.set(Catalog::Failed);
-        show_popup(popups, popup("Couldn't load the library"));
+        shared.set_catalog(Catalog::Failed);
+        shared.show_popup(popup("Couldn't load the library"));
     }
 }
 
 /// The album list alone, with progress, for when there's no offline library.
-async fn fetch_albums(
-    client: &Client,
-    mut catalog: Signal<Catalog>,
-    showing: bool,
-) -> library::Result<()> {
-    let mut progress = move |done, total| {
+async fn fetch_albums(shared: &Arc<Shared>, client: &Client, showing: bool) -> library::Result<()> {
+    let progress = |done, total| {
         if !showing {
-            catalog.set(Catalog::Loading {
+            shared.set_catalog(Catalog::Loading {
                 done,
                 total,
                 covers: None,
@@ -158,7 +143,7 @@ async fn fetch_albums(
     let albums = client
         .all_albums(|done| progress(done, Some(total.max(done))))
         .await?;
-    catalog.set(Catalog::Ready(Arc::new(albums)));
+    shared.set_catalog(Catalog::Ready(Arc::new(albums)));
     Ok(())
 }
 
