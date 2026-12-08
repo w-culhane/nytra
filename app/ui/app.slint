@@ -208,6 +208,7 @@ export component MainWindow inherits Window {
     in property <[QueueTrackData]> np-up-next;
     in property <int> np-up-next-more: 0;
     in property <string> np-timeline-label: "";
+    in property <string> np-timeline-times: "";
     in property <[TimelineSegmentData]> np-timeline-segments;
     in property <bool> np-timeline-has-left-cap: false;
     in property <TimelineSegmentData> np-timeline-left-cap;
@@ -1013,6 +1014,7 @@ export component MainWindow inherits Window {
         up-next: root.np-up-next;
         up-next-more: root.np-up-next-more;
         timeline-label: root.np-timeline-label;
+        timeline-times: root.np-timeline-times;
         timeline-segments: root.np-timeline-segments;
         timeline-has-left-cap: root.np-timeline-has-left-cap;
         timeline-left-cap: root.np-timeline-left-cap;

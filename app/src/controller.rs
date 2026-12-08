@@ -1610,6 +1610,7 @@ impl Controller {
                         &app,
                         &self.shared,
                         &self.playback_ui,
+                        self.last_timeline.as_ref(),
                         self.timeline_model.as_ref(),
                         self.timeline_cur_seg_idx,
                     );

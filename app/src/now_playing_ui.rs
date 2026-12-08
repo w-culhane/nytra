@@ -160,6 +160,7 @@ fn segment_to_slint(seg: &Segment, index: i32, cur_progress: f32) -> TimelineSeg
         } else {
             0.0
         },
+        duration_secs: seg.duration_secs.min(i32::MAX as u64) as i32,
     }
 }
 
@@ -323,6 +324,14 @@ pub fn sync_now_playing_overlay(
             segs.push(segment_to_slint(s, i as i32, cur_progress));
         }
         let model = Rc::new(VecModel::from(segs));
+        let elapsed_total = timeline::elapsed_secs(
+            tl.before_current_secs,
+            tl.current_track_secs,
+            std::time::Duration::from_secs_f64(pos_secs.max(0.0)),
+        )
+        .min(u64::from(u32::MAX)) as u32;
+        let total_str = fmt_duration(tl.total_secs.min(u64::from(u32::MAX)) as u32);
+        app.set_np_timeline_times(format!("{} / {total_str}", fmt_duration(elapsed_total)).into());
         app.set_np_timeline_label(tl.label.clone().into());
         app.set_np_timeline_segments(ModelRc::from(model.clone()));
         timeline_model = Some(model);
@@ -339,6 +348,7 @@ pub fn sync_now_playing_overlay(
             app.set_np_timeline_has_right_cap(false);
         }
     } else {
+        app.set_np_timeline_times(SharedString::new());
         app.set_np_timeline_label(SharedString::new());
         app.set_np_timeline_segments(ModelRc::default());
         app.set_np_timeline_has_left_cap(false);
@@ -359,6 +369,7 @@ pub fn sync_now_playing_position(
     app: &MainWindow,
     shared: &Arc<Shared>,
     pb: &PlaybackUiState,
+    last_timeline: Option<&Timeline>,
     timeline_model: Option<&Rc<VecModel<TimelineSegmentData>>>,
     current_seg_idx: Option<usize>,
 ) {
@@ -388,6 +399,17 @@ pub fn sync_now_playing_position(
     });
     app.set_np_seek_secs(shown_secs as f32);
     app.set_np_elapsed_text(fmt_duration(shown_secs.max(0.0).round() as u32).into());
+
+    if let Some(tl) = last_timeline {
+        let elapsed_total = timeline::elapsed_secs(
+            tl.before_current_secs,
+            tl.current_track_secs,
+            std::time::Duration::from_secs_f64(shown_secs.max(0.0)),
+        )
+        .min(u64::from(u32::MAX)) as u32;
+        let total_str = fmt_duration(tl.total_secs.min(u64::from(u32::MAX)) as u32);
+        app.set_np_timeline_times(format!("{} / {total_str}", fmt_duration(elapsed_total)).into());
+    }
 
     if let (Some(model), Some(idx)) = (timeline_model, current_seg_idx)
         && let Some(mut seg) = model.row_data(idx)

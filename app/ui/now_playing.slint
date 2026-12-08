@@ -150,6 +150,7 @@ component RoundTransportButton inherits Rectangle {
 }
 
 component TimelineRail inherits Rectangle {
+    in property <string> times: "";
     in property <string> label: "";
     in property <[TimelineSegmentData]> segments;
     in property <bool> has-left-cap: false;
@@ -161,9 +162,34 @@ component TimelineRail inherits Rectangle {
     callback seek-cap(bool, float);
     callback rail-width-changed(length);
 
-    out property <string> hovered-label: "";
+    property <bool> tip-visible: false;
+    property <string> tip-title: "";
+    property <string> tip-time: "";
+    property <string> tip-sub: "";
+    property <length> tip-pointer-x: 0px;
 
-    height: 42px;
+    pure function fmt-two(n: int) -> string {
+        return n < 10 ? ("0" + n) : ("" + n);
+    }
+
+    pure function fmt-secs(secs: int) -> string {
+        if secs <= 0 {
+            return "0:00";
+        }
+        if secs >= 3600 {
+            return Math.floor(secs / 3600) + ":" + fmt-two(Math.floor(Math.mod(secs, 3600) / 60)) + ":" + fmt-two(Math.mod(secs, 60));
+        }
+        return Math.floor(secs / 60) + ":" + fmt-two(Math.mod(secs, 60));
+    }
+
+    pure function fmt-hover-time(dur: int, frac: float) -> string {
+        if dur <= 0 {
+            return "";
+        }
+        return fmt-secs(Math.floor(Math.clamp(frac, 0.0, 0.999) * dur)) + " / " + fmt-secs(dur);
+    }
+
+    height: 44px;
     background: transparent;
 
     changed width => {
@@ -177,37 +203,71 @@ component TimelineRail inherits Rectangle {
     VerticalLayout {
         spacing: 6px;
 
-        Text {
-            text: root.hovered-label != "" ? root.hovered-label : root.label;
-            color: root.hovered-label != "" ? Theme.text : Theme.muted;
-            font-size: 12px;
-            overflow: elide;
+        // Top meta row: elapsed / total on left, dynamic album/track label on right
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: stretch;
+
+            Text {
+                horizontal-stretch: 0;
+                text: root.times;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.label;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
 
-        HorizontalLayout {
+        // Rail row: optional left ellipsis cap, proportional segments, optional right cap
+        rail-row := HorizontalLayout {
             height: 18px;
             spacing: 3px;
             alignment: stretch;
 
             if root.has-left-cap: Rectangle {
-                width: 48px;
+                width: Math.max(42px, lcap-lbl.preferred-width + 14px);
+                height: 18px;
                 horizontal-stretch: 0;
-                border-radius: 3px;
-                background: lcap-ta.has-hover ? Theme.control : Theme.tile;
+                border-radius: 9px;
+                background: lcap-ta.has-hover ? Theme.text.with-alpha(0.18) : Theme.text.with-alpha(0.10);
 
                 lcap-ta := TouchArea {
                     mouse-cursor: pointer;
                     changed has-hover => {
-                        root.hovered-label = self.has-hover ? (root.left-cap.title + " · " + root.left-cap.subtitle) : "";
+                        if self.has-hover {
+                            root.tip-visible = true;
+                            root.tip-title = root.left-cap.title;
+                            root.tip-sub = root.left-cap.subtitle;
+                            root.tip-time = root.fmt-hover-time(root.left-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
+                            root.tip-pointer-x = parent.x + self.mouse-x;
+                        } else {
+                            root.tip-visible = false;
+                        }
+                    }
+                    moved => {
+                        if self.has-hover {
+                            root.tip-time = root.fmt-hover-time(root.left-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
+                            root.tip-pointer-x = parent.x + self.mouse-x;
+                        }
                     }
                     clicked => {
                         root.seek-cap(true, self.mouse-x / Math.max(1px, parent.width));
                     }
                 }
 
-                Text {
+                lcap-lbl := Text {
                     text: root.left-cap.badge;
-                    color: Theme.muted;
+                    color: lcap-ta.has-hover ? Theme.text : Theme.muted;
                     font-size: 11px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -216,17 +276,31 @@ component TimelineRail inherits Rectangle {
 
             for seg in root.segments: Rectangle {
                 horizontal-stretch: Math.max(0.01, seg.weight);
+                min-width: 6px;
                 height: 18px;
                 background: transparent;
 
+                property <length> pad-l: seg.group-start ? 8px : 0px;
+                property <length> bar-w: Math.max(1px, self.width - self.pad-l);
+                property <length> bar-h: seg-ta.has-hover ? 7px : (seg.is-album ? 5px : 4px);
+
                 Rectangle {
-                    x: 0px;
-                    y: seg-ta.has-hover ? 5px : 6px;
-                    width: parent.width;
-                    height: seg-ta.has-hover ? 8px : 6px;
-                    border-radius: 3px;
+                    x: parent.pad-l;
+                    y: (parent.height - parent.bar-h) / 2;
+                    width: parent.bar-w;
+                    height: parent.bar-h;
+                    border-radius: 2px;
                     clip: true;
-                    background: seg.standing == "played" ? (Theme.dark ? #f5f6f8 : Theme.text).with-alpha(0.55) : (Theme.dark ? #878a92 : #7d7d7d).with-alpha(0.45);
+                    background: (Theme.dark ? #878a92 : #7d7d7d).with-alpha(seg.is-album ? 0.35 : 0.45);
+
+                    if seg.standing == "played": Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.dark ? #f5f6f8 : Theme.text;
+                        opacity: seg.is-album ? 0.72 : 1.0;
+                    }
 
                     if seg.standing == "current": Rectangle {
                         x: 0px;
@@ -235,42 +309,136 @@ component TimelineRail inherits Rectangle {
                         height: parent.height;
                         background: Theme.dark ? #f5f6f8 : Theme.text;
                     }
+
+                    // Hover seek hairline showing exact seek point inside segment
+                    if seg-ta.has-hover: Rectangle {
+                        x: Math.clamp(seg-ta.mouse-x - 1px, 0px, parent.width - 2px);
+                        y: 0px;
+                        width: 2px;
+                        height: parent.height;
+                        background: Theme.text;
+                        border-width: 0px;
+                    }
                 }
 
                 seg-ta := TouchArea {
+                    x: parent.pad-l;
+                    width: parent.bar-w;
+                    height: parent.height;
                     mouse-cursor: pointer;
                     changed has-hover => {
-                        root.hovered-label = self.has-hover ? (seg.title + (seg.subtitle != "" ? (" · " + seg.subtitle) : "")) : "";
+                        if self.has-hover {
+                            root.tip-visible = true;
+                            root.tip-title = seg.title;
+                            root.tip-sub = seg.subtitle;
+                            root.tip-time = root.fmt-hover-time(seg.duration-secs, self.mouse-x / Math.max(1px, self.width));
+                            root.tip-pointer-x = parent.x + parent.pad-l + self.mouse-x;
+                        } else {
+                            root.tip-visible = false;
+                        }
+                    }
+                    moved => {
+                        if self.has-hover {
+                            root.tip-time = root.fmt-hover-time(seg.duration-secs, self.mouse-x / Math.max(1px, self.width));
+                            root.tip-pointer-x = parent.x + parent.pad-l + self.mouse-x;
+                        }
                     }
                     clicked => {
-                        root.seek-segment(seg.index, self.mouse-x / Math.max(1px, parent.width));
+                        root.seek-segment(seg.index, self.mouse-x / Math.max(1px, self.width));
                     }
                 }
             }
 
             if root.has-right-cap: Rectangle {
-                width: 48px;
+                width: Math.max(42px, rcap-lbl.preferred-width + 14px);
+                height: 18px;
                 horizontal-stretch: 0;
-                border-radius: 3px;
-                background: rcap-ta.has-hover ? Theme.control : Theme.tile;
+                border-radius: 9px;
+                background: rcap-ta.has-hover ? Theme.text.with-alpha(0.18) : Theme.text.with-alpha(0.10);
 
                 rcap-ta := TouchArea {
                     mouse-cursor: pointer;
                     changed has-hover => {
-                        root.hovered-label = self.has-hover ? (root.right-cap.title + " · " + root.right-cap.subtitle) : "";
+                        if self.has-hover {
+                            root.tip-visible = true;
+                            root.tip-title = root.right-cap.title;
+                            root.tip-sub = root.right-cap.subtitle;
+                            root.tip-time = root.fmt-hover-time(root.right-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
+                            root.tip-pointer-x = parent.x + self.mouse-x;
+                        } else {
+                            root.tip-visible = false;
+                        }
+                    }
+                    moved => {
+                        if self.has-hover {
+                            root.tip-time = root.fmt-hover-time(root.right-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
+                            root.tip-pointer-x = parent.x + self.mouse-x;
+                        }
                     }
                     clicked => {
                         root.seek-cap(false, self.mouse-x / Math.max(1px, parent.width));
                     }
                 }
 
-                Text {
+                rcap-lbl := Text {
                     text: root.right-cap.badge;
-                    color: Theme.muted;
+                    color: rcap-ta.has-hover ? Theme.text : Theme.muted;
                     font-size: 11px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+            }
+        }
+    }
+
+    // Floating hover tooltip positioned above the hovered seek target
+    if root.tip-visible && root.tip-title != "": Rectangle {
+        width: Math.min(380px, Math.min(root.width, tip-col.preferred-width));
+        height: tip-col.preferred-height;
+        x: Math.clamp(root.tip-pointer-x - self.width / 2, 0px, Math.max(0px, root.width - self.width));
+        y: -self.height - 6px;
+        background: Theme.tile;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: Theme.r-control;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #00000059;
+
+        tip-col := VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: stretch;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.tip-title;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+
+                if root.tip-time != "": Text {
+                    horizontal-stretch: 0;
+                    text: root.tip-time;
+                    color: Theme.muted;
+                    font-size: 12px;
+                }
+            }
+
+            if root.tip-sub != "": Text {
+                text: root.tip-sub;
+                color: Theme.muted;
+                font-size: 12px;
+                overflow: elide;
             }
         }
     }
@@ -301,6 +469,7 @@ export component NowPlayingOverlay inherits Rectangle {
     in property <[QueueTrackData]> up-next;
     in property <int> up-next-more: 0;
     in property <string> timeline-label: "";
+    in property <string> timeline-times: "";
     in property <[TimelineSegmentData]> timeline-segments;
     in property <bool> timeline-has-left-cap: false;
     in property <TimelineSegmentData> timeline-left-cap;
@@ -751,6 +920,7 @@ export component NowPlayingOverlay inherits Rectangle {
                 x: root.pad-x;
                 y: 10px;
                 width: parent.width - 2 * root.pad-x;
+                times: root.timeline-times;
                 label: root.timeline-label;
                 segments: root.timeline-segments;
                 has-left-cap: root.timeline-has-left-cap;
