@@ -534,10 +534,11 @@ export component AlbumView inherits Rectangle {
                 }
             }
 
-            // Genres
-            if root.genres.length > 0: HorizontalLayout {
+            // Genres, wrapping onto further lines within the column
+            if root.genres.length > 0: FlexboxLayout {
                 spacing: 6px;
                 alignment: start;
+                cross-axis-alignment: start;
 
                 for g in root.genres: Rectangle {
                     height: 22px;
