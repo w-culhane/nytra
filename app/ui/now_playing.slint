@@ -163,6 +163,7 @@ component TimelineRail inherits Rectangle {
     callback rail-width-changed(length);
 
     property <bool> tip-visible: false;
+    property <int> tip-owner: -99;
     property <string> tip-title: "";
     property <string> tip-time: "";
     property <string> tip-sub: "";
@@ -245,17 +246,20 @@ component TimelineRail inherits Rectangle {
                     mouse-cursor: pointer;
                     changed has-hover => {
                         if self.has-hover {
+                            root.tip-owner = -1;
                             root.tip-visible = true;
                             root.tip-title = root.left-cap.title;
                             root.tip-sub = root.left-cap.subtitle;
                             root.tip-time = root.fmt-hover-time(root.left-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
                             root.tip-pointer-x = parent.x + self.mouse-x;
-                        } else {
+                        } else if root.tip-owner == -1 {
                             root.tip-visible = false;
                         }
                     }
-                    moved => {
-                        if self.has-hover {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move && self.has-hover {
+                            root.tip-owner = -1;
+                            root.tip-visible = true;
                             root.tip-time = root.fmt-hover-time(root.left-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
                             root.tip-pointer-x = parent.x + self.mouse-x;
                         }
@@ -328,17 +332,20 @@ component TimelineRail inherits Rectangle {
                     mouse-cursor: pointer;
                     changed has-hover => {
                         if self.has-hover {
+                            root.tip-owner = seg.index;
                             root.tip-visible = true;
                             root.tip-title = seg.title;
                             root.tip-sub = seg.subtitle;
                             root.tip-time = root.fmt-hover-time(seg.duration-secs, self.mouse-x / Math.max(1px, self.width));
                             root.tip-pointer-x = parent.x + parent.pad-l + self.mouse-x;
-                        } else {
+                        } else if root.tip-owner == seg.index {
                             root.tip-visible = false;
                         }
                     }
-                    moved => {
-                        if self.has-hover {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move && self.has-hover {
+                            root.tip-owner = seg.index;
+                            root.tip-visible = true;
                             root.tip-time = root.fmt-hover-time(seg.duration-secs, self.mouse-x / Math.max(1px, self.width));
                             root.tip-pointer-x = parent.x + parent.pad-l + self.mouse-x;
                         }
@@ -360,17 +367,20 @@ component TimelineRail inherits Rectangle {
                     mouse-cursor: pointer;
                     changed has-hover => {
                         if self.has-hover {
+                            root.tip-owner = -2;
                             root.tip-visible = true;
                             root.tip-title = root.right-cap.title;
                             root.tip-sub = root.right-cap.subtitle;
                             root.tip-time = root.fmt-hover-time(root.right-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
                             root.tip-pointer-x = parent.x + self.mouse-x;
-                        } else {
+                        } else if root.tip-owner == -2 {
                             root.tip-visible = false;
                         }
                     }
-                    moved => {
-                        if self.has-hover {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.move && self.has-hover {
+                            root.tip-owner = -2;
+                            root.tip-visible = true;
                             root.tip-time = root.fmt-hover-time(root.right-cap.duration-secs, self.mouse-x / Math.max(1px, parent.width));
                             root.tip-pointer-x = parent.x + self.mouse-x;
                         }
