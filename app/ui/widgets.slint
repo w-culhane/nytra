@@ -13,7 +13,7 @@ export component NytraButton inherits Rectangle {
     min-width: content.preferred-width + 28px;
     border-radius: Theme.r-control;
     opacity: root.enabled ? 1.0 : 0.45;
-    background: root.kind == "primary" ? (ta.has-hover && root.enabled ? Theme.accent.brighter(0.12) : Theme.accent) : root.kind == "danger" ? (ta.has-hover && root.enabled ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : (ta.has-hover && root.enabled ? Theme.button-hover : Theme.button);
+    background: root.kind == "primary" ? (ta.has-hover && root.enabled ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (ta.has-hover && root.enabled ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : (ta.has-hover && root.enabled ? Theme.button-hover : Theme.button);
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -95,6 +95,75 @@ export component IconButton inherits Rectangle {
     }
 }
 
+// A line of text that navigates somewhere. Hovering turns it `Theme.text` and
+// underlines it, whatever colour it rests in. With `active` off it is plain
+// text.
+export component LinkLabel inherits TouchArea {
+    in property <string> text;
+    in property <color> color: Theme.muted;
+    in property <length> font-size: 13px;
+    in property <bool> active: true;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    out property <length> text-width: lbl.preferred-width;
+
+    property <bool> lit: root.active && root.has-hover;
+    property <length> line-width: Math.min(lbl.preferred-width, root.width);
+
+    enabled: root.active;
+    mouse-cursor: root.active ? pointer : default;
+    preferred-width: lbl.preferred-width;
+    preferred-height: lbl.preferred-height;
+
+    lbl := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.lit ? Theme.text : root.color;
+        font-size: root.font-size;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.lit: Rectangle {
+        x: root.horizontal-alignment == TextHorizontalAlignment.center ? (root.width - self.width) / 2 : 0px;
+        y: Math.round(((root.height + lbl.preferred-height) / 2 - root.font-size * 0.18) / 1px) * 1px;
+        width: root.line-width;
+        height: 1px;
+        background: Theme.text;
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : (ta.has-hover ? Theme.control-hover : Theme.control);
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: root.checked ? 21px : 3px;
+        y: 3px;
+        border-radius: 8px;
+        background: #ffffff;
+    }
+}
+
 export component NytraInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
@@ -116,7 +185,7 @@ export component NytraInput inherits Rectangle {
     border-radius: Theme.r-control;
     background: Theme.bg;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.text : Theme.border);
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.border-hover : Theme.border);
 
     hover := TouchArea {
         enabled: root.enabled;
@@ -178,7 +247,7 @@ export component SearchField inherits Rectangle {
     border-radius: Theme.r-control;
     background: Theme.bg;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.text : Theme.border);
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.border-hover : Theme.border);
 
     hover := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -228,7 +297,7 @@ export component SearchField inherits Rectangle {
         width: 18px;
         height: 18px;
         border-radius: 4px;
-        background: clear-ta.has-hover ? Theme.text.with-alpha(0.25) : Theme.text.with-alpha(0.12);
+        background: clear-ta.has-hover ? Theme.chip-hover : Theme.chip;
         clear-ta := TouchArea {
             mouse-cursor: pointer;
             clicked => {
@@ -260,7 +329,7 @@ export component Dropdown inherits Rectangle {
     border-radius: Theme.r-control;
     background: Theme.tile;
     border-width: 1px;
-    border-color: (ta.has-hover && root.enabled) ? Theme.accent : Theme.border;
+    border-color: (ta.has-hover && root.enabled) ? Theme.border-hover : Theme.border;
     opacity: root.enabled ? 1.0 : 0.45;
 
     property <int> highlighted: root.selected;

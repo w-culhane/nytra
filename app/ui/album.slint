@@ -8,7 +8,6 @@ export component CreditRun inherits HorizontalLayout {
     in property <[CreditPartData]> parts;
     in property <color> text-color: Theme.muted;
     in property <length> font-size: 14px;
-    in property <bool> link-underline: false;
     callback open-artist(string);
 
     spacing: 0px;
@@ -32,9 +31,16 @@ export component CreditRun inherits HorizontalLayout {
 
         lbl := Text {
             text: part.text;
-            color: (part.artist-id != "" && ta.has-hover) ? Theme.accent : root.text-color;
+            color: (part.artist-id != "" && ta.has-hover) ? Theme.text : root.text-color;
             font-size: root.font-size;
             vertical-alignment: center;
+        }
+
+        // Same hover as LinkLabel: text colour plus an underline.
+        if part.artist-id != "" && ta.has-hover: Rectangle {
+            y: Math.round((parent.height - root.font-size * 0.18) / 1px) * 1px;
+            height: 1px;
+            background: Theme.text;
         }
     }
 }
@@ -75,7 +81,7 @@ component AlbumTrackRow inherits Rectangle {
         width: 100%;
         height: 100%;
         border-radius: 4px;
-        background: row-ta.has-hover ? Theme.row-hover : transparent;
+        background: row-ta.has-hover ? Theme.hover : transparent;
 
         row-ta := TouchArea {
             mouse-cursor: pointer;

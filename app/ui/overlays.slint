@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { HelpRowData, MenuDestItem, PaletteItemData } from "models.slint";
-import { IconButton, NytraButton, NytraInput } from "widgets.slint";
+import { IconButton, NytraButton, NytraInput, ToggleSwitch } from "widgets.slint";
 import { Toolbar } from "toolbar.slint";
 
 export component PopupModal inherits Rectangle {
@@ -459,28 +459,9 @@ export component PlaylistDialog inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
 
-                Rectangle {
-                    width: 40px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: root.public-value ? Theme.accent : Theme.control;
-
-                    TouchArea {
-                        enabled: !root.busy;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.public-value = !root.public-value;
-                        }
-                    }
-
-                    Rectangle {
-                        width: 16px;
-                        height: 16px;
-                        x: root.public-value ? 21px : 3px;
-                        y: 3px;
-                        border-radius: 8px;
-                        background: #ffffff;
-                    }
+                ToggleSwitch {
+                    checked <=> root.public-value;
+                    enabled: !root.busy;
                 }
 
                 Text {
@@ -741,7 +722,7 @@ export component CommandPalette inherits Rectangle {
                 for item in root.items: Rectangle {
                     height: 36px;
                     border-radius: 4px;
-                    background: item.index == root.selected-index ? Theme.accent : (item-ta.has-hover ? Theme.tile : transparent);
+                    background: item.index == root.selected-index ? Theme.accent : (item-ta.has-hover ? Theme.hover : transparent);
 
                     item-ta := TouchArea {
                         mouse-cursor: pointer;

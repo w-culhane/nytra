@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, QueueTrackData, TimelineSegmentData } from "models.slint";
-import { CoverImage, IconButton, NytraSlider } from "widgets.slint";
+import { CoverImage, IconButton, LinkLabel, NytraSlider } from "widgets.slint";
 import { CreditRun } from "album.slint";
 import { WindowActions, WindowControls } from "toolbar.slint";
 
@@ -14,7 +14,7 @@ component UpNextRow inherits Rectangle {
 
     height: 46px;
     border-radius: Theme.r-control;
-    background: ta.has-hover ? Theme.row-hover : transparent;
+    background: ta.has-hover ? Theme.hover : transparent;
     border-width: root.item.selected ? 2px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
 
@@ -240,7 +240,7 @@ component TimelineRail inherits Rectangle {
                 height: 18px;
                 horizontal-stretch: 0;
                 border-radius: 9px;
-                background: lcap-ta.has-hover ? Theme.text.with-alpha(0.18) : Theme.text.with-alpha(0.10);
+                background: lcap-ta.has-hover ? Theme.chip-hover : Theme.chip;
 
                 lcap-ta := TouchArea {
                     mouse-cursor: pointer;
@@ -361,7 +361,7 @@ component TimelineRail inherits Rectangle {
                 height: 18px;
                 horizontal-stretch: 0;
                 border-radius: 9px;
-                background: rcap-ta.has-hover ? Theme.text.with-alpha(0.18) : Theme.text.with-alpha(0.10);
+                background: rcap-ta.has-hover ? Theme.chip-hover : Theme.chip;
 
                 rcap-ta := TouchArea {
                     mouse-cursor: pointer;
@@ -737,23 +737,14 @@ export component NowPlayingOverlay inherits Rectangle {
                                         }
                                     }
 
-                                    if root.album-title != "": TouchArea {
-                                        height: alb-lbl.preferred-height;
-                                        enabled: root.album-id != "";
-                                        mouse-cursor: root.album-id != "" ? pointer : default;
+                                    if root.album-title != "": LinkLabel {
+                                        height: self.preferred-height;
+                                        text: root.album-title;
+                                        font-size: 15px;
+                                        active: root.album-id != "";
                                         clicked => {
-                                            if root.album-id != "" {
-                                                root.close-overlay();
-                                                root.open-album(root.album-id);
-                                            }
-                                        }
-
-                                        alb-lbl := Text {
-                                            width: 100%;
-                                            text: root.album-title;
-                                            color: parent.has-hover && root.album-id != "" ? Theme.text : Theme.muted;
-                                            font-size: 15px;
-                                            overflow: elide;
+                                            root.close-overlay();
+                                            root.open-album(root.album-id);
                                         }
                                     }
                                 }
@@ -839,7 +830,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                             width: 56px;
                                             height: 56px;
                                             border-radius: 28px;
-                                            background: pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+                                            background: pp-ta.has-hover ? Theme.accent-hover : Theme.accent;
                                             drop-shadow-blur: 16px;
                                             drop-shadow-offset-y: 4px;
                                             drop-shadow-color: #00000048;

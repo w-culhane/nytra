@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PlaylistCardData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton } from "widgets.slint";
+import { CoverImage, NytraButton, IconButton, LinkLabel } from "widgets.slint";
 import { CreditRun } from "album.slint";
 
 component PlaylistListRow inherits Rectangle {
@@ -17,7 +17,7 @@ component PlaylistListRow inherits Rectangle {
 
     height: 68px;
     border-radius: 6px;
-    background: row-ta.has-hover ? Theme.tile : (root.item.selected ? Theme.row-hover : transparent);
+    background: root.item.selected ? Theme.tile : (row-ta.has-hover ? Theme.hover : transparent);
     border-width: root.item.selected ? 1.5px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
 
@@ -139,7 +139,7 @@ component PlaylistListRow inherits Rectangle {
                 height: 32px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 16px;
-                background: play-btn.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+                background: play-btn.has-hover ? Theme.accent-hover : Theme.accent;
 
                 play-btn := TouchArea {
                     enabled: parent.visible;
@@ -359,7 +359,7 @@ component PlaylistTrackRow inherits Rectangle {
 
     height: 48px;
     border-radius: 4px;
-    background: row-ta.has-hover ? Theme.row-hover : transparent;
+    background: row-ta.has-hover ? Theme.hover : transparent;
     border-width: root.item.selected ? 1.5px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
     opacity: root.item.unavailable ? 0.45 : 1.0;
@@ -443,20 +443,12 @@ component PlaylistTrackRow inherits Rectangle {
                         font-size: 12px;
                     }
 
-                    if root.item.album-name != "": TouchArea {
-                        enabled: root.item.album-id != "";
-                        mouse-cursor: root.item.album-id != "" ? pointer : default;
+                    if root.item.album-name != "": LinkLabel {
+                        text: root.item.album-name;
+                        font-size: 12px;
+                        active: root.item.album-id != "";
                         clicked => {
-                            if root.item.album-id != "" {
-                                root.open-album(root.item.album-id);
-                            }
-                        }
-
-                        Text {
-                            text: root.item.album-name;
-                            color: parent.has-hover ? Theme.text : Theme.muted;
-                            font-size: 12px;
-                            overflow: elide;
+                            root.open-album(root.item.album-id);
                         }
                     }
                 }

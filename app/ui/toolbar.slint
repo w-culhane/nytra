@@ -245,7 +245,7 @@ export component Toolbar inherits Rectangle {
                         height: 24px;
                         min-width: albums-lbl.preferred-width + 20px;
                         border-radius: 1px;
-                        background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                        background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.hover : transparent);
                         albums-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -267,7 +267,7 @@ export component Toolbar inherits Rectangle {
                         height: 24px;
                         min-width: playlists-lbl.preferred-width + 20px;
                         border-radius: 1px;
-                        background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                        background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.hover : transparent);
                         playlists-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -382,7 +382,7 @@ export component Toolbar inherits Rectangle {
                 border-radius: 12px;
                 background: Theme.panel;
                 border-width: 1px;
-                border-color: root.sync-failed ? Theme.danger : Theme.border;
+                border-color: root.sync-failed ? Theme.danger : (sync-ta.has-hover ? Theme.border-hover : Theme.border);
 
                 HorizontalLayout {
                     padding-left: 8px;
@@ -390,7 +390,7 @@ export component Toolbar inherits Rectangle {
                     spacing: 6px;
                     alignment: stretch;
 
-                    TouchArea {
+                    sync-ta := TouchArea {
                         horizontal-stretch: 1;
                         mouse-cursor: pointer;
                         clicked => {

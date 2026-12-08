@@ -77,6 +77,15 @@ export component PlayerBar inherits Rectangle {
                         root.open-now-playing();
                     }
 
+                    // Link hover, as LinkLabel: the title gains an underline.
+                    if open-ta.has-hover: Rectangle {
+                        x: title-lbl.absolute-position.x - open-ta.absolute-position.x;
+                        y: Math.round((title-lbl.absolute-position.y - open-ta.absolute-position.y + title-lbl.height - 15px * 0.18) / 1px) * 1px;
+                        width: Math.min(title-lbl.preferred-width, title-lbl.width);
+                        height: 1px;
+                        background: Theme.text;
+                    }
+
                     HorizontalLayout {
                         width: 100%;
                         height: 100%;
@@ -174,7 +183,7 @@ export component PlayerBar inherits Rectangle {
                     width: Theme.control-h;
                     height: Theme.control-h;
                     border-radius: Theme.r-control;
-                    background: root.has-track ? (pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent) : Theme.accent;
+                    background: root.has-track ? (pp-ta.has-hover ? Theme.accent-hover : Theme.accent) : Theme.accent;
                     opacity: root.has-track ? 1.0 : 0.45;
 
                     pp-ta := TouchArea {

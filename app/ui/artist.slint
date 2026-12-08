@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumRowData, ArtistSectionData, ArtistTabData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton } from "widgets.slint";
+import { CoverImage, NytraButton, IconButton, LinkLabel } from "widgets.slint";
 import { AlbumCard } from "albums.slint";
 import { CreditRun } from "album.slint";
 
@@ -19,7 +19,7 @@ component RemixTrackRow inherits Rectangle {
 
     height: 52px;
     border-radius: 6px;
-    background: row-ta.has-hover ? Theme.row-hover : transparent;
+    background: row-ta.has-hover ? Theme.hover : transparent;
     border-width: root.item.selected ? 1.5px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
     opacity: root.item.unavailable ? 0.45 : 1.0;
@@ -127,17 +127,10 @@ component RemixTrackRow inherits Rectangle {
                         font-size: 13px;
                     }
 
-                    if root.item.album-name != "": TouchArea {
-                        mouse-cursor: pointer;
+                    if root.item.album-name != "": LinkLabel {
+                        text: root.item.album-name;
                         clicked => {
                             root.open-album(root.item.album-id);
-                        }
-
-                        Text {
-                            text: root.item.album-name;
-                            color: parent.has-hover ? Theme.text : Theme.muted;
-                            font-size: 13px;
-                            overflow: elide;
                         }
                     }
 

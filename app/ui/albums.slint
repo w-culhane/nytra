@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumCardData, AlbumRowData } from "models.slint";
-import { CoverImage, NytraButton } from "widgets.slint";
+import { CoverImage, NytraButton, LinkLabel } from "widgets.slint";
 
 export component AlbumCard inherits Rectangle {
     in property <AlbumCardData> card;
@@ -16,7 +16,7 @@ export component AlbumCard inherits Rectangle {
     callback context-menu(string, length, length);
 
     border-radius: 8px;
-    background: (ta.has-hover || root.card.selected) ? Theme.tile : transparent;
+    background: root.card.selected ? Theme.tile : (ta.has-hover ? Theme.hover : transparent);
     border-width: root.card.selected ? 2px : 0px;
     border-color: root.card.selected ? Theme.accent : transparent;
 
@@ -83,7 +83,7 @@ export component AlbumCard inherits Rectangle {
                 width: 38px;
                 height: 38px;
                 border-radius: 19px;
-                background: play-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+                background: play-ta.has-hover ? Theme.accent-hover : Theme.accent;
 
                 play-ta := TouchArea {
                     enabled: parent.visible;
@@ -123,26 +123,14 @@ export component AlbumCard inherits Rectangle {
                 alignment: center;
                 spacing: 5px;
 
-                if !root.show-kind && root.card.artist != "": TouchArea {
-                    width: Math.min(artist-lbl.preferred-width, root.width - 2 * Theme.card-pad - (root.card.starred ? 18px : 0px) - (root.card.saved ? 18px : 0px));
+                if !root.show-kind && root.card.artist != "": LinkLabel {
+                    width: Math.min(self.text-width, root.width - 2 * Theme.card-pad - (root.card.starred ? 18px : 0px) - (root.card.saved ? 18px : 0px));
                     height: 18px;
-                    enabled: root.card.artist-id != "";
-                    mouse-cursor: root.card.artist-id != "" ? pointer : default;
+                    text: root.card.artist;
+                    active: root.card.artist-id != "";
+                    horizontal-alignment: center;
                     clicked => {
-                        if root.card.artist-id != "" {
-                            root.open-artist(root.card.artist-id);
-                        }
-                    }
-
-                    artist-lbl := Text {
-                        width: 100%;
-                        height: 100%;
-                        text: root.card.artist;
-                        color: parent.has-hover && root.card.artist-id != "" ? Theme.text : Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
-                        overflow: elide;
+                        root.open-artist(root.card.artist-id);
                     }
                 }
 

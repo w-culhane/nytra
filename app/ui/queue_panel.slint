@@ -21,7 +21,7 @@ component QueueTrackRow inherits Rectangle {
 
     height: 48px;
     border-radius: Theme.r-control;
-    background: root.is-dragged ? Theme.tile : (root.item.current ? Theme.tile : (!root.dragging-any && row-ta.has-hover ? Theme.row-hover : transparent));
+    background: root.is-dragged ? Theme.tile : (root.item.current ? Theme.tile : (!root.dragging-any && row-ta.has-hover ? Theme.hover : transparent));
     border-width: root.item.selected ? 1.5px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
     opacity: root.is-dragged ? 0.45 : 1.0;
@@ -244,7 +244,7 @@ export component QueuePanel inherits Rectangle {
                 border-radius: Theme.r-control;
                 background: Theme.tile;
                 border-width: 1px;
-                border-color: switcher-ta.has-hover ? Theme.accent : Theme.border;
+                border-color: switcher-ta.has-hover ? Theme.border-hover : Theme.border;
 
                 switcher-ta := TouchArea {
                     mouse-cursor: pointer;
@@ -420,7 +420,7 @@ export component QueuePanel inherits Rectangle {
                 height: 24px;
                 min-width: save-row.preferred-width;
                 border-radius: Theme.r-control;
-                background: (!root.offline-mode && save-ta.has-hover) ? Theme.tile : transparent;
+                background: (!root.offline-mode && save-ta.has-hover) ? Theme.control : transparent;
                 opacity: root.offline-mode ? 0.45 : 1.0;
 
                 save-ta := TouchArea {

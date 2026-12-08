@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ActiveDownloadData } from "models.slint";
-import { NytraButton, NytraSlider } from "widgets.slint";
+import { NytraButton, NytraSlider, ToggleSwitch } from "widgets.slint";
 
 component SettingsCard inherits Rectangle {
     in property <string> heading;
@@ -54,36 +54,6 @@ component SettingsCard inherits Rectangle {
         }
 
         @children
-    }
-}
-
-component ToggleSwitch inherits Rectangle {
-    in-out property <bool> checked: false;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-
-    width: 40px;
-    height: 22px;
-    border-radius: 11px;
-    background: root.checked ? Theme.accent : Theme.control;
-    opacity: root.enabled ? 1.0 : 0.45;
-
-    TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
-        }
-    }
-
-    Rectangle {
-        width: 16px;
-        height: 16px;
-        x: root.checked ? 21px : 3px;
-        y: 3px;
-        border-radius: 8px;
-        background: #ffffff;
     }
 }
 
@@ -418,7 +388,7 @@ export component SettingsView inherits Rectangle {
                             horizontal-stretch: 1;
                             height: 68px;
                             border-radius: 5px;
-                            background: root.kbps-index == idx ? Theme.tile : (q-ta.has-hover && !root.config-read-only ? Theme.row-hover : Theme.bg);
+                            background: root.kbps-index == idx ? Theme.tile : (q-ta.has-hover && !root.config-read-only ? Theme.hover : Theme.bg);
                             border-width: root.kbps-index == idx ? 1.5px : 1px;
                             border-color: root.kbps-index == idx ? Theme.accent : Theme.border;
                             opacity: root.config-read-only ? 0.65 : 1.0;
