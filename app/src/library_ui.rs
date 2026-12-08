@@ -3,7 +3,7 @@
 //! `ArtistPageState` (`ArtistView`), and playback helpers.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -252,6 +252,49 @@ pub enum PageStatus<T> {
     Loading,
     Failed,
     Ready(T),
+}
+
+/// Loaded pages the user has navigated away from, newest last, kept so that
+/// going back to one shows it at once instead of loading it again.
+pub struct PageStash<P> {
+    pages: VecDeque<(String, P)>,
+}
+
+impl<P> PageStash<P> {
+    /// More than enough for a back-button trail; pages are metadata only.
+    const CAPACITY: usize = 16;
+
+    pub fn new() -> Self {
+        Self {
+            pages: VecDeque::new(),
+        }
+    }
+
+    /// Keeps `page` under `id`, replacing an older page with that id and
+    /// dropping the oldest page once full.
+    pub fn put(&mut self, id: String, page: P) {
+        self.pages.retain(|(other, _)| *other != id);
+        if self.pages.len() == Self::CAPACITY {
+            self.pages.pop_front();
+        }
+        self.pages.push_back((id, page));
+    }
+
+    /// Removes and returns the page kept under `id`.
+    pub fn take(&mut self, id: &str) -> Option<P> {
+        let idx = self.pages.iter().position(|(other, _)| other == id)?;
+        self.pages.remove(idx).map(|(_, page)| page)
+    }
+
+    pub fn clear(&mut self) {
+        self.pages.clear();
+    }
+}
+
+impl<P> Default for PageStash<P> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub struct AlbumLoaded {
@@ -895,4 +938,48 @@ pub fn play_artist_releases(
             Some(format!("artist:{artist_id}")),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageStash;
+
+    #[test]
+    fn stash_returns_a_page_once() {
+        let mut stash = PageStash::new();
+        stash.put("a".to_owned(), 1);
+        stash.put("b".to_owned(), 2);
+        assert_eq!(stash.take("a"), Some(1));
+        assert_eq!(stash.take("a"), None);
+        assert_eq!(stash.take("b"), Some(2));
+    }
+
+    #[test]
+    fn stash_replaces_a_page_with_the_same_id() {
+        let mut stash = PageStash::new();
+        stash.put("a".to_owned(), 1);
+        stash.put("a".to_owned(), 2);
+        assert_eq!(stash.take("a"), Some(2));
+        assert_eq!(stash.take("a"), None);
+    }
+
+    #[test]
+    fn stash_drops_the_oldest_page_when_full() {
+        let mut stash = PageStash::new();
+        let cap = PageStash::<usize>::CAPACITY;
+        for i in 0..=cap {
+            stash.put(i.to_string(), i);
+        }
+        assert_eq!(stash.take("0"), None);
+        assert_eq!(stash.take("1"), Some(1));
+        assert_eq!(stash.take(&cap.to_string()), Some(cap));
+    }
+
+    #[test]
+    fn stash_clear_forgets_everything() {
+        let mut stash = PageStash::new();
+        stash.put("a".to_owned(), 1);
+        stash.clear();
+        assert_eq!(stash.take("a"), None);
+    }
 }

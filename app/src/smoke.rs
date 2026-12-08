@@ -270,9 +270,12 @@ pub fn run(
     }
 
     // Open first album if catalog is non-empty
-    let first_album = match shared.catalog() {
-        Catalog::Ready(albums) => albums.first().map(|a| a.id.clone()),
-        _ => None,
+    let (first_album, second_album) = match shared.catalog() {
+        Catalog::Ready(albums) => (
+            albums.first().map(|a| a.id.clone()),
+            albums.get(1).map(|a| a.id.clone()),
+        ),
+        _ => (None, None),
     };
     if let Some(id) = first_album {
         app.invoke_open_album(id.into());
@@ -281,6 +284,26 @@ pub fn run(
         })?;
         session.settle(shared, Duration::from_millis(200));
         session.snapshot(shared, "03-album")?;
+
+        // Going back to a page already visited must show it at once, not
+        // load it again.
+        if let Some(other) = second_album
+            && app.get_album_status() == "ready"
+        {
+            app.invoke_open_album(other.into());
+            session.wait_until(shared, "second album", Duration::from_secs(20), || {
+                app.get_album_status() != "loading"
+            })?;
+            app.invoke_go_back();
+            if app.get_album_status() != "ready" {
+                return Err(format!(
+                    "back to a visited album shows it as {}",
+                    app.get_album_status()
+                ));
+            }
+            session.settle(shared, Duration::from_millis(200));
+            println!("smoke: back to a visited album is instant");
+        }
 
         if app.get_album_status() == "ready" {
             app.invoke_album_play();

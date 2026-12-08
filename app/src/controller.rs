@@ -18,7 +18,7 @@ use crate::config::{self, KBPS_CHOICES, REPLAY_GAIN_MODES};
 use crate::covers::CoverCache;
 use crate::keys_ui;
 use crate::library_ui::{
-    self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStatus,
+    self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStash, PageStatus,
 };
 use crate::now_playing_ui::{self, UpNextModel};
 use crate::offline::{self, Offline, SyncTrigger};
@@ -77,6 +77,9 @@ pub struct Controller {
     pub view_req_seq: u64,
     pub album_page: Option<AlbumPageState>,
     pub artist_page: Option<ArtistPageState>,
+    /// Album and artist pages navigated away from, for instant back.
+    album_stash: PageStash<AlbumPageState>,
+    artist_stash: PageStash<ArtistPageState>,
     pub playback_ui: PlaybackUiState,
 
     pub playlist_query: String,
@@ -138,6 +141,8 @@ impl Controller {
             view_req_seq: 0,
             album_page: None,
             artist_page: None,
+            album_stash: PageStash::new(),
+            artist_stash: PageStash::new(),
             playback_ui: PlaybackUiState::default(),
             playlist_query: String::new(),
             selected_playlist_key: None,
@@ -1674,6 +1679,8 @@ impl Controller {
             self.history.clear();
             self.album_page = None;
             self.artist_page = None;
+            self.album_stash.clear();
+            self.artist_stash.clear();
             self.playlist_page = None;
             self.playlist_dialog = None;
             self.playlist_query.clear();
@@ -1721,6 +1728,8 @@ impl Controller {
         self.history.clear();
         self.album_page = None;
         self.artist_page = None;
+        self.album_stash.clear();
+        self.artist_stash.clear();
         self.remixers = None;
         self.remixers_gen = None;
         self.sync_view_props();
@@ -1814,16 +1823,36 @@ impl Controller {
 
     fn ensure_active_view_loaded(&mut self) {
         match &self.view {
+            // A loaded page being replaced is stashed rather than dropped, so
+            // that going back to it later needs no reload.
             View::Album(id) => {
                 let need = self.album_page.as_ref().is_none_or(|p| &p.id != id);
                 if need {
-                    self.start_album_load(id.clone());
+                    let id = id.clone();
+                    if let Some(old) = self.album_page.take()
+                        && matches!(old.status, PageStatus::Ready(_))
+                    {
+                        self.album_stash.put(old.id.clone(), old);
+                    }
+                    match self.album_stash.take(&id) {
+                        Some(page) => self.album_page = Some(page),
+                        None => self.start_album_load(id),
+                    }
                 }
             }
             View::Artist(id) => {
                 let need = self.artist_page.as_ref().is_none_or(|p| &p.id != id);
                 if need {
-                    self.start_artist_load(id.clone());
+                    let id = id.clone();
+                    if let Some(old) = self.artist_page.take()
+                        && matches!(old.status, PageStatus::Ready(_))
+                    {
+                        self.artist_stash.put(old.id.clone(), old);
+                    }
+                    match self.artist_stash.take(&id) {
+                        Some(page) => self.artist_page = Some(page),
+                        None => self.start_artist_load(id),
+                    }
                 }
             }
             View::Playlists => {
