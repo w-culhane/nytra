@@ -407,6 +407,15 @@ export component MainWindow inherits Window {
             reject
         }
 
+    // Full-window album cover wash (extends behind toolbar and page edges)
+    if !root.restoring && root.signed-in && root.active-view == "album" && root.album-has-wash && root.album-status == "ready": Image {
+        width: 100%;
+        height: 100%;
+        source: root.album-wash;
+        image-fit: ImageFit.cover;
+        opacity: Theme.dark ? 0.42 : 0.34;
+    }
+
     // Main page stack
     VerticalLayout {
         spacing: Theme.section;
