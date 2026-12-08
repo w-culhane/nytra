@@ -15,7 +15,7 @@ export component AlbumCard inherits Rectangle {
     callback open-artist(string);
     callback context-menu(string, length, length);
 
-    border-radius: 8px;
+    border-radius: Theme.r-panel;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
 
     // The keyboard's cursor and the pointer's hover are never drawn together.

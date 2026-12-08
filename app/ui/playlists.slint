@@ -16,7 +16,7 @@ component PlaylistListRow inherits Rectangle {
     callback context-menu(string, length, length);
 
     height: 68px;
-    border-radius: 6px;
+    border-radius: Theme.r-control;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
     // The keyboard's cursor and the pointer's hover are never drawn together.
     property <bool> cursor: root.item.selected && Steer.keys;
@@ -47,7 +47,7 @@ component PlaylistListRow inherits Rectangle {
             width: 50px;
             height: 50px;
             y: (parent.height - self.height) / 2;
-            border-radius: 4px;
+            border-radius: Theme.r-inner;
             clip: true;
             background: root.item.is-favourites ? Theme.accent : Theme.panel;
 
@@ -374,7 +374,7 @@ component PlaylistTrackRow inherits Rectangle {
     callback context-menu(int, length, length);
 
     height: 48px;
-    border-radius: 4px;
+    border-radius: Theme.r-control;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
     // The keyboard's cursor and the pointer's hover are never drawn together.
     property <bool> cursor: root.item.selected && Steer.keys;
@@ -733,7 +733,7 @@ export component PlaylistView inherits Rectangle {
                 Rectangle {
                     width: 240px;
                     height: 240px;
-                    border-radius: 6px;
+                    border-radius: Theme.r-control;
                     clip: true;
                     background: root.is-favourites ? Theme.accent : Theme.tile;
 

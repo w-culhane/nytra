@@ -34,8 +34,11 @@ export component PopupModal inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 background: Theme.panel;
                 border-width: 1px;
-                border-color: Theme.tile;
-                border-radius: 5px;
+                border-color: Theme.border;
+                border-radius: Theme.r-panel;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: #00000066;
 
                 box-layout := VerticalLayout {
                     padding: 24px;
@@ -89,7 +92,7 @@ component ContextMenuAction inherits Rectangle {
     callback triggered();
 
     height: 32px;
-    border-radius: 4px;
+    border-radius: Theme.r-inner;
     background: root.enabled && (ta.has-hover || root.active) ? Theme.accent : transparent;
     opacity: root.enabled ? 1.0 : 0.45;
 
@@ -173,7 +176,10 @@ export component ContextMenu inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-control;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         // Absorb pointer events inside menu surface
         TouchArea { }
@@ -266,7 +272,10 @@ export component ContextMenu inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         TouchArea { }
 
@@ -303,7 +312,10 @@ export component ContextMenu inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         TouchArea { }
 
@@ -339,9 +351,12 @@ export component ToastBanner inherits Rectangle {
     width: Math.min(460px, label.preferred-width + 32px);
     height: 36px;
     border-radius: 18px;
-    background: Theme.panel;
+    background: Theme.tile;
     border-width: 1px;
     border-color: Theme.border;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000066;
 
     label := Text {
         x: 16px;
@@ -387,7 +402,10 @@ export component PlaylistDialog inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         TouchArea { }
 
@@ -525,7 +543,10 @@ export component HelpOverlay inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         TouchArea { }
 
@@ -581,8 +602,8 @@ export component HelpOverlay inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: Math.min(parent.width, keys-lbl.preferred-width + 14px);
                                 height: 22px;
-                                border-radius: 3px;
-                                background: Theme.tile;
+                                border-radius: Theme.r-inner;
+                                background: Theme.surface;
                                 border-width: 1px;
                                 border-color: Theme.border;
 
@@ -644,7 +665,10 @@ export component CommandPalette inherits Rectangle {
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
-        border-radius: 6px;
+        border-radius: Theme.r-panel;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000066;
 
         TouchArea {
             enabled: root.visible;
@@ -656,8 +680,8 @@ export component CommandPalette inherits Rectangle {
 
             Rectangle {
                 height: 36px;
-                border-radius: 4px;
-                background: Theme.bg;
+                border-radius: Theme.r-control;
+                background: Theme.text.with-alpha(0.05);
                 border-width: 1px;
                 border-color: input.has-focus ? Theme.accent : Theme.border;
 
@@ -721,7 +745,7 @@ export component CommandPalette inherits Rectangle {
 
                 for item in root.items: Rectangle {
                     height: 36px;
-                    border-radius: 4px;
+                    border-radius: Theme.r-inner;
                     background: item.index == root.selected-index ? Theme.accent : (item-ta.has-hover ? Theme.hover : transparent);
 
                     item-ta := TouchArea {

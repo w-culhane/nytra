@@ -234,7 +234,7 @@ export component Toolbar inherits Rectangle {
             alignment: center;
             Rectangle {
                 height: 28px;
-                background: Theme.panel;
+                background: Theme.surface;
                 border-radius: Theme.r-control;
 
                 HorizontalLayout {
@@ -244,8 +244,8 @@ export component Toolbar inherits Rectangle {
                     Rectangle {
                         height: 24px;
                         min-width: albums-lbl.preferred-width + 20px;
-                        border-radius: 1px;
-                        background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.hover : transparent);
+                        border-radius: 6px;
+                        background: root.active-tab == "albums" ? Theme.on : (albums-ta.has-hover ? Theme.hover : transparent);
                         albums-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -266,8 +266,8 @@ export component Toolbar inherits Rectangle {
                     Rectangle {
                         height: 24px;
                         min-width: playlists-lbl.preferred-width + 20px;
-                        border-radius: 1px;
-                        background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.hover : transparent);
+                        border-radius: 6px;
+                        background: root.active-tab == "playlists" ? Theme.on : (playlists-ta.has-hover ? Theme.hover : transparent);
                         playlists-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -380,7 +380,7 @@ export component Toolbar inherits Rectangle {
                 width: 100%;
                 height: 24px;
                 border-radius: 12px;
-                background: Theme.panel;
+                background: Theme.surface;
                 border-width: 1px;
                 border-color: root.sync-failed ? Theme.danger : (sync-ta.has-hover ? Theme.border-hover : Theme.border);
 
@@ -447,7 +447,7 @@ export component Toolbar inherits Rectangle {
                 height: 24px;
                 width: offline-row.preferred-width + 16px;
                 border-radius: 12px;
-                background: Theme.panel;
+                background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border;
 

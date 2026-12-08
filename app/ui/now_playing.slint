@@ -130,10 +130,10 @@ component RoundTransportButton inherits Rectangle {
     height: 44px;
     border-radius: 22px;
     opacity: root.enabled ? 1.0 : 0.45;
-    property <bool> is-depressed: root.toggle && root.pressed;
-    background: root.is-depressed ? Theme.depressed : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.button-hover) : (root.flat ? transparent : Theme.button);
-    border-width: root.is-depressed ? 1px : 0px;
-    border-color: root.is-depressed ? Theme.muted : transparent;
+    property <bool> is-on: root.toggle && root.pressed;
+    background: root.is-on ? Theme.on : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
+    border-width: root.flat && !root.is-on ? 0px : 1px;
+    border-color: root.is-on ? Theme.on-border : Theme.border;
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -149,7 +149,7 @@ component RoundTransportButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.icon;
-        colorize: root.is-depressed ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.button-text;
+        colorize: root.is-on ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.text;
     }
 }
 
@@ -550,16 +550,16 @@ export component NowPlayingOverlay inherits Rectangle {
         height: parent.height;
         source: root.wash-image;
         image-fit: ImageFit.cover;
-        opacity: Theme.dark ? 0.52 : 0.34;
+        opacity: Theme.dark ? 0.9 : 0.5;
     }
 
     if root.has-wash: Rectangle {
         width: parent.width;
         height: parent.height;
         background: @linear-gradient(90deg,
-            Theme.bg.with-alpha(Theme.dark ? 0.45 : 0.35) 0%,
-            Theme.bg.with-alpha(Theme.dark ? 0.94 : 0.92) 48%,
-            Theme.bg.with-alpha(Theme.dark ? 0.97 : 0.96) 100%);
+            Theme.bg.with-alpha(Theme.dark ? 0.15 : 0.2) 0%,
+            Theme.bg.with-alpha(Theme.dark ? 0.7 : 0.8) 48%,
+            Theme.bg.with-alpha(Theme.dark ? 0.9 : 0.94) 100%);
     }
 
     VerticalLayout {
@@ -645,7 +645,7 @@ export component NowPlayingOverlay inherits Rectangle {
                     Rectangle {
                         width: root.art-size;
                         height: root.art-size;
-                        border-radius: 4px;
+                        border-radius: Theme.r-control;
                         background: transparent;
                         drop-shadow-blur: root.playing ? 20px : 12px;
                         drop-shadow-offset-y: root.playing ? 10px : 4px;

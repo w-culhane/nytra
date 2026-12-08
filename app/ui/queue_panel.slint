@@ -21,7 +21,7 @@ component QueueTrackRow inherits Rectangle {
 
     height: 48px;
     border-radius: Theme.r-control;
-    background: root.is-dragged ? Theme.tile : (root.cursor ? Theme.cursor : (root.item.current ? Theme.tile : (root.hovered ? Theme.hover : transparent)));
+    background: root.is-dragged ? Theme.tile : (root.cursor ? Theme.cursor : (root.item.current ? Theme.surface : (root.hovered ? Theme.hover : transparent)));
     // The keyboard's cursor and the pointer's hover are never drawn together.
     property <bool> cursor: root.item.selected && Steer.keys;
     property <bool> hovered: !Steer.keys && !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover);
@@ -246,7 +246,7 @@ export component QueuePanel inherits Rectangle {
                 min-width: 0px;
                 height: Theme.control-h;
                 border-radius: Theme.r-control;
-                background: Theme.tile;
+                background: Theme.surface;
                 border-width: 1px;
                 border-color: switcher-ta.has-hover ? Theme.border-hover : Theme.border;
 
