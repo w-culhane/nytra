@@ -513,6 +513,27 @@ export component NowPlayingOverlay inherits Rectangle {
     property <length> pad-x: Math.clamp(root.width * 0.06, 24px, 96px);
     property <length> art-size: Math.max(200px, Math.min(root.timeline-segments.length > 0 ? root.height * 0.50 : root.height * 0.56, root.width * 0.42));
 
+    // Whether the details sit at the top of their column, with Up Next below
+    // them, or in its middle, with nothing to show there. It follows the
+    // queue, except while the details are held: then they stay where they are,
+    // and Up Next takes only the space below them.
+    property <bool> wants-controls-top: root.up-next.length > 0;
+    property <bool> controls-held: details-ta.has-hover || seek-slider.dragging || volume-slider.dragging;
+    property <bool> controls-top: false;
+    init => {
+        root.controls-top = root.wants-controls-top;
+    }
+    changed wants-controls-top => {
+        if !root.controls-held {
+            root.controls-top = root.wants-controls-top;
+        }
+    }
+    changed controls-held => {
+        if !root.controls-held {
+            root.controls-top = root.wants-controls-top;
+        }
+    }
+
     background: Theme.bg;
     clip: true;
 
@@ -647,273 +668,302 @@ export component NowPlayingOverlay inherits Rectangle {
                     VerticalLayout {
                         width: 100%;
                         height: 100%;
-                        padding-top: root.up-next.length > 0 ? Math.clamp(root.height * 0.04, 0px, 44px) : 0px;
-                        spacing: 14px;
-                        alignment: root.up-next.length > 0 ? stretch : center;
+                        padding-top: root.controls-top ? Math.clamp(root.height * 0.04, 0px, 44px) : 0px;
+                        spacing: 0px;
+                        alignment: stretch;
 
-                        // Song title + heart, artist, album (left-aligned)
-                        VerticalLayout {
+                        // Centers the details when they aren't at the top:
+                        // takes as much as the space below them.
+                        Rectangle {
+                            vertical-stretch: root.controls-top ? 0 : 1;
+                            min-height: 0px;
+                            preferred-height: 0px;
+                            max-height: root.controls-top ? 0px : 100000px;
+                        }
+
+                        // The details keep their place while pointed at or
+                        // while one of their sliders is dragged (see
+                        // controls-top), so a control doesn't move away from
+                        // under the pointer.
+                        details-ta := TouchArea {
                             vertical-stretch: 0;
-                            spacing: 4px;
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: stretch;
+                            VerticalLayout {
+                                spacing: 14px;
+
+
+                                // Song title + heart, artist, album (left-aligned)
+                                VerticalLayout {
+                                    vertical-stretch: 0;
+                                    spacing: 4px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: stretch;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: root.track-title != "" ? root.track-title : "Nothing playing";
+                                            color: Theme.text;
+                                            font-size: Math.clamp(root.width * 0.026, 24px, 34px);
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+
+                                        if root.song-id != "": VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 0;
+                                            IconButton {
+                                                icon: root.starred ? Icons.heart-filled : Icons.heart;
+                                                flat: true;
+                                                use-active-color: root.starred;
+                                                active-color: Theme.accent;
+                                                clicked => {
+                                                    root.toggle-fav();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.artist-parts.length > 0: CreditRun {
+                                        parts: root.artist-parts;
+                                        text-color: Theme.text;
+                                        font-size: 18px;
+                                        open-artist(id) => {
+                                            root.close-overlay();
+                                            root.open-artist(id);
+                                        }
+                                    }
+
+                                    if root.album-title != "": TouchArea {
+                                        height: alb-lbl.preferred-height;
+                                        enabled: root.album-id != "";
+                                        mouse-cursor: root.album-id != "" ? pointer : default;
+                                        clicked => {
+                                            if root.album-id != "" {
+                                                root.close-overlay();
+                                                root.open-album(root.album-id);
+                                            }
+                                        }
+
+                                        alb-lbl := Text {
+                                            width: 100%;
+                                            text: root.album-title;
+                                            color: parent.has-hover && root.album-id != "" ? Theme.text : Theme.muted;
+                                            font-size: 15px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                // Seek bar (above controls, neutral high-contrast fill)
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    spacing: 8px;
+                                    alignment: stretch;
+
+                                    Text {
+                                        width: 40px;
+                                        horizontal-stretch: 0;
+                                        text: root.elapsed-text;
+                                        color: Theme.muted;
+                                        font-size: 13px;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+
+                                    seek-slider := NytraSlider {
+                                        horizontal-stretch: 1;
+                                        minimum: 0.0;
+                                        maximum: Math.max(1.0, root.duration-secs);
+                                        value <=> root.seek-secs;
+                                        enabled: root.duration-secs > 0.0;
+                                        fill-color: root.np-slider-fill;
+                                        track-color: root.np-slider-track;
+                                        moved(v) => {
+                                            root.seek-preview(v);
+                                        }
+                                        committed(v) => {
+                                            root.seek-commit(v);
+                                        }
+                                        scrolled(dy) => {
+                                            root.seek-scrolled(dy);
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 40px;
+                                        horizontal-stretch: 0;
+                                        text: root.duration-text;
+                                        color: Theme.muted;
+                                        font-size: 13px;
+                                        horizontal-alignment: left;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                // 5 Circular transport controls
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    alignment: center;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RoundTransportButton {
+                                            icon: Icons.shuffle;
+                                            flat: true;
+                                            toggle: true;
+                                            pressed: root.shuffle;
+                                            clicked => {
+                                                root.toggle-shuffle();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RoundTransportButton {
+                                            icon: Icons.skip-back;
+                                            clicked => {
+                                                root.prev-track();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 56px;
+                                            height: 56px;
+                                            border-radius: 28px;
+                                            background: pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+                                            drop-shadow-blur: 16px;
+                                            drop-shadow-offset-y: 4px;
+                                            drop-shadow-color: #00000048;
+
+                                            pp-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.toggle-pause();
+                                                }
+                                            }
+
+                                            Image {
+                                                width: 22px;
+                                                height: 22px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                source: root.playing ? Icons.pause : Icons.play-filled;
+                                                colorize: Theme.on-accent;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RoundTransportButton {
+                                            icon: Icons.skip-forward;
+                                            clicked => {
+                                                root.next-track();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RoundTransportButton {
+                                            icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                                            flat: true;
+                                            toggle: true;
+                                            pressed: root.repeat-mode != "off";
+                                            clicked => {
+                                                root.cycle-repeat();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Volume control (160px slider, centered)
+                                HorizontalLayout {
+                                    vertical-stretch: 0;
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    IconButton {
+                                        icon: (root.muted || root.volume <= 0.001) ? Icons.muted : Icons.volume;
+                                        flat: true;
+                                        clicked => {
+                                            root.toggle-mute();
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        width: 160px;
+                                        volume-slider := NytraSlider {
+                                            width: 100%;
+                                            minimum: 0.0;
+                                            maximum: 1.0;
+                                            value <=> root.volume;
+                                            fill-color: root.muted ? Theme.muted : root.np-slider-fill;
+                                            track-color: root.np-slider-track;
+                                            moved(v) => {
+                                                root.volume-changed(v);
+                                            }
+                                            committed(v) => {
+                                                root.volume-changed(v);
+                                            }
+                                            scrolled(dy) => {
+                                                root.volume-scrolled(dy);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Up Next below the controls, in the space left
+                        Rectangle {
+                            vertical-stretch: 1;
+                            min-height: 0px;
+                            preferred-height: 0px;
+
+                            if root.up-next.length > 0: VerticalLayout {
+                                y: 20px;
+                                width: 100%;
+                                height: Math.max(0px, parent.height - 20px);
+                                spacing: 6px;
 
                                 Text {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    text: root.track-title != "" ? root.track-title : "Nothing playing";
-                                    color: Theme.text;
-                                    font-size: Math.clamp(root.width * 0.026, 24px, 34px);
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                if root.song-id != "": VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 0;
-                                    IconButton {
-                                        icon: root.starred ? Icons.heart-filled : Icons.heart;
-                                        flat: true;
-                                        use-active-color: root.starred;
-                                        active-color: Theme.accent;
-                                        clicked => {
-                                            root.toggle-fav();
-                                        }
-                                    }
-                                }
-                            }
-
-                            if root.artist-parts.length > 0: CreditRun {
-                                parts: root.artist-parts;
-                                text-color: Theme.text;
-                                font-size: 18px;
-                                open-artist(id) => {
-                                    root.close-overlay();
-                                    root.open-artist(id);
-                                }
-                            }
-
-                            if root.album-title != "": TouchArea {
-                                height: alb-lbl.preferred-height;
-                                enabled: root.album-id != "";
-                                mouse-cursor: root.album-id != "" ? pointer : default;
-                                clicked => {
-                                    if root.album-id != "" {
-                                        root.close-overlay();
-                                        root.open-album(root.album-id);
-                                    }
-                                }
-
-                                alb-lbl := Text {
-                                    width: 100%;
-                                    text: root.album-title;
-                                    color: parent.has-hover && root.album-id != "" ? Theme.text : Theme.muted;
+                                    text: "Up next";
+                                    color: Theme.muted;
                                     font-size: 15px;
-                                    overflow: elide;
+                                    font-weight: 500;
                                 }
-                            }
-                        }
 
-                        // Seek bar (above controls, neutral high-contrast fill)
-                        HorizontalLayout {
-                            vertical-stretch: 0;
-                            spacing: 8px;
-                            alignment: stretch;
+                                ListView {
+                                    vertical-stretch: 1;
 
-                            Text {
-                                width: 40px;
-                                horizontal-stretch: 0;
-                                text: root.elapsed-text;
-                                color: Theme.muted;
-                                font-size: 13px;
-                                horizontal-alignment: right;
-                                vertical-alignment: center;
-                            }
-
-                            NytraSlider {
-                                horizontal-stretch: 1;
-                                minimum: 0.0;
-                                maximum: Math.max(1.0, root.duration-secs);
-                                value <=> root.seek-secs;
-                                enabled: root.duration-secs > 0.0;
-                                fill-color: root.np-slider-fill;
-                                track-color: root.np-slider-track;
-                                moved(v) => {
-                                    root.seek-preview(v);
-                                }
-                                committed(v) => {
-                                    root.seek-commit(v);
-                                }
-                                scrolled(dy) => {
-                                    root.seek-scrolled(dy);
-                                }
-                            }
-
-                            Text {
-                                width: 40px;
-                                horizontal-stretch: 0;
-                                text: root.duration-text;
-                                color: Theme.muted;
-                                font-size: 13px;
-                                horizontal-alignment: left;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // 5 Circular transport controls
-                        HorizontalLayout {
-                            vertical-stretch: 0;
-                            alignment: center;
-                            spacing: 10px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                RoundTransportButton {
-                                    icon: Icons.shuffle;
-                                    flat: true;
-                                    toggle: true;
-                                    pressed: root.shuffle;
-                                    clicked => {
-                                        root.toggle-shuffle();
-                                    }
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                RoundTransportButton {
-                                    icon: Icons.skip-back;
-                                    clicked => {
-                                        root.prev-track();
-                                    }
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 56px;
-                                    height: 56px;
-                                    border-radius: 28px;
-                                    background: pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
-                                    drop-shadow-blur: 16px;
-                                    drop-shadow-offset-y: 4px;
-                                    drop-shadow-color: #00000048;
-
-                                    pp-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            root.toggle-pause();
+                                    for item in root.up-next: UpNextRow {
+                                        item: item;
+                                        jump(id) => {
+                                            root.jump-entry(id);
+                                        }
+                                        context-menu(id, x, y) => {
+                                            root.queue-context-menu(id, x, y);
                                         }
                                     }
-
-                                    Image {
-                                        width: 22px;
-                                        height: 22px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        source: root.playing ? Icons.pause : Icons.play-filled;
-                                        colorize: Theme.on-accent;
-                                    }
                                 }
-                            }
 
-                            VerticalLayout {
-                                alignment: center;
-                                RoundTransportButton {
-                                    icon: Icons.skip-forward;
-                                    clicked => {
-                                        root.next-track();
-                                    }
+                                if root.up-next-more > 0: Text {
+                                    text: "+" + root.up-next-more + " more in queue";
+                                    color: Theme.muted;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
                                 }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                RoundTransportButton {
-                                    icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
-                                    flat: true;
-                                    toggle: true;
-                                    pressed: root.repeat-mode != "off";
-                                    clicked => {
-                                        root.cycle-repeat();
-                                    }
-                                }
-                            }
-                        }
-
-                        // Volume control (160px slider, centered)
-                        HorizontalLayout {
-                            vertical-stretch: 0;
-                            alignment: center;
-                            spacing: 6px;
-
-                            IconButton {
-                                icon: (root.muted || root.volume <= 0.001) ? Icons.muted : Icons.volume;
-                                flat: true;
-                                clicked => {
-                                    root.toggle-mute();
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                width: 160px;
-                                NytraSlider {
-                                    width: 100%;
-                                    minimum: 0.0;
-                                    maximum: 1.0;
-                                    value <=> root.volume;
-                                    fill-color: root.muted ? Theme.muted : root.np-slider-fill;
-                                    track-color: root.np-slider-track;
-                                    moved(v) => {
-                                        root.volume-changed(v);
-                                    }
-                                    committed(v) => {
-                                        root.volume-changed(v);
-                                    }
-                                    scrolled(dy) => {
-                                        root.volume-scrolled(dy);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Up Next stacked below controls
-                        if root.up-next.length > 0: VerticalLayout {
-                            vertical-stretch: 1;
-                            spacing: 6px;
-                            padding-top: 6px;
-
-                            Text {
-                                text: "Up next";
-                                color: Theme.muted;
-                                font-size: 15px;
-                                font-weight: 500;
-                            }
-
-                            ListView {
-                                vertical-stretch: 1;
-
-                                for item in root.up-next: UpNextRow {
-                                    item: item;
-                                    jump(id) => {
-                                        root.jump-entry(id);
-                                    }
-                                    context-menu(id, x, y) => {
-                                        root.queue-context-menu(id, x, y);
-                                    }
-                                }
-                            }
-
-                            if root.up-next-more > 0: Text {
-                                text: "+" + root.up-next-more + " more in queue";
-                                color: Theme.muted;
-                                font-size: 12px;
-                                horizontal-alignment: center;
                             }
                         }
                     }
