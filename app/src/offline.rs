@@ -1337,7 +1337,7 @@ pub async fn load_cover_bytes(
             && !unreachable
             && let Some(store) = offline.0.clone()
         {
-            let since = predates_album_art(&store, &path, id, album);
+            let since = outdated_since(&store, id, size, album);
             fetch_cover_later(
                 client.clone(),
                 store,
@@ -1376,37 +1376,50 @@ fn from_disk(
     size: u32,
     album: Option<&str>,
 ) -> Option<(std::path::PathBuf, bool)> {
-    // Shown as it is; fetched again behind it once old, in case the server
-    // changed the art but kept its id, or at once when the album's art is
-    // known to have changed since.
-    if let Some(path) = store.cover(id, size) {
-        let stale =
-            store.cover_is_stale(&path) || predates_album_art(store, &path, id, album).is_some();
-        return Some((path, stale));
-    }
     let other = album
         .and_then(|album| store.album_cover(album))
         .filter(|other| other != id);
+    // A copy of the song's own cover from before the album's art changed
+    // shows the old art: the album's cover comes first then, at any size.
+    let outdated = |path: &std::path::Path| {
+        other
+            .as_deref()
+            .is_some_and(|other| store.cover_predates(path, other, &COVER_SIZES).is_some())
+    };
+    // Shown as it is; fetched again behind it once old, in case the server
+    // changed the art but kept its id.
+    let own = store.cover(id, size);
+    if let Some(path) = own.as_ref().filter(|path| !outdated(path)) {
+        let stale = store.cover_is_stale(path);
+        return Some((path.clone(), stale));
+    }
     if let Some(path) = other.as_deref().and_then(|other| store.cover(other, size)) {
         return Some((path, true));
     }
-    stand_in(store, id, size).or_else(|| {
-        let (path, _) = stand_in(store, &other?, size)?;
-        Some((path, true))
-    })
+    let own_stand_in = stand_in(store, id, size);
+    if let Some(found) = own_stand_in.as_ref().filter(|(path, _)| !outdated(path)) {
+        return Some(found.clone());
+    }
+    other
+        .as_deref()
+        .and_then(|other| stand_in(store, other, size))
+        .map(|(path, _)| path)
+        .or(own)
+        .or(own_stand_in.map(|(path, _)| path))
+        .map(|path| (path, true))
 }
 
-/// When `path`, the saved cover `id` of a song, was fetched before its
+/// When the saved cover `id` of a song, at `size`, was fetched before its
 /// album's current cover was first saved ([`Store::cover_predates`]): that
-/// time. The album's art changed since, or may have.
-fn predates_album_art(
+/// time, to fetch it again since. The album's art changed, or may have.
+fn outdated_since(
     store: &Store,
-    path: &std::path::Path,
     id: &str,
+    size: u32,
     album: Option<&str>,
 ) -> Option<std::time::SystemTime> {
     let albums = store.album_cover(album?).filter(|other| other != id)?;
-    store.cover_predates(path, &albums, &COVER_SIZES)
+    store.cover_predates(&store.cover(id, size)?, &albums, &COVER_SIZES)
 }
 
 /// A saved size of the cover `id` that may stand in for it at `size`, which
@@ -1740,6 +1753,7 @@ mod tests {
         }
         // The song's own cover, cached before the album's current one was
         // first saved, is fetched again behind it: the art changed since.
+        std::fs::remove_file(dir.join("cache/covers").join("dc-9-600")).unwrap();
         let own = dir.join("cache/covers").join("dc-9-96");
         std::fs::write(&own, b"x").unwrap();
         assert_eq!(
@@ -1754,9 +1768,21 @@ mod tests {
             .unwrap();
         assert_eq!(
             from_disk(&store, "dc-9", 96, Some("a1")),
-            Some((own.clone(), true))
+            Some((pinned.clone(), true))
         );
-        assert_eq!(from_disk(&store, "dc-9", 96, None), Some((own, false)));
+        assert!(outdated_since(&store, "dc-9", 96, Some("a1")).is_some());
+        assert_eq!(outdated_since(&store, "dc-9", 600, Some("a1")), None);
+        // Nor does it stand in for a size that isn't saved (the bar's).
+        assert_eq!(
+            from_disk(&store, "dc-9", 128, Some("a1")),
+            Some((pinned.clone(), true))
+        );
+        // Without the album's cover to compare with or show, it's all there is.
+        assert_eq!(
+            from_disk(&store, "dc-9", 96, None),
+            Some((own.clone(), false))
+        );
+        assert_eq!(from_disk(&store, "dc-9", 128, None), Some((own, true)));
         // Nothing saved for either: left to the server.
         assert_eq!(from_disk(&store, "dc-2:1", 600, Some("a2")), None);
         assert_eq!(from_disk(&store, "dc-2:1", 600, None), None);
