@@ -1141,39 +1141,50 @@ mod tests {
         assert_eq!(routes(&press("K"), &grid()), Action::Nothing);
     }
 
-    /// keys.js reports only the keys it lists (claiming them before the
-    /// webview acts on them), so a key bound here but missing there never
-    /// arrives.
+    /// Verifies that [`crate::keys_ui::key_event_to_stroke`] can produce every
+    /// bound shortcut key and `Ctrl+<key>` combination routed by `keys::route`.
     #[test]
     fn keys_js_reports_every_bound_key() {
-        const JS: &str = include_str!("../assets/keys.js");
-        let listed = |set: &str| -> Vec<&str> {
-            let start = JS.find(&format!("const {set} = new Set([")).expect(set);
-            let list = &JS[start..start + JS[start..].find("]);").expect(set)];
-            list.split('\'').skip(1).step_by(2).collect()
-        };
-        let (plain, ctrl) = (listed("PLAIN"), listed("CTRL"));
-        let named = [
-            "Escape",
-            "Enter",
-            "Tab",
-            "Backspace",
-            "Delete",
-            "Home",
-            "End",
-            "PageUp",
-            "PageDown",
-            "ArrowLeft",
-            "ArrowRight",
-            "ArrowUp",
-            "ArrowDown",
-            "ContextMenu",
-            "F1",
-            "F5",
-            "F10",
+        use slint::platform::Key;
+        let slint_named: [(&str, char); 17] = [
+            ("Escape", char::from(Key::Escape)),
+            ("Enter", char::from(Key::Return)),
+            ("Tab", char::from(Key::Tab)),
+            ("Backspace", char::from(Key::Backspace)),
+            ("Delete", char::from(Key::Delete)),
+            ("Home", char::from(Key::Home)),
+            ("End", char::from(Key::End)),
+            ("PageUp", char::from(Key::PageUp)),
+            ("PageDown", char::from(Key::PageDown)),
+            ("ArrowLeft", char::from(Key::LeftArrow)),
+            ("ArrowRight", char::from(Key::RightArrow)),
+            ("ArrowUp", char::from(Key::UpArrow)),
+            ("ArrowDown", char::from(Key::DownArrow)),
+            ("ContextMenu", char::from(Key::Menu)),
+            ("F1", char::from(Key::F1)),
+            ("F5", char::from(Key::F5)),
+            ("F10", char::from(Key::F10)),
         ];
+        for (dom_name, slint_ch) in slint_named {
+            let text = slint_ch.to_string();
+            let mapped =
+                crate::keys_ui::key_event_to_stroke(&text, false, false, false, false, false);
+            assert_eq!(mapped.key, dom_name, "special key {dom_name}");
+        }
+        // Backtab produces Tab with shift=true
+        let back_tab = crate::keys_ui::key_event_to_stroke(
+            &char::from(Key::Backtab).to_string(),
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!((back_tab.key.as_str(), back_tab.shift), ("Tab", true));
+
         let printable: Vec<String> = (' '..='~').map(String::from).collect();
-        let keys = printable.iter().map(String::as_str).chain(named);
+        let named_dom = slint_named.iter().map(|(n, _)| *n);
+        let keys = printable.iter().map(String::as_str).chain(named_dom);
         // Between them, every command is available in one of these.
         let everything = State {
             albums: true,
@@ -1207,34 +1218,44 @@ mod tests {
                 .any(|s| matches!(route(stroke, s, false), Action::Run(_) | Action::PendingG))
         };
         for key in keys {
-            // keys.js gives a letter's case from Shift alone.
             let letter = key.len() == 1 && key.chars().all(char::is_alphabetic);
             for shift in [false, true] {
                 if letter && shift != key.chars().all(char::is_uppercase) {
                     continue;
                 }
+                let raw_text = slint_named
+                    .iter()
+                    .find(|(dom, _)| *dom == key)
+                    .map(|(_, ch)| ch.to_string())
+                    .unwrap_or_else(|| key.to_owned());
+                let mapped = crate::keys_ui::key_event_to_stroke(
+                    &raw_text, shift, false, false, false, false,
+                );
                 let stroke = Stroke {
                     key: key.into(),
                     shift,
                     ..Stroke::default()
                 };
                 if bound(&stroke) {
-                    assert!(
-                        plain.contains(&key),
-                        "{key:?} is bound but keys.js doesn't report it"
+                    assert_eq!(
+                        mapped.key, stroke.key,
+                        "{key:?} (shift={shift}) is bound but key_event_to_stroke mapped it to {:?}",
+                        mapped.key
                     );
                 }
-                // Ctrl chords are letters and punctuation (Escape is Escape
-                // with or without it, but nothing binds Ctrl+Escape).
                 let with_ctrl = Stroke {
                     ctrl: true,
                     ..stroke
                 };
                 if key.len() == 1 && bound(&with_ctrl) {
-                    let lower = key.to_lowercase();
-                    assert!(
-                        ctrl.contains(&lower.as_str()),
-                        "Ctrl+{key:?} is bound but keys.js doesn't report it"
+                    let mapped_ctrl = crate::keys_ui::key_event_to_stroke(
+                        &raw_text, shift, true, false, false, false,
+                    );
+                    assert_eq!(
+                        mapped_ctrl.key.to_lowercase(),
+                        key.to_lowercase(),
+                        "Ctrl+{key:?} is bound but key_event_to_stroke mapped it to {:?}",
+                        mapped_ctrl.key
                     );
                 }
             }

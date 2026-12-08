@@ -2,14 +2,16 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
 import { LoginView } from "login.slint";
-import { PopupModal, ContextMenu, ToastBanner, PlaylistDialog } from "overlays.slint";
+import { PopupModal, ContextMenu, ToastBanner, PlaylistDialog, HelpOverlay, CommandPalette } from "overlays.slint";
 import {
     ActiveDownloadData,
     AlbumRowData,
     ArtistSectionData,
     ArtistTabData,
     CreditPartData,
+    HelpRowData,
     MenuDestItem,
+    PaletteItemData,
     PlaylistCardData,
     QueueSlotData,
     QueueTrackData,
@@ -237,6 +239,15 @@ export component MainWindow inherits Window {
     in property <string> settings-username: "";
     in property <int> settings-favourites-waiting: 0;
 
+    // Keyboard shortcuts help & command palette
+    in property <[HelpRowData]> help-rows;
+    in-out property <length> help-scroll-y: 0px;
+    in property <bool> palette-open: false;
+    in-out property <string> palette-query: "";
+    in property <[PaletteItemData]> palette-items;
+    in property <int> palette-selected-index: 0;
+    out property <bool> search-has-focus: toolbar.search-has-focus;
+
     // Callbacks
     callback login-submit();
     callback sign-out();
@@ -360,17 +371,47 @@ export component MainWindow inherits Window {
     callback settings-clear-cover-cache();
     callback settings-retry-favourites-sync();
 
+    // Keyboard, help, palette callbacks
+    callback handle-key-pressed(string, bool, bool, bool, bool, bool) -> bool;
+    callback search-down();
+    callback palette-dismiss();
+    callback palette-query-edited(string);
+    callback palette-move-selection(int);
+    callback palette-run-item(int);
+
     public function focus-login() {
         login.focus-initial();
     }
 
+    public function focus-root() {
+        root-focus.focus();
+    }
+
+    public function focus-search() {
+        toolbar.focus-search();
+    }
+
+    public function focus-palette() {
+        palette-overlay.focus-input();
+    }
+
     property <bool> is-away: root.active-view != "albums" && root.active-view != "playlists";
+
+    root-focus := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if root.handle-key-pressed(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.repeat) {
+                return accept;
+            }
+            reject
+        }
 
     // Main page stack
     VerticalLayout {
         spacing: 0px;
 
-        Toolbar {
+        toolbar := Toolbar {
             show-shell-tools: !root.restoring && root.signed-in;
             away: root.is-away || !root.signed-in || root.restoring;
             active-tab: root.active-view == "playlists" ? "playlists" : "albums";
@@ -399,6 +440,9 @@ export component MainWindow inherits Window {
             }
             search-edited(q) => {
                 root.search-edited(q);
+            }
+            search-down => {
+                root.search-down();
             }
             sort-selected(idx) => {
                 root.sort-selected(idx);
@@ -1096,9 +1140,41 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.help-open: HelpOverlay {
+        width: 100%;
+        height: 100%;
+        rows: root.help-rows;
+        scroll-y <=> root.help-scroll-y;
+        close-help => {
+            root.toggle-help();
+        }
+    }
+
+    palette-overlay := CommandPalette {
+        visible: root.palette-open;
+        width: 100%;
+        height: 100%;
+        query <=> root.palette-query;
+        items: root.palette-items;
+        selected-index: root.palette-selected-index;
+        dismiss => {
+            root.palette-dismiss();
+        }
+        query-edited(q) => {
+            root.palette-query-edited(q);
+        }
+        move-selection(delta) => {
+            root.palette-move-selection(delta);
+        }
+        run-item(idx) => {
+            root.palette-run-item(idx);
+        }
+    }
+
     // Window edge/corner resize strips always sit on top.
     ResizeHandles {
         width: 100%;
         height: 100%;
+    }
     }
 }

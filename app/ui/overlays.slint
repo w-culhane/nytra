@@ -1,8 +1,8 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { MenuDestItem } from "models.slint";
-import { NytraButton, NytraInput } from "widgets.slint";
+import { HelpRowData, MenuDestItem, PaletteItemData } from "models.slint";
+import { IconButton, NytraButton, NytraInput } from "widgets.slint";
 import { Toolbar } from "toolbar.slint";
 
 export component PopupModal inherits Rectangle {
@@ -514,6 +514,261 @@ export component PlaylistDialog inherits Rectangle {
                             root.submit-edit(root.name-value, root.comment-value, root.public-value);
                         } else {
                             root.submit-delete();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HelpOverlay inherits Rectangle {
+    in property <[HelpRowData]> rows;
+    in-out property <length> scroll-y: 0px;
+
+    callback close-help();
+
+    background: #00000088;
+
+    TouchArea {
+        clicked => {
+            root.close-help();
+        }
+    }
+
+    Rectangle {
+        width: Math.min(620px, parent.width - 48px);
+        height: Math.min(580px, parent.height - 64px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: stretch;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Keyboard shortcuts";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                IconButton {
+                    icon: Icons.close;
+                    flat: true;
+                    clicked => {
+                        root.close-help();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-height: help-list.preferred-height;
+                content-y: -Math.clamp(root.scroll-y, 0px, Math.max(0px, help-list.preferred-height - self.height));
+
+                help-list := VerticalLayout {
+                    width: parent.width;
+                    spacing: 6px;
+
+                    for row-item in root.rows: HorizontalLayout {
+                        spacing: 12px;
+                        min-height: 26px;
+
+                        Rectangle {
+                            width: 170px;
+                            horizontal-stretch: 0;
+
+                            Rectangle {
+                                x: 0px;
+                                y: (parent.height - self.height) / 2;
+                                width: Math.min(parent.width, keys-lbl.preferred-width + 14px);
+                                height: 22px;
+                                border-radius: 3px;
+                                background: Theme.tile;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                keys-lbl := Text {
+                                    x: 7px;
+                                    text: row-item.keys;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row-item.label;
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CommandPalette inherits Rectangle {
+    in-out property <string> query: "";
+    in property <[PaletteItemData]> items;
+    in property <int> selected-index: 0;
+
+    callback dismiss();
+    callback query-edited(string);
+    callback move-selection(int);
+    callback run-item(int);
+
+    public function focus-input() {
+        input.focus();
+        input.select-all();
+    }
+
+    background: #00000066;
+
+    TouchArea {
+        clicked => {
+            root.dismiss();
+        }
+    }
+
+    Rectangle {
+        width: Math.min(540px, parent.width - 48px);
+        height: pal-col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: 68px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        TouchArea { }
+
+        pal-col := VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+
+            Rectangle {
+                height: 36px;
+                border-radius: 4px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: input.has-focus ? Theme.accent : Theme.border;
+
+                if root.query == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: "Type a command…";
+                    color: Theme.muted;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                }
+
+                input := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> root.query;
+                    font-size: 15px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: Theme.on-accent;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => {
+                        root.query-edited(self.text);
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.Escape {
+                            root.dismiss();
+                            return accept;
+                        }
+                        if event.text == Key.Return {
+                            root.run-item(root.selected-index);
+                            return accept;
+                        }
+                        if event.text == Key.UpArrow || (event.modifiers.control && (event.text == "p" || event.text == "k")) {
+                            root.move-selection(-1);
+                            return accept;
+                        }
+                        if event.text == Key.DownArrow || (event.modifiers.control && (event.text == "n" || event.text == "j")) {
+                            root.move-selection(1);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+
+            if root.items.length == 0: Text {
+                height: 32px;
+                text: "No matching commands.";
+                color: Theme.muted;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.items.length > 0: ListView {
+                height: Math.min(340px, root.items.length * 36px);
+
+                for item in root.items: Rectangle {
+                    height: 36px;
+                    border-radius: 4px;
+                    background: item.index == root.selected-index ? Theme.accent : (item-ta.has-hover ? Theme.tile : transparent);
+
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.run-item(item.index);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: item.label;
+                            color: item.index == root.selected-index ? Theme.on-accent : Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if item.keys != "": Text {
+                            horizontal-stretch: 0;
+                            text: item.keys;
+                            color: item.index == root.selected-index ? Theme.on-accent : Theme.muted;
+                            opacity: item.index == root.selected-index ? 0.85 : 1.0;
+                            font-size: 12px;
+                            vertical-alignment: center;
                         }
                     }
                 }

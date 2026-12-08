@@ -150,6 +150,7 @@ export component Toolbar inherits Rectangle {
     in property <bool> queue-open: false;
     in property <bool> settings-open: false;
     in property <bool> help-open: false;
+    out property <bool> search-has-focus: search-box.has-focus;
 
     callback go-back();
     callback switch-tab(string);

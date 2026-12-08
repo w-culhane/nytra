@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use library::StarKind;
 use player::{Command, EntryId, Place};
-use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use subsonic::{Client, Credentials};
 
 use crate::artist::{self, Filter};
 use crate::catalog::{self, Catalog, Sort};
 use crate::config::{self, KBPS_CHOICES, REPLAY_GAIN_MODES};
 use crate::covers::CoverCache;
+use crate::keys_ui;
 use crate::library_ui::{
     self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStatus,
 };
@@ -80,6 +81,14 @@ pub struct Controller {
     pub last_timeline: Option<Timeline>,
     pub confirm_remove_downloads: bool,
     pub cover_cache_bytes: Option<u64>,
+
+    pub selected_album_id: Option<String>,
+    pub np_selected_entry: Option<player::EntryId>,
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
+    pub help_scroll_y: f32,
+    pub g_pressed_at: Option<Instant>,
 }
 
 impl Controller {
@@ -119,6 +128,13 @@ impl Controller {
             last_timeline: None,
             confirm_remove_downloads: false,
             cover_cache_bytes: None,
+            selected_album_id: None,
+            np_selected_entry: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            help_scroll_y: 0.0,
+            g_pressed_at: None,
         }));
 
         UI_CTRL.with(|cell| {
@@ -325,8 +341,86 @@ impl Controller {
         app.on_toggle_help(move || {
             let mut ctrl = c.borrow_mut();
             ctrl.help_open = !ctrl.help_open;
+            ctrl.help_scroll_y = 0.0;
             if let Some(app) = ctrl.window.upgrade() {
-                app.set_help_open(ctrl.help_open);
+                keys_ui::sync_help_overlay(&app, &ctrl);
+                if !ctrl.help_open {
+                    app.invoke_focus_root();
+                }
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_handle_key_pressed(move |text, shift, ctrl_key, alt, meta, repeat| {
+            let mut ctrl = c.borrow_mut();
+            let Some(app) = ctrl.window.upgrade() else {
+                return false;
+            };
+            let mut stroke =
+                keys_ui::key_event_to_stroke(text.as_str(), shift, ctrl_key, alt, meta, repeat);
+            if app.get_search_has_focus() {
+                stroke.editing = true;
+                stroke.search = true;
+            }
+            if ctrl.playback_ui.context_menu.is_some() {
+                stroke.overlay = true;
+            }
+            keys_ui::dispatch(&mut ctrl, stroke, &app)
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_search_down(move || {
+            let mut ctrl = c.borrow_mut();
+            if let Some(app) = ctrl.window.upgrade() {
+                app.invoke_focus_root();
+                keys_ui::run_command(&mut ctrl, crate::keys::Command::Down);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_palette_dismiss(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.palette_open = false;
+            ctrl.palette_query.clear();
+            ctrl.palette_selected = 0;
+            if let Some(app) = ctrl.window.upgrade() {
+                keys_ui::sync_palette(&app, &mut ctrl);
+                app.invoke_focus_root();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_palette_query_edited(move |q| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.palette_query = q.into();
+            ctrl.palette_selected = 0;
+            if let Some(app) = ctrl.window.upgrade() {
+                keys_ui::sync_palette(&app, &mut ctrl);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_palette_move_selection(move |delta| {
+            let mut ctrl = c.borrow_mut();
+            let count = ctrl
+                .window
+                .upgrade()
+                .map(|app| app.get_palette_items().row_count())
+                .unwrap_or(0);
+            if count > 0 {
+                let next = (ctrl.palette_selected as isize + delta as isize)
+                    .clamp(0, count as isize - 1) as usize;
+                ctrl.palette_selected = next;
+                if let Some(app) = ctrl.window.upgrade() {
+                    app.set_palette_selected_index(next as i32);
+                }
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_palette_run_item(move |idx| {
+            if idx >= 0 {
+                keys_ui::run_palette_index(&mut c.borrow_mut(), idx as usize);
             }
         });
 
@@ -1473,6 +1567,13 @@ impl Controller {
             self.playlist_dialog = None;
             self.playlist_query.clear();
             self.selected_playlist_key = None;
+            self.selected_album_id = None;
+            self.np_selected_entry = None;
+            self.palette_open = false;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+            self.help_scroll_y = 0.0;
+            self.g_pressed_at = None;
             self.now_playing_open = false;
             self.last_timeline = None;
             self.confirm_remove_downloads = false;
@@ -1483,6 +1584,8 @@ impl Controller {
             self.sync_context_menu_ui();
             self.sync_playlist_dialog_ui();
             self.sync_now_playing_ui();
+            keys_ui::sync_help_overlay(&app, self);
+            app.set_palette_open(false);
             self.covers.clear();
             let form = self.shared.form();
             app.set_login_server(form.server.into());
@@ -1508,6 +1611,9 @@ impl Controller {
         self.remixers = None;
         self.remixers_gen = None;
         self.sync_view_props();
+        if let Some(app) = self.window.upgrade() {
+            app.invoke_focus_root();
+        }
 
         let offline = Offline::open(&client);
         self.shared.set_offline(offline.clone());
@@ -1586,7 +1692,7 @@ impl Controller {
         self.on_view_changed();
     }
 
-    fn on_view_changed(&mut self) {
+    pub(crate) fn on_view_changed(&mut self) {
         self.ensure_active_view_loaded();
         self.sync_view_props();
         self.sync_toolbar();
@@ -1734,7 +1840,7 @@ impl Controller {
         });
     }
 
-    fn sync_current_library_view(&self) {
+    pub(crate) fn sync_current_library_view(&self) {
         let Some(app) = self.window.upgrade() else {
             return;
         };
@@ -1748,7 +1854,7 @@ impl Controller {
                 &self.album_grid,
                 self.grid_columns,
                 self.remixers.as_ref(),
-                None,
+                self.selected_album_id.as_deref(),
             ),
             View::Album(id) => {
                 if let Some(page) = self.album_page.as_ref().filter(|p| &p.id == id) {
@@ -1787,7 +1893,7 @@ impl Controller {
         }
     }
 
-    fn album_name_for(&self, id: &str) -> String {
+    pub(crate) fn album_name_for(&self, id: &str) -> String {
         if let Catalog::Ready(albums) = self.shared.catalog()
             && let Some(a) = albums.iter().find(|a| a.id == id)
         {
@@ -1796,7 +1902,7 @@ impl Controller {
         String::new()
     }
 
-    fn play_loaded_album(&self, start: usize, shuffle: Option<bool>) {
+    pub(crate) fn play_loaded_album(&self, start: usize, shuffle: Option<bool>) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -1866,7 +1972,7 @@ impl Controller {
         );
     }
 
-    fn play_loaded_artist(&self, shuffle: bool) {
+    pub(crate) fn play_loaded_artist(&self, shuffle: bool) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -1949,7 +2055,7 @@ impl Controller {
         }
     }
 
-    fn play_loaded_artist_remix(&self, orig_idx: usize) {
+    pub(crate) fn play_loaded_artist_remix(&self, orig_idx: usize) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -2017,7 +2123,7 @@ impl Controller {
         );
     }
 
-    fn open_album_context_menu(&mut self, id: String, x: f32, y: f32) {
+    pub(crate) fn open_album_context_menu(&mut self, id: String, x: f32, y: f32) {
         if id.is_empty() {
             return;
         }
@@ -2066,7 +2172,7 @@ impl Controller {
         self.sync_context_menu_ui();
     }
 
-    fn open_album_track_context_menu(&mut self, idx: usize, x: f32, y: f32) {
+    pub(crate) fn open_album_track_context_menu(&mut self, idx: usize, x: f32, y: f32) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -2147,7 +2253,7 @@ impl Controller {
         self.sync_context_menu_ui();
     }
 
-    fn open_queue_context_menu(&mut self, entry_id_str: &str, x: f32, y: f32) {
+    pub(crate) fn open_queue_context_menu(&mut self, entry_id_str: &str, x: f32, y: f32) {
         let Ok(eid) = entry_id_str.parse::<EntryId>() else {
             return;
         };
@@ -2187,13 +2293,13 @@ impl Controller {
         self.sync_context_menu_ui();
     }
 
-    fn dismiss_context_menu(&mut self) {
+    pub(crate) fn dismiss_context_menu(&mut self) {
         if self.playback_ui.context_menu.take().is_some() {
             self.sync_context_menu_ui();
         }
     }
 
-    fn sync_context_menu_ui(&self) {
+    pub(crate) fn sync_context_menu_ui(&self) {
         if let Some(app) = self.window.upgrade() {
             playback_ui::sync_context_menu(
                 &app,
@@ -2209,7 +2315,7 @@ impl Controller {
         }
     }
 
-    fn sync_now_playing_ui(&mut self) {
+    pub(crate) fn sync_now_playing_ui(&mut self) {
         if let Some(app) = self.window.upgrade() {
             app.set_np_open(self.now_playing_open);
             self.last_timeline = now_playing_ui::sync_now_playing_overlay(
@@ -2217,6 +2323,7 @@ impl Controller {
                 &self.shared,
                 &self.covers,
                 &self.playback_ui,
+                self.np_selected_entry,
                 self.timeline_width_px,
                 self.now_playing_open,
             );
@@ -2295,7 +2402,7 @@ impl Controller {
         });
     }
 
-    fn playlist_name_for_key(&self, key: &str) -> String {
+    pub(crate) fn playlist_name_for_key(&self, key: &str) -> String {
         match PlaylistId::from_dom_key(key) {
             Some(PlaylistId::Favourites) => "Favourites".into(),
             Some(PlaylistId::Server(id)) => self
@@ -2352,7 +2459,7 @@ impl Controller {
         self.sync_playlist_dialog_ui();
     }
 
-    fn open_playlist_context_menu(&mut self, key: &str, x: f32, y: f32) {
+    pub(crate) fn open_playlist_context_menu(&mut self, key: &str, x: f32, y: f32) {
         let Some(id) = PlaylistId::from_dom_key(key) else {
             return;
         };
@@ -2371,7 +2478,7 @@ impl Controller {
         self.sync_context_menu_ui();
     }
 
-    fn play_loaded_playlist(&self, start: usize, shuffle: Option<bool>) {
+    pub(crate) fn play_loaded_playlist(&self, start: usize, shuffle: Option<bool>) {
         let Some(page) = self.playlist_page.as_ref() else {
             return;
         };
@@ -2429,7 +2536,7 @@ impl Controller {
         );
     }
 
-    fn move_loaded_playlist_track(&mut self, from: usize, to: usize) {
+    pub(crate) fn move_loaded_playlist_track(&mut self, from: usize, to: usize) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -2455,7 +2562,7 @@ impl Controller {
         });
     }
 
-    fn remove_loaded_playlist_track(&mut self, idx: usize) {
+    pub(crate) fn remove_loaded_playlist_track(&mut self, idx: usize) {
         let Some(client) = self.shared.client() else {
             return;
         };
@@ -2485,7 +2592,7 @@ impl Controller {
         });
     }
 
-    fn open_playlist_track_context_menu(&mut self, idx: usize, x: f32, y: f32) {
+    pub(crate) fn open_playlist_track_context_menu(&mut self, idx: usize, x: f32, y: f32) {
         let Some(page) = self.playlist_page.as_ref() else {
             return;
         };

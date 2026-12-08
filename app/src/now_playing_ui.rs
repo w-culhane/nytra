@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use library::StarKind;
-use player::{PlaybackState, Track};
+use player::{EntryId, PlaybackState, Track};
 use slint::{Color, ModelRc, SharedString, VecModel};
 
 use crate::artist;
@@ -48,6 +48,7 @@ pub fn sync_now_playing_overlay(
     shared: &Arc<Shared>,
     covers: &Arc<CoverCache>,
     pb: &PlaybackUiState,
+    selected_entry: Option<EntryId>,
     timeline_width_px: f32,
     open: bool,
 ) -> Option<Timeline> {
@@ -204,7 +205,7 @@ pub fn sync_now_playing_overlay(
                 current: is_cur,
                 playing: is_cur && is_playing,
                 starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
-                selected: false,
+                selected: selected_entry == Some(entry.id),
                 cover,
             }
         })

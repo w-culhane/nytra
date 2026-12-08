@@ -16,6 +16,8 @@ component UpNextRow inherits Rectangle {
     height: 46px;
     border-radius: 5px;
     background: root.item.current ? Theme.tile : (ta.has-hover ? Theme.row-hover : transparent);
+    border-width: root.item.selected ? 1.5px : 0px;
+    border-color: root.item.selected ? Theme.accent : transparent;
 
     ta := TouchArea {
         mouse-cursor: pointer;
