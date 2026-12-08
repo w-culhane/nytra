@@ -1162,6 +1162,33 @@ impl Store {
                 .is_ok_and(|t| age(t) >= COVER_MAX_AGE)
     }
 
+    /// When `path`, a cached cover from [`Store::cover`], was fetched before
+    /// `album_cover` was first saved (at any of `sizes`, or kept with
+    /// downloads): that time, to fetch it again since
+    /// ([`Store::fetch_cover_since`]). An album's cover id changes with its
+    /// art, but a song's own (Navidrome's disc covers, `dc-…`) may not, so a
+    /// copy older than the album's current cover may still show the old art.
+    pub fn cover_predates(
+        &self,
+        path: &Path,
+        album_cover: &str,
+        sizes: &[u32],
+    ) -> Option<std::time::SystemTime> {
+        if !path.starts_with(&self.cover_cache) {
+            return None;
+        }
+        let modified = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let since = sizes
+            .iter()
+            .copied()
+            .chain(PINNED_COVER_SIZES)
+            .map(|size| Self::cover_name(album_cover, size))
+            .flat_map(|name| [self.covers.join(&name), self.cover_cache.join(&name)])
+            .filter_map(modified)
+            .min()?;
+        (modified(path.to_owned())? < since).then_some(since)
+    }
+
     /// The best saved stand-in for the cover at `size`, for when the server
     /// can't be asked: the smallest of `sizes` at least as big, else the biggest;
     /// with the size it's saved at.
@@ -1183,6 +1210,18 @@ impl Store {
     /// cached and not stale ([`Store::cover_is_stale`]). Requests for the same
     /// one share a fetch.
     pub async fn fetch_cover(&self, client: &Client, cover_id: &str, size: u32) -> Result<PathBuf> {
+        self.fetch_cover_since(client, cover_id, size, None).await
+    }
+
+    /// Like [`Store::fetch_cover`], but a cached cover fetched before `since`
+    /// is fetched again too ([`Store::cover_predates`]).
+    pub async fn fetch_cover_since(
+        &self,
+        client: &Client,
+        cover_id: &str,
+        size: u32,
+        since: Option<std::time::SystemTime>,
+    ) -> Result<PathBuf> {
         let name = Self::cover_name(cover_id, size);
         let path = self.cover_cache.join(&name);
         let lock = Arc::clone(
@@ -1195,7 +1234,10 @@ impl Store {
         let result = async {
             let _fetching = lock.lock().await;
             // Fetched while this one waited.
-            if path.is_file() && !self.cover_is_stale(&path) {
+            let fresh = std::fs::metadata(&path).is_ok_and(|m| {
+                m.is_file() && since.is_none_or(|t| m.modified().is_ok_and(|at| at >= t))
+            });
+            if fresh && !self.cover_is_stale(&path) {
                 return Ok(0);
             }
             self.fetch_cover_to(client, cover_id, size, &path, |_| {})
@@ -1519,6 +1561,30 @@ mod tests {
         store.fetch_cover(&client, "c0", 300).await.unwrap();
         assert_eq!(asked(), before + 1);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "cover c0");
+
+        // Nor is one fetched before its album's art changed: the album's new
+        // cover was first saved after it.
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        set_times(&path, earlier, earlier);
+        let albums = store.covers.join(Store::cover_name("al-new", 600));
+        std::fs::write(&albums, b"x").unwrap();
+        let since = store.cover_predates(&path, "al-new", &[300]);
+        assert!(since.is_some());
+        // The album's own, and a cover kept with downloads, never do.
+        assert_eq!(store.cover_predates(&albums, "al-new", &[300]), None);
+        assert_eq!(store.cover_predates(&path, "al-unsaved", &[300]), None);
+        let before = asked();
+        store
+            .fetch_cover_since(&client, "c0", 300, since)
+            .await
+            .unwrap();
+        assert_eq!(asked(), before + 1);
+        assert_eq!(store.cover_predates(&path, "al-new", &[300]), None);
+        store
+            .fetch_cover_since(&client, "c0", 300, since)
+            .await
+            .unwrap();
+        assert_eq!(asked(), before + 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

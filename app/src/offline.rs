@@ -1337,7 +1337,15 @@ pub async fn load_cover_bytes(
             && !unreachable
             && let Some(store) = offline.0.clone()
         {
-            fetch_cover_later(client.clone(), store, id.to_owned(), size, on_upgraded);
+            let since = predates_album_art(&store, &path, id, album);
+            fetch_cover_later(
+                client.clone(),
+                store,
+                id.to_owned(),
+                size,
+                since,
+                on_upgraded,
+            );
         }
         return tokio::fs::read(&path).await.ok();
     }
@@ -1369,9 +1377,11 @@ fn from_disk(
     album: Option<&str>,
 ) -> Option<(std::path::PathBuf, bool)> {
     // Shown as it is; fetched again behind it once old, in case the server
-    // changed the art but kept its id.
+    // changed the art but kept its id, or at once when the album's art is
+    // known to have changed since.
     if let Some(path) = store.cover(id, size) {
-        let stale = store.cover_is_stale(&path);
+        let stale =
+            store.cover_is_stale(&path) || predates_album_art(store, &path, id, album).is_some();
         return Some((path, stale));
     }
     let other = album
@@ -1384,6 +1394,19 @@ fn from_disk(
         let (path, _) = stand_in(store, &other?, size)?;
         Some((path, true))
     })
+}
+
+/// When `path`, the saved cover `id` of a song, was fetched before its
+/// album's current cover was first saved ([`Store::cover_predates`]): that
+/// time. The album's art changed since, or may have.
+fn predates_album_art(
+    store: &Store,
+    path: &std::path::Path,
+    id: &str,
+    album: Option<&str>,
+) -> Option<std::time::SystemTime> {
+    let albums = store.album_cover(album?).filter(|other| other != id)?;
+    store.cover_predates(path, &albums, &COVER_SIZES)
 }
 
 /// A saved size of the cover `id` that may stand in for it at `size`, which
@@ -1471,7 +1494,7 @@ pub fn prefetch_cover(client: &Client, offline: &Offline, unreachable: bool, id:
     {
         return;
     }
-    fetch_cover_later(client.clone(), store, id.to_owned(), size, None);
+    fetch_cover_later(client.clone(), store, id.to_owned(), size, None, None);
 }
 
 /// Fetches a cover into the cache in the background, once at a time per cover
@@ -1481,6 +1504,7 @@ fn fetch_cover_later(
     store: Arc<Store>,
     id: String,
     size: u32,
+    since: Option<std::time::SystemTime>,
     on_done: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     static FETCHING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -1493,7 +1517,7 @@ fn fetch_cover_later(
         fetching.push(key.clone());
     }
     crate::runtime::spawn(async move {
-        let fetched = store.fetch_cover(&client, &id, size).await;
+        let fetched = store.fetch_cover_since(&client, &id, size, since).await;
         FETCHING
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1714,6 +1738,25 @@ mod tests {
                 "{size} px"
             );
         }
+        // The song's own cover, cached before the album's current one was
+        // first saved, is fetched again behind it: the art changed since.
+        let own = dir.join("cache/covers").join("dc-9-96");
+        std::fs::write(&own, b"x").unwrap();
+        assert_eq!(
+            from_disk(&store, "dc-9", 96, Some("a1")),
+            Some((own.clone(), false))
+        );
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&own)
+            .and_then(|f| f.set_modified(earlier))
+            .unwrap();
+        assert_eq!(
+            from_disk(&store, "dc-9", 96, Some("a1")),
+            Some((own.clone(), true))
+        );
+        assert_eq!(from_disk(&store, "dc-9", 96, None), Some((own, false)));
         // Nothing saved for either: left to the server.
         assert_eq!(from_disk(&store, "dc-2:1", 600, Some("a2")), None);
         assert_eq!(from_disk(&store, "dc-2:1", 600, None), None);
