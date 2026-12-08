@@ -212,6 +212,23 @@ impl Controller {
     fn bind_window_actions(app: &MainWindow, shared: &Arc<Shared>) {
         use slint::winit_030::{WinitWindowAccessor, winit::window::ResizeDirection as D};
 
+        /// Wayland compositors consume the pointer release that ends an
+        /// interactive move or resize, which would leave Slint's grab on the
+        /// TouchArea that started it and swallow the next click. Clear it
+        /// with a synthetic exit — but only once the current pointer event
+        /// has finished dispatching: these callbacks run inside that
+        /// dispatch, and Slint restores its mouse state (grab included) when
+        /// it returns, undoing an exit sent from here directly.
+        fn release_pointer_grab(app: &MainWindow) {
+            let weak = app.as_weak();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.window()
+                        .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                }
+            });
+        }
+
         let actions = app.global::<WindowActions>();
 
         let weak = app.as_weak();
@@ -220,11 +237,7 @@ impl Controller {
                 app.window().with_winit_window(|w| {
                     let _ = w.drag_window();
                 });
-                // Wayland compositors consume the pointer release that ends an
-                // interactive move; clear Slint's TouchArea grab immediately so
-                // pointer input never gets stuck.
-                app.window()
-                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                release_pointer_grab(&app);
             }
         });
 
@@ -245,8 +258,7 @@ impl Controller {
                 app.window().with_winit_window(|w| {
                     let _ = w.drag_resize_window(dir);
                 });
-                app.window()
-                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                release_pointer_grab(&app);
             }
         });
 

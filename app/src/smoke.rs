@@ -5,7 +5,7 @@
 //! `NYTRA_SMOKE=<dir>`: installs a software-rendered Slint platform, drives
 //! [`MainWindow`], saves PNG snapshots into `<dir>`, and exits.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -235,6 +235,8 @@ pub fn run(
     session.settle(shared, Duration::from_millis(120));
     session.snapshot(shared, "01-login")?;
 
+    check_clicks_after_window_drag(app, shared, &mut session)?;
+
     if app.get_signed_in() {
         return Err("smoke run started already signed in".into());
     }
@@ -309,6 +311,81 @@ pub fn run(
     session.wait_until(shared, "sign out", Duration::from_secs(10), || {
         !app.get_signed_in()
     })?;
+    Ok(())
+}
+
+/// Regression check for the pointer grab left behind by a compositor-driven
+/// window move or resize: Wayland never delivers the button release that ends
+/// one, so the press that started it must not swallow the next click. Plays a
+/// press (plus a move past the drag threshold) with no release on the title
+/// bar and on a resize edge, then expects a click on the minimize button to
+/// land each time.
+fn check_clicks_after_window_drag(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use slint::LogicalPosition as Pos;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    const BAR_Y: f32 = 20.0;
+    // Longer than the double-click interval, so separate clicks stay separate.
+    const GAP: Duration = Duration::from_millis(600);
+
+    // Minimizing does nothing offscreen, so counting it instead is harmless.
+    let minimized = Rc::new(Cell::new(0u32));
+    let count = Rc::clone(&minimized);
+    app.global::<crate::WindowActions>()
+        .on_minimize(move || count.set(count.get() + 1));
+
+    let window = Rc::clone(&session.window);
+    let click = |session: &mut SmokeSession, x: f32| -> bool {
+        let before = minimized.get();
+        let position = Pos::new(x, BAR_Y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        session.pump_once(shared);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        session.pump_once(shared);
+        minimized.get() > before
+    };
+
+    // Minimize is the leftmost window control: walk right until a click hits it.
+    let (width, height) = (session.width as f32, session.height as f32);
+    let mut x = width - 200.0;
+    while !click(session, x) {
+        x += 6.0;
+        if x >= width {
+            return Err("window drag check: minimize button not found".into());
+        }
+    }
+
+    let starts = [
+        ("move", Pos::new(300.0, BAR_Y), Pos::new(320.0, BAR_Y + 2.0)),
+        (
+            "resize",
+            Pos::new(2.0, height / 2.0),
+            Pos::new(2.0, height / 2.0),
+        ),
+    ];
+    for (what, from, to) in starts {
+        session.settle(shared, GAP);
+        window.dispatch_event(WindowEvent::PointerMoved { position: from });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: to });
+        session.settle(shared, GAP);
+        if !click(session, x) {
+            return Err(format!(
+                "first click after a window {what} was swallowed (stuck pointer grab)"
+            ));
+        }
+    }
+    session.settle(shared, GAP);
+    println!("smoke: clicks land after window move and resize");
     Ok(())
 }
 
