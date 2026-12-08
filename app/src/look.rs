@@ -53,10 +53,10 @@ impl Look {
     }
 
     /// Native window/webview background, painted before the page (no flash on resize).
-    /// Must match `--bg` in main.css for each theme.
+    /// Must match `Theme.bg` in theme.slint for each theme.
     pub fn background(self) -> (u8, u8, u8, u8) {
         if self.dark {
-            (0x2b, 0x2d, 0x31, 0xff)
+            (0x12, 0x13, 0x17, 0xff)
         } else {
             (0xff, 0xff, 0xff, 0xff)
         }

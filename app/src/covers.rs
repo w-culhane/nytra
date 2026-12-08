@@ -504,15 +504,19 @@ fn compute_wash_from_sample(sample: &RgbaImage, dark: bool) -> WashResult {
         ),
     ];
 
-    // WCAG safety veil matching safeFade in backdrop.js.
+    // WCAG safety veil against `Theme.bg`, `text` and `muted` (theme.slint).
     let (bg, text, muted) = if dark {
         (
-            [0x2b as f32, 0x2d as f32, 0x31 as f32],
-            [0xe6 as f32, 0xe6 as f32, 0xe6 as f32],
-            [0xa3 as f32, 0xa5 as f32, 0xaa as f32],
+            [0x12 as f32, 0x13 as f32, 0x17 as f32],
+            [0xec as f32, 0xec as f32, 0xee as f32],
+            [0x9d as f32, 0x9e as f32, 0xa6 as f32],
         )
     } else {
-        ([255.0, 255.0, 255.0], [0.0, 0.0, 0.0], [89.0, 89.0, 89.0])
+        (
+            [255.0, 255.0, 255.0],
+            [0x17 as f32, 0x18 as f32, 0x1c as f32],
+            [0x5c as f32, 0x5d as f32, 0x66 as f32],
+        )
     };
     let mut bound = mix_rgb(bg, base, alpha);
     for (_, _, glow) in glows.iter().rev() {
