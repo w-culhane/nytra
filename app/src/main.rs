@@ -16,6 +16,7 @@ mod look;
 mod mpris;
 mod now_playing;
 mod offline;
+mod playback_ui;
 mod playlists;
 mod queue;
 mod queue_store;

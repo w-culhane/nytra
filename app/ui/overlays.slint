@@ -1,4 +1,7 @@
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { MenuDestItem } from "models.slint";
 import { NytraButton } from "widgets.slint";
 import { Toolbar } from "toolbar.slint";
 
@@ -75,5 +78,280 @@ export component PopupModal inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+component ContextMenuAction inherits Rectangle {
+    in property <string> label;
+    in property <bool> has-arrow: false;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback triggered();
+
+    height: 32px;
+    border-radius: 4px;
+    background: root.enabled && (ta.has-hover || root.active) ? Theme.accent : transparent;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.triggered();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: stretch;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: root.enabled && (ta.has-hover || root.active) ? Theme.on-accent : Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.has-arrow: Text {
+            horizontal-stretch: 0;
+            text: "›";
+            color: root.enabled && (ta.has-hover || root.active) ? Theme.on-accent : Theme.muted;
+            font-size: 15px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ContextMenu inherits Rectangle {
+    in property <length> menu-x: 0px;
+    in property <length> menu-y: 0px;
+    in property <bool> show-play-from: false;
+    in property <bool> show-go-album: false;
+    in property <bool> show-go-artist: false;
+    in property <bool> show-fav: false;
+    in property <bool> is-fav: false;
+    in property <string> open-submenu: ""; // "" | "queues" | "playlists"
+    in property <[MenuDestItem]> queue-dests;
+    in property <[MenuDestItem]> playlist-dests;
+
+    callback dismiss();
+    callback play-next();
+    callback add-to-queue();
+    callback play-from-here();
+    callback toggle-submenu(string);
+    callback add-to-parked-queue(string);
+    callback add-to-new-queue();
+    callback add-to-playlist(string);
+    callback new-playlist-with-target();
+    callback go-album();
+    callback go-artist();
+    callback toggle-fav();
+
+    background: transparent;
+
+    // Click anywhere outside closes the context menu
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.dismiss();
+            }
+        }
+    }
+
+    property <length> base-x: Math.clamp(root.menu-x, 8px, Math.max(8px, root.width - 236px));
+    property <length> base-y: Math.clamp(root.menu-y, 8px, Math.max(8px, root.height - menu-box.preferred-height - 8px));
+
+    menu-box := Rectangle {
+        x: root.base-x;
+        y: root.base-y;
+        width: 228px;
+        height: menu-layout.preferred-height;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        // Absorb pointer events inside menu surface
+        TouchArea { }
+
+        menu-layout := VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+
+            ContextMenuAction {
+                label: "Play next";
+                triggered => {
+                    root.play-next();
+                }
+            }
+
+            ContextMenuAction {
+                label: "Add to queue";
+                triggered => {
+                    root.add-to-queue();
+                }
+            }
+
+            if root.show-play-from: ContextMenuAction {
+                label: "Play from here";
+                triggered => {
+                    root.play-from-here();
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            ContextMenuAction {
+                label: "Add to queue…";
+                has-arrow: true;
+                active: root.open-submenu == "queues";
+                triggered => {
+                    root.toggle-submenu("queues");
+                }
+            }
+
+            ContextMenuAction {
+                label: "Add to playlist…";
+                has-arrow: true;
+                active: root.open-submenu == "playlists";
+                triggered => {
+                    root.toggle-submenu("playlists");
+                }
+            }
+
+            if root.show-go-album || root.show-go-artist || root.show-fav: Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            if root.show-go-album: ContextMenuAction {
+                label: "Go to album";
+                triggered => {
+                    root.go-album();
+                }
+            }
+
+            if root.show-go-artist: ContextMenuAction {
+                label: "Go to artist";
+                triggered => {
+                    root.go-artist();
+                }
+            }
+
+            if root.show-fav: ContextMenuAction {
+                label: root.is-fav ? "Remove favourite" : "Favourite";
+                triggered => {
+                    root.toggle-fav();
+                }
+            }
+        }
+    }
+
+    // Submenu panel positioned right (or left near right edge)
+    property <bool> flip-sub: root.base-x + 228px + 216px > root.width;
+    property <length> sub-x: root.flip-sub ? Math.max(8px, root.base-x - 216px) : root.base-x + 226px;
+
+    if root.open-submenu == "queues": Rectangle {
+        x: root.sub-x;
+        y: Math.clamp(root.base-y, 8px, Math.max(8px, root.height - self.height - 8px));
+        width: 214px;
+        height: Math.min(280px, (root.queue-dests.length + 1) * 34px + 12px);
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+
+            ContextMenuAction {
+                label: "+ New queue";
+                triggered => {
+                    root.add-to-new-queue();
+                }
+            }
+
+            ListView {
+                vertical-stretch: 1;
+
+                for dest in root.queue-dests: ContextMenuAction {
+                    label: dest.label;
+                    enabled: dest.enabled;
+                    triggered => {
+                        root.add-to-parked-queue(dest.id);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.open-submenu == "playlists": Rectangle {
+        x: root.sub-x;
+        y: Math.clamp(root.base-y, 8px, Math.max(8px, root.height - self.height - 8px));
+        width: 214px;
+        height: Math.min(280px, (root.playlist-dests.length + 1) * 34px + 12px);
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 4px;
+            spacing: 2px;
+
+            ContextMenuAction {
+                label: "+ New playlist…";
+                triggered => {
+                    root.new-playlist-with-target();
+                }
+            }
+
+            ListView {
+                vertical-stretch: 1;
+
+                for dest in root.playlist-dests: ContextMenuAction {
+                    label: dest.label;
+                    enabled: dest.enabled;
+                    triggered => {
+                        root.add-to-playlist(dest.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ToastBanner inherits Rectangle {
+    in property <string> text;
+
+    width: Math.min(460px, label.preferred-width + 32px);
+    height: 36px;
+    border-radius: 18px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    label := Text {
+        x: 16px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
