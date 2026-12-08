@@ -2,19 +2,42 @@
 //! window chrome actions, and `.slint` view properties/callbacks.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak as RcWeak};
 use std::sync::Arc;
 
+use library::StarKind;
 use player::Command;
 use slint::{Color, ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use subsonic::{Client, Credentials};
 
+use crate::artist::{self, Filter};
 use crate::catalog::{self, Catalog, Sort};
 use crate::covers::CoverCache;
+use crate::library_ui::{
+    self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStatus,
+};
 use crate::offline::{self, Offline};
+use crate::queue::{self, Target};
 use crate::settings::SyncPhase;
 use crate::state::{LoginForm, Popup, Shared, View, dirty};
-use crate::{MainWindow, Theme, WindowActions, go_back, navigate};
+use crate::{MainWindow, Theme, WindowActions, go_back, navigate, queues};
+
+thread_local! {
+    static UI_CTRL: RefCell<Option<RcWeak<RefCell<Controller>>>> = const { RefCell::new(None) };
+}
+
+/// Posts a closure to run on the UI thread with mutable access to [`Controller`].
+pub fn post_to_ui(f: impl FnOnce(&mut Controller) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let rc = UI_CTRL.with(|cell| cell.borrow().as_ref().and_then(RcWeak::upgrade));
+        if let Some(ctrl) = rc
+            && let Ok(mut guard) = ctrl.try_borrow_mut()
+        {
+            f(&mut guard);
+        }
+    });
+}
 
 pub struct Controller {
     pub shared: Arc<Shared>,
@@ -30,13 +53,25 @@ pub struct Controller {
     pub login_error: String,
     pub mpris_art_id: Option<player::EntryId>,
     pub mpris_art_task: Option<tokio::task::JoinHandle<()>>,
+
+    pub album_grid: Rc<AlbumGridModel>,
+    pub grid_columns: usize,
+    pub remixers: Option<HashMap<String, String>>,
+    pub remixers_gen: Option<u64>,
+    pub view_req_seq: u64,
+    pub album_page: Option<AlbumPageState>,
+    pub artist_page: Option<ArtistPageState>,
 }
 
 impl Controller {
     pub fn init(app: &MainWindow, shared: Arc<Shared>) -> Rc<RefCell<Self>> {
+        let covers = Arc::new(CoverCache::new());
+        let album_grid = AlbumGridModel::new(Arc::clone(&shared), Arc::clone(&covers));
+        app.set_album_rows(ModelRc::from(album_grid.clone()));
+
         let ctrl = Rc::new(RefCell::new(Self {
             shared: Arc::clone(&shared),
-            covers: Arc::new(CoverCache::new()),
+            covers,
             window: app.as_weak(),
             view: View::Albums,
             history: Vec::new(),
@@ -48,7 +83,18 @@ impl Controller {
             login_error: String::new(),
             mpris_art_id: None,
             mpris_art_task: None,
+            album_grid,
+            grid_columns: DEFAULT_COLUMNS,
+            remixers: None,
+            remixers_gen: None,
+            view_req_seq: 0,
+            album_page: None,
+            artist_page: None,
         }));
+
+        UI_CTRL.with(|cell| {
+            *cell.borrow_mut() = Some(Rc::downgrade(&ctrl));
+        });
 
         Self::bind_window_actions(app, &shared);
         Self::bind_callbacks(app, &ctrl);
@@ -181,7 +227,7 @@ impl Controller {
             let mut ctrl = c.borrow_mut();
             let c = &mut *ctrl;
             go_back(&mut c.history, &mut c.view);
-            ctrl.sync_view_props();
+            ctrl.on_view_changed();
         });
 
         let c = Rc::clone(ctrl);
@@ -193,7 +239,7 @@ impl Controller {
             };
             let c = &mut *ctrl;
             navigate(&mut c.history, &mut c.view, to);
-            ctrl.sync_view_props();
+            ctrl.on_view_changed();
         });
 
         let c = Rc::clone(ctrl);
@@ -266,7 +312,7 @@ impl Controller {
             } else {
                 navigate(&mut c.history, &mut c.view, View::Settings);
             }
-            ctrl.sync_view_props();
+            ctrl.on_view_changed();
         });
 
         let c = Rc::clone(ctrl);
@@ -281,6 +327,168 @@ impl Controller {
             if let Some(player) = shared.player() {
                 player.send(Command::Next);
             }
+        });
+
+        // ---- Phase 3: Library Views (Albums, Album, Artist) ----
+
+        let c = Rc::clone(ctrl);
+        app.on_grid_viewport_width_changed(move |w| {
+            let mut ctrl = c.borrow_mut();
+            let cols = library_ui::columns_for_width(w);
+            if ctrl.grid_columns != cols {
+                ctrl.grid_columns = cols;
+                ctrl.sync_current_library_view();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_retry_view(move || {
+            c.borrow_mut().retry_active_view();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_open_album(move |id| {
+            c.borrow_mut().navigate_to(View::Album(id.into()));
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_open_artist(move |id| {
+            if !id.is_empty() {
+                c.borrow_mut().navigate_to(View::Artist(id.into()));
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_play_album(move |id| {
+            let id: String = id.into();
+            let ctrl = c.borrow();
+            let name = ctrl.album_name_for(&id);
+            library_ui::play_album_by_id(Arc::clone(&ctrl.shared), id, name, false, 0);
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_enqueue_album(move |id| {
+            let id: String = id.into();
+            let ctrl = c.borrow();
+            let shared = Arc::clone(&ctrl.shared);
+            if let Some(client) = shared.client() {
+                let name = ctrl.album_name_for(&id);
+                queue::enqueue(shared, client, Target::Album { id, name });
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_play(move || {
+            c.borrow().play_loaded_album(0, Some(false));
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_shuffle(move || {
+            c.borrow().play_loaded_album(0, Some(true));
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_enqueue(move || {
+            c.borrow().enqueue_loaded_album();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_toggle_fav(move || {
+            let ctrl = c.borrow();
+            if let View::Album(id) = &ctrl.view {
+                crate::favourites::toggle(&ctrl.shared, StarKind::Album, id.clone(), None);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_play_track(move |idx| {
+            if idx >= 0 {
+                c.borrow().play_loaded_album(idx as usize, None);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_album_enqueue_track(move |idx| {
+            if idx >= 0 {
+                c.borrow().enqueue_loaded_album_track(idx as usize);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_toggle_track_fav(move |song_id, album_id| {
+            let shared = Arc::clone(&c.borrow().shared);
+            let aid: String = album_id.into();
+            crate::favourites::toggle(
+                &shared,
+                StarKind::Song,
+                song_id.into(),
+                (!aid.is_empty()).then_some(aid),
+            );
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_select_tab(move |key| {
+            let mut ctrl = c.borrow_mut();
+            if let (Some(page), Some(filter)) = (
+                ctrl.artist_page.as_mut(),
+                library_ui::key_to_filter(key.as_str()),
+            ) {
+                page.filter = Some(filter);
+                ctrl.sync_current_library_view();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_play(move || {
+            c.borrow().play_loaded_artist(false);
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_shuffle(move || {
+            c.borrow().play_loaded_artist(true);
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_toggle_fav(move || {
+            let ctrl = c.borrow();
+            if let View::Artist(id) = &ctrl.view {
+                crate::favourites::toggle(&ctrl.shared, StarKind::Artist, id.clone(), None);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_play_remix(move |orig_idx| {
+            if orig_idx >= 0 {
+                c.borrow().play_loaded_artist_remix(orig_idx as usize);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_artist_enqueue_remix(move |orig_idx| {
+            if orig_idx >= 0 {
+                c.borrow().enqueue_loaded_artist_remix(orig_idx as usize);
+            }
+        });
+
+        // Stubs wired in Phase 4 when ContextMenu is added.
+        app.on_album_context_menu(|id, x, y| {
+            tracing::debug!(album = %id, ?x, ?y, "album context menu pending Phase 4");
+        });
+        app.on_album_track_context_menu(|idx, x, y| {
+            tracing::debug!(
+                track = idx,
+                ?x,
+                ?y,
+                "album track context menu pending Phase 4"
+            );
+        });
+        app.on_artist_remix_context_menu(|idx, x, y| {
+            tracing::debug!(
+                remix = idx,
+                ?x,
+                ?y,
+                "artist remix context menu pending Phase 4"
+            );
         });
     }
 
@@ -386,6 +594,26 @@ impl Controller {
         if bits & (dirty::CATALOG | dirty::SERVER | dirty::SYNC) != 0 {
             self.sync_toolbar();
         }
+        if bits & (dirty::CATALOG | dirty::SYNC) != 0 && self.active_session_gen.is_some() {
+            self.refresh_remixers();
+        }
+        if bits
+            & (dirty::CATALOG
+                | dirty::FAVOURITES
+                | dirty::SYNC
+                | dirty::SERVER
+                | dirty::PLAYER
+                | dirty::LOOK)
+            != 0
+        {
+            self.sync_current_library_view();
+        } else if bits & dirty::COVERS != 0 {
+            match &self.view {
+                View::Albums => self.album_grid.notify_loaded_covers(),
+                View::Album(_) | View::Artist(_) => self.sync_current_library_view(),
+                _ => {}
+            }
+        }
         if bits & dirty::POPUP != 0 {
             self.sync_popup();
         }
@@ -427,6 +655,10 @@ impl Controller {
             self.login_busy = false;
             self.view = View::Albums;
             self.history.clear();
+            self.album_page = None;
+            self.artist_page = None;
+            self.remixers = None;
+            self.remixers_gen = None;
             self.covers.clear();
             let form = self.shared.form();
             app.set_login_server(form.server.into());
@@ -447,6 +679,10 @@ impl Controller {
         self.active_session_gen = Some(gen_id);
         self.view = View::Albums;
         self.history.clear();
+        self.album_page = None;
+        self.artist_page = None;
+        self.remixers = None;
+        self.remixers_gen = None;
         self.sync_view_props();
 
         let offline = Offline::open(&client);
@@ -489,6 +725,7 @@ impl Controller {
                 catalog::load(shared, client).await;
             }
         }));
+        self.refresh_remixers();
     }
 
     fn stop_session_tasks(&mut self) {
@@ -499,6 +736,410 @@ impl Controller {
             t.abort();
         }
         self.mpris_art_id = None;
+    }
+
+    fn navigate_to(&mut self, to: View) {
+        let mut cur = self.view.clone();
+        navigate(&mut self.history, &mut cur, to);
+        self.view = cur;
+        self.on_view_changed();
+    }
+
+    fn on_view_changed(&mut self) {
+        self.ensure_active_view_loaded();
+        self.sync_view_props();
+        self.sync_toolbar();
+        self.sync_current_library_view();
+    }
+
+    fn ensure_active_view_loaded(&mut self) {
+        match &self.view {
+            View::Album(id) => {
+                let need = self.album_page.as_ref().is_none_or(|p| &p.id != id);
+                if need {
+                    self.start_album_load(id.clone());
+                }
+            }
+            View::Artist(id) => {
+                let need = self.artist_page.as_ref().is_none_or(|p| &p.id != id);
+                if need {
+                    self.start_artist_load(id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn retry_active_view(&mut self) {
+        match self.view.clone() {
+            View::Albums => {
+                if let Some(client) = self.shared.client() {
+                    let shared = Arc::clone(&self.shared);
+                    crate::runtime::spawn(catalog::load(shared, client));
+                }
+            }
+            View::Album(id) => self.start_album_load(id),
+            View::Artist(id) => self.start_artist_load(id),
+            _ => {}
+        }
+    }
+
+    fn start_album_load(&mut self, id: String) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        self.view_req_seq += 1;
+        let seq = self.view_req_seq;
+        let gen_id = self.shared.generation();
+        self.album_page = Some(AlbumPageState {
+            id: id.clone(),
+            req_seq: seq,
+            status: PageStatus::Loading,
+            selected_track: None,
+        });
+        let shared = Arc::clone(&self.shared);
+        crate::runtime::spawn(async move {
+            let res = library_ui::fetch_album_page(shared, client, id.clone()).await;
+            post_to_ui(move |ctrl| {
+                if ctrl.shared.generation() != gen_id {
+                    return;
+                }
+                let Some(page) = ctrl.album_page.as_mut() else {
+                    return;
+                };
+                if page.id != id || page.req_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Err(_) => page.status = PageStatus::Failed,
+                }
+                ctrl.sync_current_library_view();
+            });
+        });
+    }
+
+    fn start_artist_load(&mut self, id: String) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        self.view_req_seq += 1;
+        let seq = self.view_req_seq;
+        let gen_id = self.shared.generation();
+        self.artist_page = Some(ArtistPageState {
+            id: id.clone(),
+            req_seq: seq,
+            status: PageStatus::Loading,
+            filter: None,
+            selected_album: None,
+            selected_remix: None,
+        });
+        let shared = Arc::clone(&self.shared);
+        crate::runtime::spawn(async move {
+            let res = library_ui::fetch_artist_page(shared, client, id.clone()).await;
+            post_to_ui(move |ctrl| {
+                if ctrl.shared.generation() != gen_id {
+                    return;
+                }
+                let Some(page) = ctrl.artist_page.as_mut() else {
+                    return;
+                };
+                if page.id != id || page.req_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Err(_) => page.status = PageStatus::Failed,
+                }
+                ctrl.sync_current_library_view();
+            });
+        });
+    }
+
+    fn refresh_remixers(&mut self) {
+        let Some(gen_id) = self.active_session_gen else {
+            return;
+        };
+        let offline = self.shared.offline();
+        self.remixers_gen = Some(gen_id);
+        crate::runtime::spawn(async move {
+            let map = library_ui::fetch_album_remixers(offline).await;
+            post_to_ui(move |ctrl| {
+                if ctrl.shared.generation() != gen_id {
+                    return;
+                }
+                ctrl.remixers = Some(map);
+                if ctrl.view == View::Albums {
+                    ctrl.sync_current_library_view();
+                }
+            });
+        });
+    }
+
+    fn sync_current_library_view(&self) {
+        let Some(app) = self.window.upgrade() else {
+            return;
+        };
+        if self.shared.client().is_none() || self.shared.restoring() {
+            return;
+        }
+        match &self.view {
+            View::Albums => library_ui::sync_albums_view(
+                &app,
+                &self.shared,
+                &self.album_grid,
+                self.grid_columns,
+                self.remixers.as_ref(),
+                None,
+            ),
+            View::Album(id) => {
+                if let Some(page) = self.album_page.as_ref().filter(|p| &p.id == id) {
+                    library_ui::sync_album_view(&app, &self.shared, &self.covers, page);
+                }
+            }
+            View::Artist(id) => {
+                if let Some(page) = self.artist_page.as_ref().filter(|p| &p.id == id) {
+                    library_ui::sync_artist_view(
+                        &app,
+                        &self.shared,
+                        &self.covers,
+                        page,
+                        self.grid_columns,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn album_name_for(&self, id: &str) -> String {
+        if let Catalog::Ready(albums) = self.shared.catalog()
+            && let Some(a) = albums.iter().find(|a| a.id == id)
+        {
+            return a.name.clone();
+        }
+        String::new()
+    }
+
+    fn play_loaded_album(&self, start: usize, shuffle: Option<bool>) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.album_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let tracks = offline::tracks_from(&client, &loaded.data.song, &loaded.files);
+        let id = &loaded.data.album.id;
+        queues::play(
+            &self.shared,
+            tracks,
+            start,
+            shuffle,
+            &loaded.data.album.name,
+            Some(format!("album:{id}")),
+        );
+    }
+
+    fn enqueue_loaded_album(&self) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.album_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let tracks = offline::tracks_from(&client, &loaded.data.song, &loaded.files);
+        queue::enqueue(
+            Arc::clone(&self.shared),
+            client,
+            Target::Tracks {
+                tracks,
+                name: loaded.data.album.name.clone(),
+                from: None,
+            },
+        );
+    }
+
+    fn enqueue_loaded_album_track(&self, idx: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.album_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let Some(song) = loaded.data.song.get(idx) else {
+            return;
+        };
+        let file = loaded.files.get(idx).cloned().unwrap_or(None);
+        let tracks = offline::tracks_from(&client, std::slice::from_ref(song), &[file]);
+        queue::enqueue(
+            Arc::clone(&self.shared),
+            client,
+            Target::Tracks {
+                tracks,
+                name: song.title.clone(),
+                from: None,
+            },
+        );
+    }
+
+    fn play_loaded_artist(&self, shuffle: bool) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.artist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let data = &loaded.data;
+        let sections = artist::sections(&data.artist.album);
+        let tabs = artist::tabs(&sections, data.remixes.len(), data.appears_on.len());
+        let active = library_ui::active_artist_filter(page.filter, &tabs);
+
+        let info = &data.artist.artist;
+        match active {
+            Some(Filter::Remixed) => {
+                let sorted = artist::sort_remixed_tracks(&data.remixes);
+                let songs: Vec<_> = sorted.iter().map(|r| r.song.clone()).collect();
+                let files: Vec<_> = sorted
+                    .iter()
+                    .map(|r| {
+                        data.remixes
+                            .iter()
+                            .position(|x| x.song.id == r.song.id)
+                            .and_then(|i| loaded.remix_files.get(i).cloned().unwrap_or(None))
+                    })
+                    .collect();
+                let tracks = offline::tracks_from(&client, &songs, &files);
+                queues::play(
+                    &self.shared,
+                    tracks,
+                    0,
+                    Some(shuffle),
+                    &info.name,
+                    Some(format!("artist:{}", info.id)),
+                );
+            }
+            Some(Filter::All) => {
+                let ids: Vec<String> = artist::all_newest_first(&data.artist.album)
+                    .into_iter()
+                    .map(|a| a.id.clone())
+                    .collect();
+                library_ui::play_artist_releases(
+                    Arc::clone(&self.shared),
+                    info.name.clone(),
+                    info.id.clone(),
+                    ids,
+                    shuffle,
+                );
+            }
+            Some(Filter::Group(g)) => {
+                let ids: Vec<String> = sections
+                    .iter()
+                    .find(|s| s.group == g)
+                    .map(|s| s.albums.iter().map(|a| a.id.clone()).collect())
+                    .unwrap_or_default();
+                library_ui::play_artist_releases(
+                    Arc::clone(&self.shared),
+                    info.name.clone(),
+                    info.id.clone(),
+                    ids,
+                    shuffle,
+                );
+            }
+            Some(Filter::AppearsOn) => {
+                let ids: Vec<String> = artist::sort_appearances(&data.appears_on)
+                    .into_iter()
+                    .map(|a| a.id.clone())
+                    .collect();
+                library_ui::play_artist_releases(
+                    Arc::clone(&self.shared),
+                    info.name.clone(),
+                    info.id.clone(),
+                    ids,
+                    shuffle,
+                );
+            }
+            None => {}
+        }
+    }
+
+    fn play_loaded_artist_remix(&self, orig_idx: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.artist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let Some(target) = loaded.data.remixes.get(orig_idx) else {
+            return;
+        };
+        let sorted = artist::sort_remixed_tracks(&loaded.data.remixes);
+        let start = sorted
+            .iter()
+            .position(|r| r.song.id == target.song.id)
+            .unwrap_or(0);
+        let songs: Vec<_> = sorted.iter().map(|r| r.song.clone()).collect();
+        let files: Vec<_> = sorted
+            .iter()
+            .map(|r| {
+                loaded
+                    .data
+                    .remixes
+                    .iter()
+                    .position(|x| x.song.id == r.song.id)
+                    .and_then(|i| loaded.remix_files.get(i).cloned().unwrap_or(None))
+            })
+            .collect();
+        let tracks = offline::tracks_from(&client, &songs, &files);
+        let info = &loaded.data.artist.artist;
+        queues::play(
+            &self.shared,
+            tracks,
+            start,
+            None,
+            &info.name,
+            Some(format!("artist:{}", info.id)),
+        );
+    }
+
+    fn enqueue_loaded_artist_remix(&self, orig_idx: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.artist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let Some(item) = loaded.data.remixes.get(orig_idx) else {
+            return;
+        };
+        let file = loaded.remix_files.get(orig_idx).cloned().unwrap_or(None);
+        let tracks = offline::tracks_from(&client, std::slice::from_ref(&item.song), &[file]);
+        queue::enqueue(
+            Arc::clone(&self.shared),
+            client,
+            Target::Tracks {
+                tracks,
+                name: item.song.title.clone(),
+                from: None,
+            },
+        );
     }
 
     fn sync_view_props(&self) {

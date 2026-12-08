@@ -1,0 +1,619 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CreditPartData, TrackRowData } from "models.slint";
+import { CoverImage, NytraButton, IconButton } from "widgets.slint";
+
+export component CreditRun inherits HorizontalLayout {
+    in property <[CreditPartData]> parts;
+    in property <color> text-color: Theme.muted;
+    in property <length> font-size: 14px;
+    in property <bool> link-underline: false;
+    callback open-artist(string);
+
+    spacing: 0px;
+    alignment: start;
+
+    for part in root.parts: Rectangle {
+        horizontal-stretch: 0;
+        background: transparent;
+
+        if part.artist-id == "": Text {
+            text: part.text;
+            color: root.text-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
+        }
+
+        if part.artist-id != "": TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.open-artist(part.artist-id);
+            }
+
+            Text {
+                text: part.text;
+                color: parent.has-hover ? Theme.accent : root.text-color;
+                font-size: root.font-size;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component AlbumTrackRow inherits Rectangle {
+    in property <TrackRowData> item;
+    in property <bool> show-artist: false;
+    in property <bool> offline-mode: false;
+
+    callback play-track(int);
+    callback enqueue-track(int);
+    callback toggle-fav(string, string);
+    callback open-artist(string);
+    callback context-menu(int, length, length);
+
+    height: root.item.is-disc-header ? 32px : 40px;
+    border-radius: 4px;
+    background: transparent;
+    border-width: (!root.item.is-disc-header && root.item.selected) ? 1.5px : 0px;
+    border-color: root.item.selected ? Theme.accent : transparent;
+    opacity: root.item.unavailable ? 0.45 : 1.0;
+
+    if root.item.is-disc-header: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: start;
+
+        Text {
+            text: root.item.disc-label;
+            color: Theme.muted;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.item.is-disc-header: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 4px;
+        background: row-ta.has-hover ? Theme.row-hover : transparent;
+
+        row-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    root.context-menu(root.item.index, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
+                }
+            }
+            clicked => {
+                root.play-track(root.item.index);
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 10px;
+            alignment: stretch;
+
+            // Track number or play icon
+            Rectangle {
+                width: 28px;
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    visible: row-ta.has-hover || play-btn.has-hover;
+                    width: 28px;
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 14px;
+                    background: play-btn.has-hover ? Theme.control : transparent;
+
+                    play-btn := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.play-track(root.item.index);
+                        }
+                    }
+
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        x: 7px;
+                        y: 7px;
+                        source: Icons.play-filled;
+                        colorize: root.item.playing ? Theme.accent : Theme.text;
+                    }
+                }
+
+                Text {
+                    visible: !(row-ta.has-hover || play-btn.has-hover);
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.track-num;
+                    color: root.item.playing ? Theme.accent : Theme.muted;
+                    font-size: 14px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Title + inline guests / remixers
+            Rectangle {
+                horizontal-stretch: 2;
+                clip: true;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.item.title-parts.length > 0: CreditRun {
+                        parts: root.item.title-parts;
+                        text-color: root.item.playing ? Theme.accent : Theme.text;
+                        font-size: 15px;
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                    }
+
+                    if root.item.title-parts.length == 0: Text {
+                        text: root.item.title;
+                        color: root.item.playing ? Theme.accent : Theme.text;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if root.item.extra-parts.length > 0: CreditRun {
+                        parts: root.item.extra-parts;
+                        text-color: Theme.muted;
+                        font-size: 14px;
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                    }
+                }
+            }
+
+            // Optional artist column (compilations / multi-artist releases)
+            if root.show-artist: Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+                if root.item.artist-parts.length > 0: CreditRun {
+                    width: 100%;
+                    height: 100%;
+                    parts: root.item.artist-parts;
+                    text-color: Theme.muted;
+                    font-size: 14px;
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                }
+
+                if root.item.artist-parts.length == 0: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.artist;
+                    color: Theme.muted;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Saved indicator
+            Rectangle {
+                width: 18px;
+                horizontal-stretch: 0;
+
+                if root.item.saved: Image {
+                    width: 14px;
+                    height: 14px;
+                    x: 2px;
+                    y: (parent.height - self.height) / 2;
+                    source: Icons.saved;
+                    colorize: root.offline-mode ? Theme.accent : Theme.muted;
+                }
+            }
+
+            // Star button (always shown when starred or hovered)
+            Rectangle {
+                width: 28px;
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    visible: root.item.starred || row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                    width: 26px;
+                    height: 26px;
+                    x: 1px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 13px;
+                    background: fav-btn.has-hover ? Theme.control : transparent;
+
+                    fav-btn := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle-fav(root.item.song-id, root.item.album-id);
+                        }
+                    }
+
+                    Image {
+                        width: 15px;
+                        height: 15px;
+                        x: 5.5px;
+                        y: 5.5px;
+                        source: root.item.starred ? Icons.heart-filled : Icons.heart;
+                        colorize: root.item.starred ? Theme.accent : Theme.muted;
+                    }
+                }
+            }
+
+            // Enqueue button (on hover)
+            Rectangle {
+                width: 28px;
+                horizontal-stretch: 0;
+
+                Rectangle {
+                    visible: row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                    width: 26px;
+                    height: 26px;
+                    x: 1px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 13px;
+                    background: enq-btn.has-hover ? Theme.control : transparent;
+
+                    enq-btn := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.enqueue-track(root.item.index);
+                        }
+                    }
+
+                    Image {
+                        width: 15px;
+                        height: 15px;
+                        x: 5.5px;
+                        y: 5.5px;
+                        source: Icons.add-to-queue;
+                        colorize: Theme.muted;
+                    }
+                }
+            }
+
+            // Duration
+            Text {
+                width: 46px;
+                horizontal-stretch: 0;
+                text: root.item.duration;
+                color: Theme.muted;
+                font-size: 13px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component AlbumView inherits Rectangle {
+    in property <string> status: "loading"; // "loading" | "failed" | "ready"
+    in property <string> album-id: "";
+    in property <string> album-title: "";
+    in property <[CreditPartData]> credits;
+    in property <string> release-label: "";
+    in property <string> release-kind: "";
+    in property <bool> is-remix: false;
+    in property <[string]> release-lines;
+    in property <string> summary-line: "";
+    in property <[string]> genres;
+    in property <image> cover;
+    in property <image> wash-image;
+    in property <bool> has-wash: false;
+    in property <bool> starred: false;
+    in property <bool> saved: false;
+    in property <bool> offline-mode: false;
+    in property <bool> show-artist-column: false;
+    in property <[TrackRowData]> tracks;
+
+    callback retry();
+    callback play();
+    callback shuffle();
+    callback enqueue();
+    callback toggle-fav();
+    callback open-artist(string);
+    callback play-track(int);
+    callback enqueue-track(int);
+    callback toggle-track-fav(string, string);
+    callback album-context-menu(length, length);
+    callback track-context-menu(int, length, length);
+
+    background: transparent;
+    clip: true;
+
+    // Subtle full-bleed cover gradient wash
+    if root.has-wash && root.status == "ready": Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.wash-image;
+        image-fit: ImageFit.cover;
+        opacity: Theme.dark ? 0.42 : 0.34;
+    }
+
+    if root.status == "loading": Rectangle {
+        width: 100%;
+        height: 100%;
+
+        Text {
+            text: "Loading album…";
+            color: Theme.muted;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.status == "failed": Rectangle {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            spacing: 10px;
+            alignment: center;
+
+            Text {
+                text: "Couldn't load this album.";
+                color: Theme.muted;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                NytraButton {
+                    text: "Try again";
+                    clicked => {
+                        root.retry();
+                    }
+                }
+            }
+        }
+    }
+
+    if root.status == "ready": HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 12px;
+        spacing: 24px;
+
+        // Left metadata & artwork column
+        ScrollView {
+            width: Math.min(280px, Math.max(220px, root.width * 0.28));
+            horizontal-stretch: 0;
+
+            VerticalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                TouchArea {
+                    width: 240px;
+                    height: 240px;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            root.album-context-menu(self.mouse-x + self.absolute-position.x, self.mouse-y + self.absolute-position.y);
+                        }
+                    }
+
+                    CoverImage {
+                        width: 100%;
+                        height: 100%;
+                        source: root.cover;
+                        radius: 6px;
+                    }
+                }
+
+                // Release-type / remix / saved pills
+                if root.release-label != "" || root.is-remix || root.saved: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.release-label != "": Rectangle {
+                        height: 22px;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: root.release-kind == "ep" ? Theme.type-ep : root.release-kind == "single" ? Theme.type-single : root.release-kind == "remix" ? Theme.type-remix : root.release-kind == "compilation" ? Theme.type-compilation : root.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
+
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: root.release-label;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                color: root.release-kind == "ep" ? Theme.type-ep : root.release-kind == "single" ? Theme.type-single : root.release-kind == "remix" ? Theme.type-remix : root.release-kind == "compilation" ? Theme.type-compilation : root.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
+                            }
+                        }
+                    }
+
+                    if root.is-remix: Rectangle {
+                        height: 22px;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: Theme.type-remix;
+
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: "Remix";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: Theme.type-remix;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.saved: Rectangle {
+                        height: 22px;
+                        border-radius: 3px;
+                        background: Theme.panel;
+
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            spacing: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: Icons.saved;
+                                    colorize: root.offline-mode ? Theme.accent : Theme.muted;
+                                }
+                            }
+                            Text {
+                                text: "Downloaded";
+                                font-size: 12px;
+                                color: root.offline-mode ? Theme.accent : Theme.muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.album-title;
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                if root.credits.length > 0: CreditRun {
+                    parts: root.credits;
+                    text-color: Theme.text;
+                    font-size: 15px;
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                }
+
+                // Primary album actions
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    NytraButton {
+                        text: "Play";
+                        kind: "primary";
+                        icon: Icons.play-filled;
+                        has-icon: true;
+                        clicked => {
+                            root.play();
+                        }
+                    }
+
+                    NytraButton {
+                        text: "Shuffle";
+                        icon: Icons.shuffle;
+                        has-icon: true;
+                        clicked => {
+                            root.shuffle();
+                        }
+                    }
+
+                    IconButton {
+                        icon: Icons.add-to-queue;
+                        clicked => {
+                            root.enqueue();
+                        }
+                    }
+
+                    IconButton {
+                        icon: root.starred ? Icons.heart-filled : Icons.heart;
+                        use-active-color: root.starred;
+                        active-color: Theme.accent;
+                        clicked => {
+                            root.toggle-fav();
+                        }
+                    }
+                }
+
+                // Release dates & labels
+                if root.release-lines.length > 0 || root.summary-line != "": VerticalLayout {
+                    spacing: 3px;
+
+                    for line in root.release-lines: Text {
+                        text: line;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.summary-line != "": Text {
+                        text: root.summary-line;
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                }
+
+                // Genres
+                if root.genres.length > 0: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    for g in root.genres: Rectangle {
+                        height: 22px;
+                        border-radius: 3px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: g;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right column: track list
+        ListView {
+            horizontal-stretch: 1;
+            height: 100%;
+
+            for row in root.tracks: AlbumTrackRow {
+                item: row;
+                show-artist: root.show-artist-column;
+                offline-mode: root.offline-mode;
+                play-track(i) => {
+                    root.play-track(i);
+                }
+                enqueue-track(i) => {
+                    root.enqueue-track(i);
+                }
+                toggle-fav(sid, aid) => {
+                    root.toggle-track-fav(sid, aid);
+                }
+                open-artist(id) => {
+                    root.open-artist(id);
+                }
+                context-menu(i, x, y) => {
+                    root.track-context-menu(i, x, y);
+                }
+            }
+        }
+    }
+}

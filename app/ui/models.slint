@@ -1,0 +1,60 @@
+export struct AlbumCardData {
+    id: string,
+    title: string,
+    artist: string,
+    artist-id: string,
+    year-label: string,
+    release-kind: string,
+    release-label: string,
+    cover: image,
+    starred: bool,
+    saved: bool,
+    selected: bool,
+}
+
+export struct AlbumRowData {
+    items: [AlbumCardData],
+}
+
+export struct CreditPartData {
+    text: string,
+    artist-id: string,
+}
+
+export struct TrackRowData {
+    index: int,
+    is-disc-header: bool,
+    disc-label: string,
+    song-id: string,
+    album-id: string,
+    track-num: string,
+    title: string,
+    title-parts: [CreditPartData],
+    extra-parts: [CreditPartData],
+    artist: string,
+    artist-id: string,
+    artist-parts: [CreditPartData],
+    album-name: string,
+    year-label: string,
+    duration: string,
+    playing: bool,
+    unavailable: bool,
+    starred: bool,
+    saved: bool,
+    selected: bool,
+    cover: image,
+}
+
+export struct ArtistTabData {
+    key: string,
+    label: string,
+    count: int,
+    auxiliary: bool,
+    selected: bool,
+}
+
+export struct ArtistSectionData {
+    heading: string,
+    count: int,
+    rows: [AlbumRowData],
+}

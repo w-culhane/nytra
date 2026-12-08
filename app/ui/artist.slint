@@ -1,0 +1,563 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { AlbumRowData, ArtistSectionData, ArtistTabData, TrackRowData } from "models.slint";
+import { CoverImage, NytraButton, IconButton } from "widgets.slint";
+import { AlbumCard } from "albums.slint";
+import { CreditRun } from "album.slint";
+
+component RemixTrackRow inherits Rectangle {
+    in property <TrackRowData> item;
+    in property <bool> offline-mode: false;
+
+    callback play-track(int);
+    callback enqueue-track(int);
+    callback toggle-fav(string, string);
+    callback open-album(string);
+    callback open-artist(string);
+    callback context-menu(int, length, length);
+
+    height: 52px;
+    border-radius: 6px;
+    background: row-ta.has-hover ? Theme.row-hover : transparent;
+    border-width: root.item.selected ? 1.5px : 0px;
+    border-color: root.item.selected ? Theme.accent : transparent;
+    opacity: root.item.unavailable ? 0.45 : 1.0;
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.context-menu(root.item.index, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
+            }
+        }
+        clicked => {
+            root.play-track(root.item.index);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 12px;
+        alignment: stretch;
+
+        // Thumbnail cover + hover play badge
+        TouchArea {
+            width: 38px;
+            height: 38px;
+            y: (parent.height - self.height) / 2;
+            mouse-cursor: pointer;
+            clicked => {
+                root.open-album(root.item.album-id);
+            }
+
+            CoverImage {
+                width: 100%;
+                height: 100%;
+                source: root.item.cover;
+                radius: 4px;
+            }
+        }
+
+        // Title + remixer credit + artist & album line
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.item.title-parts.length > 0: CreditRun {
+                        parts: root.item.title-parts;
+                        text-color: root.item.playing ? Theme.accent : Theme.text;
+                        font-size: 15px;
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                    }
+
+                    if root.item.title-parts.length == 0: Text {
+                        text: root.item.title;
+                        color: root.item.playing ? Theme.accent : Theme.text;
+                        font-size: 15px;
+                        overflow: elide;
+                    }
+
+                    if root.item.extra-parts.length > 0: CreditRun {
+                        parts: root.item.extra-parts;
+                        text-color: Theme.muted;
+                        font-size: 13px;
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.item.artist-parts.length > 0: CreditRun {
+                        parts: root.item.artist-parts;
+                        text-color: Theme.muted;
+                        font-size: 13px;
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                    }
+
+                    if root.item.artist-parts.length == 0 && root.item.artist != "": Text {
+                        text: root.item.artist;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
+
+                    if root.item.album-name != "": Text {
+                        text: "·";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+
+                    if root.item.album-name != "": TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open-album(root.item.album-id);
+                        }
+
+                        Text {
+                            text: root.item.album-name;
+                            color: parent.has-hover ? Theme.text : Theme.muted;
+                            font-size: 13px;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.item.year-label != "": Text {
+                        text: "· " + root.item.year-label;
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                }
+            }
+        }
+
+        // Saved indicator
+        Rectangle {
+            width: 18px;
+            horizontal-stretch: 0;
+
+            if root.item.saved: Image {
+                width: 14px;
+                height: 14px;
+                x: 2px;
+                y: (parent.height - self.height) / 2;
+                source: Icons.saved;
+                colorize: root.offline-mode ? Theme.accent : Theme.muted;
+            }
+        }
+
+        // Star
+        Rectangle {
+            width: 28px;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                visible: root.item.starred || row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                width: 26px;
+                height: 26px;
+                x: 1px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 13px;
+                background: fav-btn.has-hover ? Theme.control : transparent;
+
+                fav-btn := TouchArea {
+                    enabled: parent.visible;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.toggle-fav(root.item.song-id, root.item.album-id);
+                    }
+                }
+
+                Image {
+                    width: 15px;
+                    height: 15px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    source: root.item.starred ? Icons.heart-filled : Icons.heart;
+                    colorize: root.item.starred ? Theme.accent : Theme.muted;
+                }
+            }
+        }
+
+        // Enqueue
+        Rectangle {
+            width: 28px;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                visible: row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                width: 26px;
+                height: 26px;
+                x: 1px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 13px;
+                background: enq-btn.has-hover ? Theme.control : transparent;
+
+                enq-btn := TouchArea {
+                    enabled: parent.visible;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.enqueue-track(root.item.index);
+                    }
+                }
+
+                Image {
+                    width: 15px;
+                    height: 15px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    source: Icons.add-to-queue;
+                    colorize: Theme.muted;
+                }
+            }
+        }
+
+        // Duration
+        Text {
+            width: 46px;
+            horizontal-stretch: 0;
+            text: root.item.duration;
+            color: Theme.muted;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ArtistView inherits Rectangle {
+    in property <string> status: "loading"; // "loading" | "failed" | "ready"
+    in property <string> artist-id: "";
+    in property <string> artist-name: "";
+    in property <image> avatar;
+    in property <bool> has-avatar: false;
+    in property <bool> starred: false;
+    in property <string> summary-line: "";
+    in property <[string]> genres;
+    in property <[ArtistTabData]> tabs;
+    in property <bool> remixed-active: false;
+    in property <bool> show-card-kind: false;
+    in property <int> columns: 5;
+    in property <[ArtistSectionData]> sections;
+    in property <[TrackRowData]> remix-tracks;
+    in property <bool> offline-mode: false;
+
+    callback viewport-width-changed(length);
+    callback retry();
+    callback toggle-fav();
+    callback play();
+    callback shuffle();
+    callback select-tab(string);
+    callback open-album(string);
+    callback play-album(string);
+    callback enqueue-album(string);
+    callback open-artist(string);
+    callback album-context-menu(string, length, length);
+    callback play-remix(int);
+    callback enqueue-remix(int);
+    callback toggle-track-fav(string, string);
+    callback remix-context-menu(int, length, length);
+
+    background: transparent;
+
+    changed width => {
+        root.viewport-width-changed(root.width);
+    }
+
+    init => {
+        root.viewport-width-changed(root.width);
+    }
+
+    if root.status == "loading": Rectangle {
+        width: 100%;
+        height: 100%;
+
+        Text {
+            text: "Loading artist…";
+            color: Theme.muted;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.status == "failed": Rectangle {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            spacing: 10px;
+            alignment: center;
+
+            Text {
+                text: "Couldn't load this artist.";
+                color: Theme.muted;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                NytraButton {
+                    text: "Try again";
+                    clicked => {
+                        root.retry();
+                    }
+                }
+            }
+        }
+    }
+
+    if root.status == "ready": VerticalLayout {
+        spacing: 16px;
+        padding-top: 8px;
+
+        // Hero header
+        HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+
+            Rectangle {
+                width: 120px;
+                height: 120px;
+                border-radius: 60px;
+                clip: true;
+                background: Theme.tile;
+
+                if root.has-avatar: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.avatar;
+                    image-fit: ImageFit.cover;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: root.artist-name;
+                        color: Theme.text;
+                        font-size: 26px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    IconButton {
+                        icon: root.starred ? Icons.heart-filled : Icons.heart;
+                        flat: true;
+                        use-active-color: root.starred;
+                        active-color: Theme.accent;
+                        clicked => {
+                            root.toggle-fav();
+                        }
+                    }
+                }
+
+                if root.summary-line != "": Text {
+                    text: root.summary-line;
+                    color: Theme.muted;
+                    font-size: 14px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    NytraButton {
+                        text: "Play";
+                        kind: "primary";
+                        icon: Icons.play-filled;
+                        has-icon: true;
+                        clicked => {
+                            root.play();
+                        }
+                    }
+
+                    NytraButton {
+                        text: "Shuffle";
+                        icon: Icons.shuffle;
+                        has-icon: true;
+                        clicked => {
+                            root.shuffle();
+                        }
+                    }
+
+                    for g in root.genres: Rectangle {
+                        height: 24px;
+                        y: (Theme.control-h - self.height) / 2;
+                        border-radius: 3px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: g;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Release-type filter chips
+        if root.tabs.length > 0: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            for tab in root.tabs: Rectangle {
+                height: 30px;
+                border-radius: 15px;
+                background: tab.selected ? Theme.accent : (tab-ta.has-hover ? Theme.control : Theme.panel);
+
+                tab-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.select-tab(tab.key);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 5px;
+
+                    Text {
+                        text: tab.label;
+                        color: tab.selected ? Theme.on-accent : Theme.text;
+                        font-size: 13px;
+                        font-weight: tab.selected ? 600 : 400;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: tab.count;
+                        color: tab.selected ? Theme.on-accent : Theme.muted;
+                        opacity: tab.selected ? 0.85 : 1.0;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Remixed tab track list
+        if root.remixed-active: ListView {
+            vertical-stretch: 1;
+
+            for row in root.remix-tracks: RemixTrackRow {
+                item: row;
+                offline-mode: root.offline-mode;
+                play-track(i) => {
+                    root.play-remix(i);
+                }
+                enqueue-track(i) => {
+                    root.enqueue-remix(i);
+                }
+                toggle-fav(sid, aid) => {
+                    root.toggle-track-fav(sid, aid);
+                }
+                open-album(id) => {
+                    root.open-album(id);
+                }
+                open-artist(id) => {
+                    root.open-artist(id);
+                }
+                context-menu(i, x, y) => {
+                    root.remix-context-menu(i, x, y);
+                }
+            }
+        }
+
+        // Discography sections grid
+        if !root.remixed-active: ListView {
+            vertical-stretch: 1;
+
+            for sec in root.sections: VerticalLayout {
+                spacing: 8px;
+                padding-bottom: 16px;
+
+                if sec.heading != "": HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text {
+                        text: sec.heading;
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: sec.count;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for row in sec.rows: HorizontalLayout {
+                    spacing: Theme.card-gap;
+                    padding-bottom: 6px;
+                    padding-right: 4px;
+
+                    property <length> card-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns);
+
+                    for card in row.items: AlbumCard {
+                        width: card-w;
+                        card: card;
+                        offline-mode: root.offline-mode;
+                        show-kind: root.show-card-kind;
+                        open-album(id) => {
+                            root.open-album(id);
+                        }
+                        play-album(id) => {
+                            root.play-album(id);
+                        }
+                        enqueue-album(id) => {
+                            root.enqueue-album(id);
+                        }
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                        context-menu(id, x, y) => {
+                            root.album-context-menu(id, x, y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

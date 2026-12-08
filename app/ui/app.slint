@@ -3,6 +3,10 @@ import { Icons } from "icons.slint";
 import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
 import { LoginView } from "login.slint";
 import { PopupModal } from "overlays.slint";
+import { AlbumRowData, ArtistSectionData, ArtistTabData, CreditPartData, TrackRowData } from "models.slint";
+import { AlbumsView } from "albums.slint";
+import { AlbumView } from "album.slint";
+import { ArtistView } from "artist.slint";
 
 export { Theme, Icons, WindowActions }
 
@@ -50,6 +54,49 @@ export component MainWindow inherits Window {
     in property <string> popup-detail: "";
     in property <bool> popup-playback: false;
 
+    // Albums grid state
+    in property <bool> offline-mode: false;
+    in property <string> albums-status: "loading";
+    in property <float> albums-loading-progress: 0.0;
+    in property <string> albums-loading-text: "";
+    in property <string> albums-empty-text: "";
+    in property <int> albums-columns: 5;
+    in property <[AlbumRowData]> album-rows;
+
+    // Album detail state
+    in property <string> album-status: "loading";
+    in property <string> album-id: "";
+    in property <string> album-title: "";
+    in property <[CreditPartData]> album-credits;
+    in property <string> album-release-label: "";
+    in property <string> album-release-kind: "";
+    in property <bool> album-is-remix: false;
+    in property <[string]> album-release-lines;
+    in property <string> album-summary-line: "";
+    in property <[string]> album-genres;
+    in property <image> album-cover;
+    in property <image> album-wash;
+    in property <bool> album-has-wash: false;
+    in property <bool> album-starred: false;
+    in property <bool> album-saved: false;
+    in property <bool> album-show-artist-column: false;
+    in property <[TrackRowData]> album-tracks;
+
+    // Artist detail state
+    in property <string> artist-status: "loading";
+    in property <string> artist-id: "";
+    in property <string> artist-name: "";
+    in property <image> artist-avatar;
+    in property <bool> artist-has-avatar: false;
+    in property <bool> artist-starred: false;
+    in property <string> artist-summary-line: "";
+    in property <[string]> artist-genres;
+    in property <[ArtistTabData]> artist-tabs;
+    in property <bool> artist-remixed-active: false;
+    in property <bool> artist-show-card-kind: false;
+    in property <[ArtistSectionData]> artist-sections;
+    in property <[TrackRowData]> artist-remix-tracks;
+
     // Callbacks
     callback login-submit();
     callback sign-out();
@@ -66,6 +113,29 @@ export component MainWindow inherits Window {
     callback toggle-settings();
     callback close-popup();
     callback popup-play-next();
+
+    callback grid-viewport-width-changed(length);
+    callback retry-view();
+    callback open-album(string);
+    callback play-album(string);
+    callback enqueue-album(string);
+    callback open-artist(string);
+    callback album-context-menu(string, length, length);
+    callback album-play();
+    callback album-shuffle();
+    callback album-enqueue();
+    callback album-toggle-fav();
+    callback album-play-track(int);
+    callback album-enqueue-track(int);
+    callback album-track-context-menu(int, length, length);
+    callback toggle-track-fav(string, string);
+    callback artist-select-tab(string);
+    callback artist-play();
+    callback artist-shuffle();
+    callback artist-toggle-fav();
+    callback artist-play-remix(int);
+    callback artist-enqueue-remix(int);
+    callback artist-remix-context-menu(int, length, length);
 
     public function focus-login() {
         login.focus-initial();
@@ -165,8 +235,166 @@ export component MainWindow inherits Window {
             if !root.restoring && root.signed-in: Rectangle {
                 width: 100%;
                 height: 100%;
-                Text {
-                    text: "Signed in — loading library…";
+
+                if root.active-view == "albums": AlbumsView {
+                    x: Theme.edge;
+                    width: parent.width - 2 * Theme.edge;
+                    height: 100%;
+                    status: root.albums-status;
+                    loading-progress: root.albums-loading-progress;
+                    loading-text: root.albums-loading-text;
+                    empty-text: root.albums-empty-text;
+                    columns: root.albums-columns;
+                    rows: root.album-rows;
+                    offline-mode: root.offline-mode;
+                    viewport-width-changed(w) => {
+                        root.grid-viewport-width-changed(w);
+                    }
+                    retry => {
+                        root.retry-view();
+                    }
+                    open-album(id) => {
+                        root.open-album(id);
+                    }
+                    play-album(id) => {
+                        root.play-album(id);
+                    }
+                    enqueue-album(id) => {
+                        root.enqueue-album(id);
+                    }
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                    context-menu(id, x, y) => {
+                        root.album-context-menu(id, x, y);
+                    }
+                }
+
+                if root.active-view == "album": AlbumView {
+                    x: Theme.edge;
+                    width: parent.width - 2 * Theme.edge;
+                    height: 100%;
+                    status: root.album-status;
+                    album-id: root.album-id;
+                    album-title: root.album-title;
+                    credits: root.album-credits;
+                    release-label: root.album-release-label;
+                    release-kind: root.album-release-kind;
+                    is-remix: root.album-is-remix;
+                    release-lines: root.album-release-lines;
+                    summary-line: root.album-summary-line;
+                    genres: root.album-genres;
+                    cover: root.album-cover;
+                    wash-image: root.album-wash;
+                    has-wash: root.album-has-wash;
+                    starred: root.album-starred;
+                    saved: root.album-saved;
+                    offline-mode: root.offline-mode;
+                    show-artist-column: root.album-show-artist-column;
+                    tracks: root.album-tracks;
+                    retry => {
+                        root.retry-view();
+                    }
+                    play => {
+                        root.album-play();
+                    }
+                    shuffle => {
+                        root.album-shuffle();
+                    }
+                    enqueue => {
+                        root.album-enqueue();
+                    }
+                    toggle-fav => {
+                        root.album-toggle-fav();
+                    }
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                    play-track(i) => {
+                        root.album-play-track(i);
+                    }
+                    enqueue-track(i) => {
+                        root.album-enqueue-track(i);
+                    }
+                    toggle-track-fav(sid, aid) => {
+                        root.toggle-track-fav(sid, aid);
+                    }
+                    album-context-menu(x, y) => {
+                        root.album-context-menu(root.album-id, x, y);
+                    }
+                    track-context-menu(i, x, y) => {
+                        root.album-track-context-menu(i, x, y);
+                    }
+                }
+
+                if root.active-view == "artist": ArtistView {
+                    x: Theme.edge;
+                    width: parent.width - 2 * Theme.edge;
+                    height: 100%;
+                    status: root.artist-status;
+                    artist-id: root.artist-id;
+                    artist-name: root.artist-name;
+                    avatar: root.artist-avatar;
+                    has-avatar: root.artist-has-avatar;
+                    starred: root.artist-starred;
+                    summary-line: root.artist-summary-line;
+                    genres: root.artist-genres;
+                    tabs: root.artist-tabs;
+                    remixed-active: root.artist-remixed-active;
+                    show-card-kind: root.artist-show-card-kind;
+                    columns: root.albums-columns;
+                    sections: root.artist-sections;
+                    remix-tracks: root.artist-remix-tracks;
+                    offline-mode: root.offline-mode;
+                    viewport-width-changed(w) => {
+                        root.grid-viewport-width-changed(w);
+                    }
+                    retry => {
+                        root.retry-view();
+                    }
+                    toggle-fav => {
+                        root.artist-toggle-fav();
+                    }
+                    play => {
+                        root.artist-play();
+                    }
+                    shuffle => {
+                        root.artist-shuffle();
+                    }
+                    select-tab(key) => {
+                        root.artist-select-tab(key);
+                    }
+                    open-album(id) => {
+                        root.open-album(id);
+                    }
+                    play-album(id) => {
+                        root.play-album(id);
+                    }
+                    enqueue-album(id) => {
+                        root.enqueue-album(id);
+                    }
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                    album-context-menu(id, x, y) => {
+                        root.album-context-menu(id, x, y);
+                    }
+                    play-remix(i) => {
+                        root.artist-play-remix(i);
+                    }
+                    enqueue-remix(i) => {
+                        root.artist-enqueue-remix(i);
+                    }
+                    toggle-track-fav(sid, aid) => {
+                        root.toggle-track-fav(sid, aid);
+                    }
+                    remix-context-menu(i, x, y) => {
+                        root.artist-remix-context-menu(i, x, y);
+                    }
+                }
+
+                if root.active-view != "albums" && root.active-view != "album" && root.active-view != "artist": Text {
+                    text: "View \"" + root.active-view + "\" coming in next phase";
                     color: Theme.muted;
                     horizontal-alignment: center;
                     vertical-alignment: center;

@@ -10,6 +10,7 @@ mod covers;
 mod favourites;
 mod icons;
 mod keys;
+mod library_ui;
 mod look;
 #[cfg(target_os = "linux")]
 mod mpris;
