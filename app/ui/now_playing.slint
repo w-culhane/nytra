@@ -1,0 +1,657 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { CreditPartData, QueueTrackData, TimelineSegmentData } from "models.slint";
+import { CoverImage, IconButton, NytraSlider } from "widgets.slint";
+import { CreditRun } from "album.slint";
+import { WindowControls } from "toolbar.slint";
+
+component UpNextRow inherits Rectangle {
+    in property <QueueTrackData> item;
+
+    callback jump(string);
+    callback open-artist(string);
+    callback context-menu(string, length, length);
+
+    height: 46px;
+    border-radius: 5px;
+    background: root.item.current ? Theme.tile : (ta.has-hover ? Theme.row-hover : transparent);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.context-menu(root.item.entry-id, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
+            }
+        }
+        clicked => {
+            root.jump(root.item.entry-id);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: stretch;
+
+        Rectangle {
+            width: 32px;
+            height: 32px;
+            y: (parent.height - self.height) / 2;
+            horizontal-stretch: 0;
+
+            CoverImage {
+                width: 100%;
+                height: 100%;
+                source: root.item.cover;
+                radius: 3px;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 1px;
+
+                Text {
+                    width: 100%;
+                    text: root.item.title;
+                    color: root.item.current ? Theme.accent : Theme.text;
+                    font-size: 13px;
+                    font-weight: root.item.current ? 600 : 400;
+                    overflow: elide;
+                }
+
+                if root.item.artist-parts.length > 0: CreditRun {
+                    parts: root.item.artist-parts;
+                    text-color: Theme.muted;
+                    font-size: 12px;
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                }
+            }
+        }
+
+        Text {
+            width: 38px;
+            horizontal-stretch: 0;
+            text: root.item.duration;
+            color: Theme.muted;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TimelineRail inherits Rectangle {
+    in property <string> label: "";
+    in property <[TimelineSegmentData]> segments;
+    in property <bool> has-left-cap: false;
+    in property <TimelineSegmentData> left-cap;
+    in property <bool> has-right-cap: false;
+    in property <TimelineSegmentData> right-cap;
+
+    callback seek-segment(int, float);
+    callback seek-cap(bool, float);
+    callback rail-width-changed(length);
+
+    out property <string> hovered-label: "";
+
+    height: 46px;
+    background: transparent;
+
+    changed width => {
+        root.rail-width-changed(root.width);
+    }
+
+    init => {
+        root.rail-width-changed(root.width);
+    }
+
+    VerticalLayout {
+        spacing: 4px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: stretch;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.hovered-label != "" ? root.hovered-label : root.label;
+                color: root.hovered-label != "" ? Theme.text : Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            height: 22px;
+            spacing: 3px;
+            alignment: stretch;
+
+            if root.has-left-cap: Rectangle {
+                width: 48px;
+                horizontal-stretch: 0;
+                border-radius: 3px;
+                background: lcap-ta.has-hover ? Theme.control : Theme.tile;
+
+                lcap-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hovered-label = self.has-hover ? (root.left-cap.title + " · " + root.left-cap.subtitle) : "";
+                    }
+                    clicked => {
+                        root.seek-cap(true, self.mouse-x / Math.max(1px, parent.width));
+                    }
+                }
+
+                Text {
+                    text: root.left-cap.badge;
+                    color: Theme.muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            for seg in root.segments: Rectangle {
+                horizontal-stretch: Math.max(0.01, seg.weight);
+                border-radius: 3px;
+                clip: true;
+                background: seg.standing == "played" ? Theme.accent.with-alpha(0.55) : Theme.tile;
+                border-width: seg-ta.has-hover ? 1px : (seg.standing == "current" ? 1px : 0px);
+                border-color: seg-ta.has-hover ? Theme.text : (seg.standing == "current" ? Theme.accent : transparent);
+
+                // Current segment progress fill
+                if seg.standing == "current": Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * Math.clamp(seg.progress, 0.0, 1.0);
+                    height: parent.height;
+                    background: Theme.accent;
+                }
+
+                seg-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hovered-label = self.has-hover ? (seg.title + (seg.subtitle != "" ? (" · " + seg.subtitle) : "")) : "";
+                    }
+                    clicked => {
+                        root.seek-segment(seg.index, self.mouse-x / Math.max(1px, parent.width));
+                    }
+                }
+            }
+
+            if root.has-right-cap: Rectangle {
+                width: 48px;
+                horizontal-stretch: 0;
+                border-radius: 3px;
+                background: rcap-ta.has-hover ? Theme.control : Theme.tile;
+
+                rcap-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.hovered-label = self.has-hover ? (root.right-cap.title + " · " + root.right-cap.subtitle) : "";
+                    }
+                    clicked => {
+                        root.seek-cap(false, self.mouse-x / Math.max(1px, parent.width));
+                    }
+                }
+
+                Text {
+                    text: root.right-cap.badge;
+                    color: Theme.muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component NowPlayingOverlay inherits Rectangle {
+    in property <string> queue-name: "Queue";
+    in property <string> track-title: "";
+    in property <[CreditPartData]> artist-parts;
+    in property <string> album-title: "";
+    in property <string> album-id: "";
+    in property <string> song-id: "";
+    in property <image> cover;
+    in property <image> wash-image;
+    in property <bool> has-wash: false;
+    in property <color> halo-color: Theme.accent;
+    in property <bool> starred: false;
+    in property <bool> playing: false;
+    in property <bool> has-next: false;
+    in property <bool> shuffle: false;
+    in property <string> repeat-mode: "off";
+    in-out property <float> seek-secs: 0.0;
+    in property <float> duration-secs: 0.0;
+    in property <string> elapsed-text: "0:00";
+    in property <string> duration-text: "0:00";
+    in-out property <float> volume: 1.0;
+    in property <bool> muted: false;
+    in property <[QueueTrackData]> up-next;
+    in property <string> timeline-label: "";
+    in property <[TimelineSegmentData]> timeline-segments;
+    in property <bool> timeline-has-left-cap: false;
+    in property <TimelineSegmentData> timeline-left-cap;
+    in property <bool> timeline-has-right-cap: false;
+    in property <TimelineSegmentData> timeline-right-cap;
+
+    callback close-overlay();
+    callback open-album(string);
+    callback open-artist(string);
+    callback toggle-fav();
+    callback toggle-pause();
+    callback prev-track();
+    callback next-track();
+    callback stop-playback();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback seek-preview(float);
+    callback seek-commit(float);
+    callback seek-scrolled(float);
+    callback toggle-mute();
+    callback volume-changed(float);
+    callback volume-scrolled(float);
+    callback jump-entry(string);
+    callback queue-context-menu(string, length, length);
+    callback timeline-width-changed(length);
+    callback timeline-seek-segment(int, float);
+    callback timeline-seek-cap(bool, float);
+
+    background: Theme.bg;
+    clip: true;
+
+    // Consume background clicks cleanly
+    TouchArea { }
+
+    if root.has-wash: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.wash-image;
+        image-fit: ImageFit.cover;
+        opacity: Theme.dark ? 0.65 : 0.45;
+    }
+
+    VerticalLayout {
+        padding-left: Theme.edge;
+        padding-right: Theme.edge;
+        padding-top: 10px;
+        padding-bottom: 18px;
+        spacing: 12px;
+
+        // Top chrome bar
+        HorizontalLayout {
+            height: 36px;
+            alignment: stretch;
+            spacing: 10px;
+
+            IconButton {
+                icon: Icons.chevron-down;
+                flat: true;
+                clicked => {
+                    root.close-overlay();
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.queue-name;
+                color: Theme.muted;
+                font-size: 14px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            WindowControls { }
+        }
+
+        // Main center area: artwork + controls on left, Up Next on right
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 32px;
+            padding-left: 16px;
+            padding-right: 16px;
+
+            Rectangle {
+                horizontal-stretch: 2;
+
+                property <length> art-size: Math.min(360px, Math.max(200px, root.height - 340px));
+
+                VerticalLayout {
+                    width: Math.min(680px, parent.width);
+                    height: self.preferred-height;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    spacing: 16px;
+
+                    // Cover art with soft layered halo
+                    HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: art-size + 32px;
+                            height: art-size + 32px;
+                            background: transparent;
+
+                            Rectangle {
+                                width: art-size + 32px;
+                                height: art-size + 32px;
+                                border-radius: 20px;
+                                background: root.halo-color.with-alpha(Theme.dark ? 0.22 : 0.16);
+                            }
+
+                            Rectangle {
+                                x: 8px;
+                                y: 8px;
+                                width: art-size + 16px;
+                                height: art-size + 16px;
+                                border-radius: 14px;
+                                background: root.halo-color.with-alpha(Theme.dark ? 0.30 : 0.22);
+                            }
+
+                            CoverImage {
+                                x: 16px;
+                                y: 16px;
+                                width: art-size;
+                                height: art-size;
+                                source: root.cover;
+                                radius: 8px;
+                            }
+                        }
+                    }
+
+                    // Title + artist + album + favourite
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.track-title != "" ? root.track-title : "Nothing playing";
+                                color: Theme.text;
+                                font-size: 22px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            if root.song-id != "": IconButton {
+                                icon: root.starred ? Icons.heart-filled : Icons.heart;
+                                flat: true;
+                                use-active-color: root.starred;
+                                active-color: Theme.accent;
+                                clicked => {
+                                    root.toggle-fav();
+                                }
+                            }
+                        }
+
+                        if root.artist-parts.length > 0: HorizontalLayout {
+                            alignment: center;
+                            CreditRun {
+                                parts: root.artist-parts;
+                                text-color: Theme.muted;
+                                font-size: 16px;
+                                open-artist(id) => {
+                                    root.close-overlay();
+                                    root.open-artist(id);
+                                }
+                            }
+                        }
+
+                        if root.album-title != "": HorizontalLayout {
+                            alignment: center;
+                            TouchArea {
+                                enabled: root.album-id != "";
+                                mouse-cursor: root.album-id != "" ? pointer : default;
+                                clicked => {
+                                    if root.album-id != "" {
+                                        root.close-overlay();
+                                        root.open-album(root.album-id);
+                                    }
+                                }
+
+                                Text {
+                                    text: root.album-title;
+                                    color: parent.has-hover && root.album-id != "" ? Theme.text : Theme.muted;
+                                    font-size: 14px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    // Controls + seek bar
+                    VerticalLayout {
+                        spacing: 8px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+
+                        IconButton {
+                            icon: Icons.shuffle;
+                            flat: true;
+                            toggle: true;
+                            pressed: root.shuffle;
+                            use-active-color: root.shuffle;
+                            active-color: Theme.accent;
+                            clicked => {
+                                root.toggle-shuffle();
+                            }
+                        }
+
+                        IconButton {
+                            icon: Icons.skip-back;
+                            flat: true;
+                            clicked => {
+                                root.prev-track();
+                            }
+                        }
+
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            background: pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+
+                            pp-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.toggle-pause();
+                                }
+                            }
+
+                            Image {
+                                width: 20px;
+                                height: 20px;
+                                x: root.playing ? 12px : 13px;
+                                y: 12px;
+                                source: root.playing ? Icons.pause : Icons.play-filled;
+                                colorize: Theme.on-accent;
+                            }
+                        }
+
+                        IconButton {
+                            icon: Icons.stop-filled;
+                            flat: true;
+                            icon-size: 14px;
+                            clicked => {
+                                root.stop-playback();
+                            }
+                        }
+
+                        IconButton {
+                            icon: Icons.skip-forward;
+                            flat: true;
+                            enabled: root.has-next;
+                            clicked => {
+                                root.next-track();
+                            }
+                        }
+
+                        IconButton {
+                            icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                            flat: true;
+                            toggle: true;
+                            pressed: root.repeat-mode != "off";
+                            use-active-color: root.repeat-mode != "off";
+                            active-color: Theme.accent;
+                            clicked => {
+                                root.cycle-repeat();
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        Text {
+                            width: 44px;
+                            text: root.elapsed-text;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+
+                        NytraSlider {
+                            horizontal-stretch: 1;
+                            minimum: 0.0;
+                            maximum: Math.max(1.0, root.duration-secs);
+                            value <=> root.seek-secs;
+                            enabled: root.duration-secs > 0.0;
+                            moved(v) => {
+                                root.seek-preview(v);
+                            }
+                            committed(v) => {
+                                root.seek-commit(v);
+                            }
+                            scrolled(dy) => {
+                                root.seek-scrolled(dy);
+                            }
+                        }
+
+                        Text {
+                            width: 44px;
+                            text: root.duration-text;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: left;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+
+                        IconButton {
+                            icon: (root.muted || root.volume <= 0.001) ? Icons.muted : Icons.volume;
+                            flat: true;
+                            clicked => {
+                                root.toggle-mute();
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            width: 120px;
+                            NytraSlider {
+                                width: 100%;
+                                minimum: 0.0;
+                                maximum: 1.0;
+                                value <=> root.volume;
+                                fill-color: root.muted ? Theme.muted : Theme.accent;
+                                moved(v) => {
+                                    root.volume-changed(v);
+                                }
+                                committed(v) => {
+                                    root.volume-changed(v);
+                                }
+                                scrolled(dy) => {
+                                    root.volume-scrolled(dy);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                    // Contextual timeline
+                    if root.timeline-segments.length > 0: TimelineRail {
+                        label: root.timeline-label;
+                        segments: root.timeline-segments;
+                        has-left-cap: root.timeline-has-left-cap;
+                        left-cap: root.timeline-left-cap;
+                        has-right-cap: root.timeline-has-right-cap;
+                        right-cap: root.timeline-right-cap;
+                        rail-width-changed(w) => {
+                            root.timeline-width-changed(w);
+                        }
+                        seek-segment(idx, f) => {
+                            root.timeline-seek-segment(idx, f);
+                        }
+                        seek-cap(is-left, f) => {
+                            root.timeline-seek-cap(is-left, f);
+                        }
+                    }
+                }
+            }
+
+            // Up Next column
+            if root.width > 880px && root.up-next.length > 0: Rectangle {
+                horizontal-stretch: 0;
+                width: 340px;
+                border-radius: 8px;
+                background: Theme.panel.with-alpha(0.75);
+                border-width: 1px;
+                border-color: Theme.border.with-alpha(0.6);
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Queue (" + root.up-next.length + ")";
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+
+                        for item in root.up-next: UpNextRow {
+                            item: item;
+                            jump(id) => {
+                                root.jump-entry(id);
+                            }
+                            open-artist(id) => {
+                                root.close-overlay();
+                                root.open-artist(id);
+                            }
+                            context-menu(id, x, y) => {
+                                root.queue-context-menu(id, x, y);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

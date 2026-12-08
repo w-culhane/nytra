@@ -90,3 +90,34 @@ export struct MenuDestItem {
     label: string,
     enabled: bool,
 }
+
+export struct PlaylistCardData {
+    key: string,
+    id: string,
+    name: string,
+    meta: string,
+    comment: string,
+    cover: image,
+    is-favourites: bool,
+    can-edit: bool,
+    selected: bool,
+}
+
+export struct TimelineSegmentData {
+    index: int,
+    title: string,
+    subtitle: string,
+    badge: string,
+    standing: string, // "played" | "current" | "upcoming"
+    is-ellipsis: bool,
+    is-album: bool,
+    group-start: bool,
+    weight: float,
+    progress: float,
+}
+
+export struct ActiveDownloadData {
+    title: string,
+    detail: string,
+    progress: float,
+}

@@ -14,15 +14,21 @@ use subsonic::{Client, Credentials};
 
 use crate::artist::{self, Filter};
 use crate::catalog::{self, Catalog, Sort};
+use crate::config::{self, KBPS_CHOICES, REPLAY_GAIN_MODES};
 use crate::covers::CoverCache;
 use crate::library_ui::{
     self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStatus,
 };
-use crate::offline::{self, Offline};
+use crate::now_playing_ui;
+use crate::offline::{self, Offline, SyncTrigger};
 use crate::playback_ui::{self, ContextMenuState, PlaybackUiState};
+use crate::playlists::{self, PlaylistDialog, PlaylistId};
+use crate::playlists_ui::{self, PlaylistDialogState, PlaylistPageState};
 use crate::queue::{self, Dest, Menu, MenuSubmenu, Target};
 use crate::settings::SyncPhase;
+use crate::settings_ui;
 use crate::state::{LoginForm, Popup, Shared, View, dirty};
+use crate::timeline::Timeline;
 use crate::{MainWindow, Theme, WindowActions, fmt_duration, go_back, navigate, queues};
 
 thread_local! {
@@ -64,6 +70,16 @@ pub struct Controller {
     pub album_page: Option<AlbumPageState>,
     pub artist_page: Option<ArtistPageState>,
     pub playback_ui: PlaybackUiState,
+
+    pub playlist_query: String,
+    pub selected_playlist_key: Option<String>,
+    pub playlist_page: Option<PlaylistPageState>,
+    pub playlist_dialog: Option<PlaylistDialogState>,
+    pub now_playing_open: bool,
+    pub timeline_width_px: f32,
+    pub last_timeline: Option<Timeline>,
+    pub confirm_remove_downloads: bool,
+    pub cover_cache_bytes: Option<u64>,
 }
 
 impl Controller {
@@ -94,6 +110,15 @@ impl Controller {
             album_page: None,
             artist_page: None,
             playback_ui: PlaybackUiState::default(),
+            playlist_query: String::new(),
+            selected_playlist_key: None,
+            playlist_page: None,
+            playlist_dialog: None,
+            now_playing_open: false,
+            timeline_width_px: 680.0,
+            last_timeline: None,
+            confirm_remove_downloads: false,
+            cover_cache_bytes: None,
         }));
 
         UI_CTRL.with(|cell| {
@@ -248,9 +273,16 @@ impl Controller {
 
         let c = Rc::clone(ctrl);
         app.on_search_edited(move |q| {
-            let ctrl = c.borrow();
-            if ctrl.view == View::Albums {
-                ctrl.shared.update_library(|lib| lib.query = q.into());
+            let mut ctrl = c.borrow_mut();
+            match ctrl.view {
+                View::Albums => {
+                    ctrl.shared.update_library(|lib| lib.query = q.into());
+                }
+                View::Playlists => {
+                    ctrl.playlist_query = q.into();
+                    ctrl.sync_current_library_view();
+                }
+                _ => {}
             }
         });
 
@@ -505,8 +537,11 @@ impl Controller {
 
         // ---- Phase 4: Player Bar, Queue Panel & Context Menu ----
 
-        app.on_player_open_now_playing(|| {
-            tracing::debug!("Now Playing overlay pending Phase 5");
+        let c = Rc::clone(ctrl);
+        app.on_player_open_now_playing(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.now_playing_open = !ctrl.now_playing_open;
+            ctrl.sync_now_playing_ui();
         });
 
         let c = Rc::clone(ctrl);
@@ -747,12 +782,22 @@ impl Controller {
         let c = Rc::clone(ctrl);
         app.on_context_menu_new_playlist(move || {
             let mut ctrl = c.borrow_mut();
+            let gen_id = ctrl.shared.generation();
             if let Some(ctx) = ctrl.playback_ui.context_menu.take() {
                 playback_ui::create_playlist_with_target(
                     Arc::clone(&ctrl.shared),
                     ctx.menu.target,
                     move |dlg| {
-                        tracing::debug!(?dlg, "new playlist dialog pending Phase 5");
+                        post_to_ui(move |ctrl| {
+                            if ctrl.shared.generation() != gen_id {
+                                return;
+                            }
+                            ctrl.playlist_dialog = Some(PlaylistDialogState {
+                                dialog: dlg,
+                                busy: false,
+                            });
+                            ctrl.sync_playlist_dialog_ui();
+                        });
                     },
                 );
             }
@@ -796,6 +841,436 @@ impl Controller {
                 crate::favourites::toggle(&ctrl.shared, kind, id, album_id);
             }
             ctrl.sync_context_menu_ui();
+        });
+
+        // ---- Phase 5: Playlists, Now Playing Overlay & Settings ----
+
+        let c = Rc::clone(ctrl);
+        app.on_playlists_create(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.playlist_dialog = Some(PlaylistDialogState {
+                dialog: PlaylistDialog::Create {
+                    song_ids: Vec::new(),
+                    suggested_name: String::new(),
+                    open_after: true,
+                },
+                busy: false,
+            });
+            ctrl.sync_playlist_dialog_ui();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_open_playlist(move |key| {
+            if let Some(id) = PlaylistId::from_dom_key(key.as_str()) {
+                c.borrow_mut().navigate_to(View::Playlist(id));
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_play_playlist(move |key| {
+            let ctrl = c.borrow();
+            let name = ctrl.playlist_name_for_key(key.as_str());
+            playlists_ui::play_playlist_by_key(
+                Arc::clone(&ctrl.shared),
+                key.as_str(),
+                name,
+                false,
+                0,
+            );
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_enqueue_playlist(move |key| {
+            let ctrl = c.borrow();
+            if let (Some(id), Some(client)) =
+                (PlaylistId::from_dom_key(key.as_str()), ctrl.shared.client())
+            {
+                let name = ctrl.playlist_name_for_key(key.as_str());
+                queue::enqueue(
+                    Arc::clone(&ctrl.shared),
+                    client,
+                    Target::Playlist { id, name },
+                );
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_edit_playlist(move |id| {
+            c.borrow_mut().open_edit_playlist_dialog(id.as_str());
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_delete_playlist(move |id| {
+            c.borrow_mut().open_delete_playlist_dialog(id.as_str());
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_context_menu(move |key, x, y| {
+            c.borrow_mut()
+                .open_playlist_context_menu(key.as_str(), x, y);
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_play(move || {
+            c.borrow().play_loaded_playlist(0, Some(false));
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_shuffle(move || {
+            c.borrow().play_loaded_playlist(0, Some(true));
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_enqueue(move || {
+            c.borrow().enqueue_loaded_playlist();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_edit_current(move || {
+            let mut ctrl = c.borrow_mut();
+            if let View::Playlist(PlaylistId::Server(id)) = ctrl.view.clone() {
+                ctrl.open_edit_playlist_dialog(&id);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_delete_current(move || {
+            let mut ctrl = c.borrow_mut();
+            if let View::Playlist(PlaylistId::Server(id)) = ctrl.view.clone() {
+                ctrl.open_delete_playlist_dialog(&id);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_play_track(move |idx| {
+            if idx >= 0 {
+                c.borrow().play_loaded_playlist(idx as usize, None);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_enqueue_track(move |idx| {
+            if idx >= 0 {
+                c.borrow().enqueue_loaded_playlist_track(idx as usize);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_move_track_up(move |idx| {
+            if idx > 0 {
+                c.borrow_mut()
+                    .move_loaded_playlist_track(idx as usize, idx as usize - 1);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_move_track_down(move |idx| {
+            if idx >= 0 {
+                c.borrow_mut()
+                    .move_loaded_playlist_track(idx as usize, idx as usize + 1);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_remove_track(move |idx| {
+            if idx >= 0 {
+                c.borrow_mut().remove_loaded_playlist_track(idx as usize);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_track_context_menu(move |idx, x, y| {
+            if idx >= 0 {
+                c.borrow_mut()
+                    .open_playlist_track_context_menu(idx as usize, x, y);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_dialog_dismiss(move || {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.playlist_dialog.as_ref().is_some_and(|d| !d.busy) {
+                ctrl.playlist_dialog = None;
+                ctrl.sync_playlist_dialog_ui();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_dialog_create(move |name| {
+            let mut ctrl = c.borrow_mut();
+            let shared = Arc::clone(&ctrl.shared);
+            let Some(state) = ctrl.playlist_dialog.as_mut() else {
+                return;
+            };
+            if state.busy {
+                return;
+            }
+            if let PlaylistDialog::Create {
+                song_ids,
+                open_after,
+                ..
+            } = state.dialog.clone()
+            {
+                state.busy = true;
+                ctrl.sync_playlist_dialog_ui();
+                playlists_ui::submit_create_playlist(shared, name.into(), song_ids, open_after);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_dialog_edit(move |name, comment, public| {
+            let mut ctrl = c.borrow_mut();
+            let shared = Arc::clone(&ctrl.shared);
+            let Some(state) = ctrl.playlist_dialog.as_mut() else {
+                return;
+            };
+            if state.busy {
+                return;
+            }
+            if let PlaylistDialog::Edit { id, .. } = state.dialog.clone() {
+                state.busy = true;
+                ctrl.sync_playlist_dialog_ui();
+                playlists_ui::submit_edit_playlist(shared, id, name.into(), comment.into(), public);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_playlist_dialog_delete(move || {
+            let mut ctrl = c.borrow_mut();
+            let shared = Arc::clone(&ctrl.shared);
+            let Some(state) = ctrl.playlist_dialog.as_mut() else {
+                return;
+            };
+            if state.busy {
+                return;
+            }
+            if let PlaylistDialog::Delete { id, name } = state.dialog.clone() {
+                state.busy = true;
+                ctrl.sync_playlist_dialog_ui();
+                playlists_ui::submit_delete_playlist(shared, id, name);
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_np_close(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.now_playing_open = false;
+            ctrl.sync_now_playing_ui();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_np_timeline_width_changed(move |w| {
+            let mut ctrl = c.borrow_mut();
+            if (ctrl.timeline_width_px - w).abs() > 2.0 {
+                ctrl.timeline_width_px = w;
+                ctrl.sync_now_playing_ui();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_np_timeline_seek_segment(move |idx, frac| {
+            let ctrl = c.borrow();
+            if let Some(tl) = &ctrl.last_timeline
+                && let Some(seg) = tl.segments.get(idx as usize)
+                && let Some((id, position)) = seg.seek_at(frac as f64)
+            {
+                playback_ui::send_queue_command(&ctrl.shared, Command::JumpTo { id, position });
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_np_timeline_seek_cap(move |is_left, frac| {
+            let ctrl = c.borrow();
+            if let Some(tl) = &ctrl.last_timeline {
+                let cap = if is_left {
+                    tl.left_cap.as_ref()
+                } else {
+                    tl.right_cap.as_ref()
+                };
+                if let Some(seg) = cap
+                    && let Some((id, position)) = seg.seek_at(frac as f64)
+                {
+                    playback_ui::send_queue_command(&ctrl.shared, Command::JumpTo { id, position });
+                }
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_set_replay_gain_mode(move |idx| {
+            let ctrl = c.borrow();
+            if let Some(&mode) = REPLAY_GAIN_MODES.get(idx as usize) {
+                let mut cfg = config::playback();
+                cfg.replay_gain = mode;
+                if let Err(e) = config::set_playback(cfg) {
+                    ctrl.shared.show_popup(Popup {
+                        title: "Couldn't save setting".into(),
+                        detail: e.to_string(),
+                        playback: false,
+                    });
+                } else if let Some(player) = ctrl.shared.player() {
+                    player.send(Command::SetReplayGain(cfg.replay_gain_config()));
+                }
+                ctrl.sync_current_library_view();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_set_preamp_db(move |db| {
+            let ctrl = c.borrow();
+            let mut cfg = config::playback();
+            cfg.replay_gain_preamp_db = db;
+            let _ = config::set_playback(cfg);
+            if let Some(player) = ctrl.shared.player() {
+                player.send(Command::SetReplayGain(cfg.replay_gain_config()));
+            }
+            if let Some(app) = ctrl.window.upgrade() {
+                app.set_settings_preamp_label(settings_ui::format_preamp_db(db).into());
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_set_prevent_clipping(move |on| {
+            let ctrl = c.borrow();
+            let mut cfg = config::playback();
+            cfg.replay_gain_prevent_clipping = on;
+            if let Err(e) = config::set_playback(cfg) {
+                ctrl.shared.show_popup(Popup {
+                    title: "Couldn't save setting".into(),
+                    detail: e.to_string(),
+                    playback: false,
+                });
+            } else if let Some(player) = ctrl.shared.player() {
+                player.send(Command::SetReplayGain(cfg.replay_gain_config()));
+            }
+            ctrl.sync_current_library_view();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_start_sync(move || {
+            let ctrl = c.borrow();
+            if let Some(client) = ctrl.shared.client() {
+                let shared = Arc::clone(&ctrl.shared);
+                crate::runtime::spawn(offline::run_sync(shared, client, SyncTrigger::Manual));
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_set_auto_sync(move |on| {
+            let ctrl = c.borrow();
+            let mut cfg = config::offline();
+            cfg.auto_sync = on;
+            if let Err(e) = config::set_offline(cfg) {
+                ctrl.shared.show_popup(Popup {
+                    title: "Couldn't save setting".into(),
+                    detail: e.to_string(),
+                    playback: false,
+                });
+            }
+            ctrl.sync_current_library_view();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_set_kbps(move |idx| {
+            let ctrl = c.borrow();
+            if let Some(&kbps) = KBPS_CHOICES.get(idx as usize) {
+                let mut cfg = config::offline();
+                cfg.kbps = kbps;
+                if let Err(e) = config::set_offline(cfg) {
+                    ctrl.shared.show_popup(Popup {
+                        title: "Couldn't save setting".into(),
+                        detail: e.to_string(),
+                        playback: false,
+                    });
+                }
+                ctrl.sync_current_library_view();
+            }
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_request_remove_downloads(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.confirm_remove_downloads = true;
+            ctrl.sync_current_library_view();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_cancel_remove_downloads(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.confirm_remove_downloads = false;
+            ctrl.sync_current_library_view();
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_confirm_remove_downloads_now(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.confirm_remove_downloads = false;
+            let shared = Arc::clone(&ctrl.shared);
+            let offline = shared.offline();
+            let Some(store) = offline.0 else {
+                return;
+            };
+            ctrl.sync_current_library_view();
+            crate::runtime::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || store.remove_downloads()).await;
+                match res {
+                    Ok(Ok(())) => {
+                        offline::refresh_saved(&shared).await;
+                        offline::refresh_usage_now(&shared).await;
+                        shared.show_toast("Downloads removed");
+                    }
+                    Ok(Err(e)) => shared.show_popup(Popup {
+                        title: "Couldn't remove downloads".into(),
+                        detail: e.to_string(),
+                        playback: false,
+                    }),
+                    Err(e) => tracing::warn!("remove downloads: {e}"),
+                }
+            });
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_clear_cover_cache(move || {
+            let ctrl = c.borrow();
+            let shared = Arc::clone(&ctrl.shared);
+            let covers = Arc::clone(&ctrl.covers);
+            let gen_id = shared.generation();
+            let offline = shared.offline();
+            let Some(store) = offline.0 else {
+                return;
+            };
+            crate::runtime::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || store.trim_cover_cache(0)).await;
+                match res {
+                    Ok(Ok(())) => {
+                        covers.clear();
+                        shared.notify(crate::state::dirty::COVERS);
+                        shared.show_toast("Cover cache cleared");
+                        post_to_ui(move |ctrl| {
+                            if ctrl.shared.generation() == gen_id {
+                                ctrl.cover_cache_bytes = Some(0);
+                                ctrl.sync_current_library_view();
+                            }
+                        });
+                    }
+                    Ok(Err(e)) => shared.show_popup(Popup {
+                        title: "Couldn't clear cover cache".into(),
+                        detail: e.to_string(),
+                        playback: false,
+                    }),
+                    Err(e) => tracing::warn!("clear cover cache: {e}"),
+                }
+            });
+        });
+
+        let c = Rc::clone(ctrl);
+        app.on_settings_retry_favourites_sync(move || {
+            let ctrl = c.borrow();
+            if let Some(client) = ctrl.shared.client() {
+                let shared = Arc::clone(&ctrl.shared);
+                crate::runtime::spawn(async move {
+                    crate::favourites::send(&shared, client).await;
+                });
+            }
         });
     }
 
@@ -907,18 +1382,27 @@ impl Controller {
         if bits
             & (dirty::CATALOG
                 | dirty::FAVOURITES
+                | dirty::PLAYLISTS
                 | dirty::SYNC
                 | dirty::SERVER
                 | dirty::PLAYER
                 | dirty::LOOK)
             != 0
         {
-            self.sync_current_library_view();
+            if bits & dirty::PLAYLISTS != 0
+                && let View::Playlist(id) = self.view.clone()
+            {
+                self.start_playlist_load(id);
+            } else {
+                self.sync_current_library_view();
+            }
         } else if bits & dirty::COVERS != 0 {
             match &self.view {
                 View::Albums => self.album_grid.notify_loaded_covers(),
-                View::Album(_) | View::Artist(_) => self.sync_current_library_view(),
-                _ => {}
+                View::Album(_) | View::Artist(_) | View::Playlists | View::Playlist(_) => {
+                    self.sync_current_library_view()
+                }
+                View::Settings => {}
             }
         }
         if bits & dirty::POPUP != 0 {
@@ -929,11 +1413,16 @@ impl Controller {
         {
             playback_ui::sync_toast(&app, &self.shared);
         }
-        if bits & (dirty::PLAYER | dirty::POSITION | dirty::FAVOURITES | dirty::COVERS) != 0
+        if bits
+            & (dirty::PLAYER | dirty::POSITION | dirty::FAVOURITES | dirty::COVERS | dirty::LOOK)
+            != 0
             && let Some(app) = self.window.upgrade()
         {
             playback_ui::sync_player_bar(&app, &self.shared, &self.covers, &mut self.playback_ui);
             playback_ui::sync_queue_panel(&app, &self.shared, &self.covers, &self.playback_ui);
+            if self.now_playing_open {
+                self.sync_now_playing_ui();
+            }
         }
         if bits & (dirty::FAVOURITES | dirty::PLAYLISTS | dirty::PLAYER) != 0
             && self.playback_ui.context_menu.is_some()
@@ -980,10 +1469,20 @@ impl Controller {
             self.history.clear();
             self.album_page = None;
             self.artist_page = None;
+            self.playlist_page = None;
+            self.playlist_dialog = None;
+            self.playlist_query.clear();
+            self.selected_playlist_key = None;
+            self.now_playing_open = false;
+            self.last_timeline = None;
+            self.confirm_remove_downloads = false;
+            self.cover_cache_bytes = None;
             self.remixers = None;
             self.remixers_gen = None;
             self.playback_ui = PlaybackUiState::default();
             self.sync_context_menu_ui();
+            self.sync_playlist_dialog_ui();
+            self.sync_now_playing_ui();
             self.covers.clear();
             let form = self.shared.form();
             app.set_login_server(form.server.into());
@@ -1080,7 +1579,7 @@ impl Controller {
         self.mpris_art_id = None;
     }
 
-    fn navigate_to(&mut self, to: View) {
+    pub(crate) fn navigate_to(&mut self, to: View) {
         let mut cur = self.view.clone();
         navigate(&mut self.history, &mut cur, to);
         self.view = cur;
@@ -1108,7 +1607,22 @@ impl Controller {
                     self.start_artist_load(id.clone());
                 }
             }
-            _ => {}
+            View::Playlists => {
+                if self.shared.playlists().is_none() {
+                    self.refresh_playlists_list();
+                }
+            }
+            View::Playlist(id) => {
+                let need = self.playlist_page.as_ref().is_none_or(|p| &p.id != id);
+                if need {
+                    self.start_playlist_load(id.clone());
+                }
+            }
+            View::Settings => {
+                offline::refresh_usage(Arc::clone(&self.shared));
+                self.refresh_cover_cache_bytes();
+            }
+            View::Albums => {}
         }
     }
 
@@ -1122,7 +1636,9 @@ impl Controller {
             }
             View::Album(id) => self.start_album_load(id),
             View::Artist(id) => self.start_artist_load(id),
-            _ => {}
+            View::Playlists => self.refresh_playlists_list(),
+            View::Playlist(id) => self.start_playlist_load(id),
+            View::Settings => {}
         }
     }
 
@@ -1250,7 +1766,24 @@ impl Controller {
                     );
                 }
             }
-            _ => {}
+            View::Playlists => playlists_ui::sync_playlists_view(
+                &app,
+                &self.shared,
+                &self.covers,
+                &self.playlist_query,
+                self.selected_playlist_key.as_deref(),
+            ),
+            View::Playlist(id) => {
+                if let Some(page) = self.playlist_page.as_ref().filter(|p| &p.id == id) {
+                    playlists_ui::sync_playlist_detail_view(&app, &self.shared, &self.covers, page);
+                }
+            }
+            View::Settings => settings_ui::sync_settings_view(
+                &app,
+                &self.shared,
+                self.confirm_remove_downloads,
+                self.cover_cache_bytes,
+            ),
         }
     }
 
@@ -1670,6 +2203,317 @@ impl Controller {
         }
     }
 
+    pub(crate) fn sync_playlist_dialog_ui(&self) {
+        if let Some(app) = self.window.upgrade() {
+            playlists_ui::sync_playlist_dialog(&app, self.playlist_dialog.as_ref());
+        }
+    }
+
+    fn sync_now_playing_ui(&mut self) {
+        if let Some(app) = self.window.upgrade() {
+            app.set_np_open(self.now_playing_open);
+            self.last_timeline = now_playing_ui::sync_now_playing_overlay(
+                &app,
+                &self.shared,
+                &self.covers,
+                &self.playback_ui,
+                self.timeline_width_px,
+                self.now_playing_open,
+            );
+        }
+    }
+
+    fn refresh_playlists_list(&self) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        let gen_id = shared.generation();
+        crate::runtime::spawn(async move {
+            if let Ok(list) =
+                offline::load_playlists(&client, &shared.offline(), Some(&shared)).await
+                && shared.generation() == gen_id
+            {
+                shared.set_playlists(Some(list));
+            }
+        });
+    }
+
+    fn refresh_cover_cache_bytes(&self) {
+        let offline = self.shared.offline();
+        let Some(store) = offline.0 else {
+            return;
+        };
+        let gen_id = self.shared.generation();
+        crate::runtime::spawn(async move {
+            if let Ok(bytes) = tokio::task::spawn_blocking(move || store.cover_cache_bytes()).await
+            {
+                post_to_ui(move |ctrl| {
+                    if ctrl.shared.generation() == gen_id {
+                        ctrl.cover_cache_bytes = Some(bytes);
+                        if ctrl.view == View::Settings {
+                            ctrl.sync_current_library_view();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn start_playlist_load(&mut self, id: PlaylistId) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        self.view_req_seq += 1;
+        let seq = self.view_req_seq;
+        let gen_id = self.shared.generation();
+        self.playlist_page = Some(PlaylistPageState {
+            id: id.clone(),
+            req_seq: seq,
+            status: PageStatus::Loading,
+            selected_track: None,
+        });
+        let shared = Arc::clone(&self.shared);
+        crate::runtime::spawn(async move {
+            let res = playlists_ui::fetch_playlist_page(shared, client, id.clone()).await;
+            post_to_ui(move |ctrl| {
+                if ctrl.shared.generation() != gen_id {
+                    return;
+                }
+                let Some(page) = ctrl.playlist_page.as_mut() else {
+                    return;
+                };
+                if page.id != id || page.req_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Err(_) => page.status = PageStatus::Failed,
+                }
+                ctrl.sync_current_library_view();
+            });
+        });
+    }
+
+    fn playlist_name_for_key(&self, key: &str) -> String {
+        match PlaylistId::from_dom_key(key) {
+            Some(PlaylistId::Favourites) => "Favourites".into(),
+            Some(PlaylistId::Server(id)) => self
+                .shared
+                .playlists()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name)
+                .unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    fn open_edit_playlist_dialog(&mut self, id: &str) {
+        let Some(pl) = self
+            .shared
+            .playlists()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == id)
+        else {
+            return;
+        };
+        self.playlist_dialog = Some(PlaylistDialogState {
+            dialog: PlaylistDialog::Edit {
+                id: pl.id,
+                name: pl.name,
+                comment: pl.comment.unwrap_or_default(),
+                public: pl.public,
+            },
+            busy: false,
+        });
+        self.sync_playlist_dialog_ui();
+    }
+
+    fn open_delete_playlist_dialog(&mut self, id: &str) {
+        let Some(pl) = self
+            .shared
+            .playlists()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == id)
+        else {
+            return;
+        };
+        self.playlist_dialog = Some(PlaylistDialogState {
+            dialog: PlaylistDialog::Delete {
+                id: pl.id,
+                name: pl.name,
+            },
+            busy: false,
+        });
+        self.sync_playlist_dialog_ui();
+    }
+
+    fn open_playlist_context_menu(&mut self, key: &str, x: f32, y: f32) {
+        let Some(id) = PlaylistId::from_dom_key(key) else {
+            return;
+        };
+        let name = self.playlist_name_for_key(key);
+        self.playback_ui.context_menu = Some(ContextMenuState {
+            menu: Menu {
+                x: x as f64,
+                y: y as f64,
+                target: Target::Playlist { id, name },
+                submenu: None,
+            },
+            album_id: None,
+            artist_id: None,
+            fav: None,
+        });
+        self.sync_context_menu_ui();
+    }
+
+    fn play_loaded_playlist(&self, start: usize, shuffle: Option<bool>) {
+        let Some(page) = self.playlist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        queues::play(
+            &self.shared,
+            loaded.tracks.clone(),
+            start,
+            shuffle,
+            &loaded.data.playlist.name,
+            Some(page.id.queue_source()),
+        );
+    }
+
+    fn enqueue_loaded_playlist(&self) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.playlist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        queue::enqueue(
+            Arc::clone(&self.shared),
+            client,
+            Target::Tracks {
+                tracks: loaded.tracks.clone(),
+                name: loaded.data.playlist.name.clone(),
+                from: None,
+            },
+        );
+    }
+
+    fn enqueue_loaded_playlist_track(&self, idx: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.playlist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let Some(song) = loaded.data.entry.get(idx) else {
+            return;
+        };
+        queue::enqueue(
+            Arc::clone(&self.shared),
+            client,
+            playlists::track_target(&loaded.tracks, idx, song, &page.id),
+        );
+    }
+
+    fn move_loaded_playlist_track(&mut self, from: usize, to: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.playlist_page.as_mut() else {
+            return;
+        };
+        let PlaylistId::Server(pid) = page.id.clone() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &mut page.status else {
+            return;
+        };
+        if !playlists::move_entry(&mut loaded.data.entry, from, to) {
+            return;
+        }
+        playlists::move_entry(&mut loaded.files, from, to);
+        playlists::move_entry(&mut loaded.tracks, from, to);
+        let song_ids: Vec<String> = loaded.data.entry.iter().map(|s| s.id.clone()).collect();
+        self.sync_current_library_view();
+        let shared = Arc::clone(&self.shared);
+        crate::runtime::spawn_local(move || async move {
+            playlists::reorder_playlist_songs(shared, client, pid, song_ids).await;
+        });
+    }
+
+    fn remove_loaded_playlist_track(&mut self, idx: usize) {
+        let Some(client) = self.shared.client() else {
+            return;
+        };
+        let Some(page) = self.playlist_page.as_mut() else {
+            return;
+        };
+        let PlaylistId::Server(pid) = page.id.clone() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &mut page.status else {
+            return;
+        };
+        if idx >= loaded.data.entry.len() {
+            return;
+        }
+        loaded.data.entry.remove(idx);
+        if idx < loaded.files.len() {
+            loaded.files.remove(idx);
+        }
+        if idx < loaded.tracks.len() {
+            loaded.tracks.remove(idx);
+        }
+        self.sync_current_library_view();
+        let shared = Arc::clone(&self.shared);
+        crate::runtime::spawn_local(move || async move {
+            playlists::remove_playlist_song(shared, client, pid, idx).await;
+        });
+    }
+
+    fn open_playlist_track_context_menu(&mut self, idx: usize, x: f32, y: f32) {
+        let Some(page) = self.playlist_page.as_ref() else {
+            return;
+        };
+        let PageStatus::Ready(loaded) = &page.status else {
+            return;
+        };
+        let Some(song) = loaded.data.entry.get(idx) else {
+            return;
+        };
+        let artist_id = song
+            .artist_id
+            .clone()
+            .or_else(|| song.artists.first().map(|a| a.id.clone()));
+        let album_id = song.album_id.clone();
+        self.playback_ui.context_menu = Some(ContextMenuState {
+            menu: Menu {
+                x: x as f64,
+                y: y as f64,
+                target: playlists::track_target(&loaded.tracks, idx, song, &page.id),
+                submenu: None,
+            },
+            album_id: album_id.clone(),
+            artist_id,
+            fav: Some((StarKind::Song, song.id.clone(), album_id)),
+        });
+        self.sync_context_menu_ui();
+    }
+
     fn sync_view_props(&self) {
         let Some(app) = self.window.upgrade() else {
             return;
@@ -1696,6 +2540,10 @@ impl Controller {
             .unwrap_or(0) as i32;
         if app.get_search_query().as_str() != lib.query && self.view == View::Albums {
             app.set_search_query(lib.query.into());
+        } else if app.get_search_query().as_str() != self.playlist_query
+            && self.view == View::Playlists
+        {
+            app.set_search_query(self.playlist_query.clone().into());
         }
         app.set_sort_index(sort_idx);
         app.set_sort_reversed(lib.order.reversed);

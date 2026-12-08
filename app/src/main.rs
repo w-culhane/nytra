@@ -15,14 +15,17 @@ mod look;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod now_playing;
+mod now_playing_ui;
 mod offline;
 mod playback_ui;
 mod playlists;
+mod playlists_ui;
 mod queue;
 mod queue_store;
 mod queues;
 mod runtime;
 mod settings;
+mod settings_ui;
 mod smoke;
 mod state;
 mod timeline;

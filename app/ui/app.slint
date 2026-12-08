@@ -2,20 +2,26 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
 import { LoginView } from "login.slint";
-import { PopupModal, ContextMenu, ToastBanner } from "overlays.slint";
+import { PopupModal, ContextMenu, ToastBanner, PlaylistDialog } from "overlays.slint";
 import {
+    ActiveDownloadData,
     AlbumRowData,
     ArtistSectionData,
     ArtistTabData,
     CreditPartData,
     MenuDestItem,
+    PlaylistCardData,
     QueueSlotData,
     QueueTrackData,
+    TimelineSegmentData,
     TrackRowData,
 } from "models.slint";
 import { AlbumsView } from "albums.slint";
 import { AlbumView } from "album.slint";
 import { ArtistView } from "artist.slint";
+import { PlaylistsView, PlaylistView } from "playlists.slint";
+import { NowPlayingOverlay } from "now_playing.slint";
+import { SettingsView } from "settings.slint";
 import { PlayerBar } from "player_bar.slint";
 import { QueuePanel } from "queue_panel.slint";
 
@@ -149,6 +155,88 @@ export component MainWindow inherits Window {
     in property <[MenuDestItem]> context-menu-playlists;
     in property <string> toast-text: "";
 
+    // Playlists & Playlist detail state
+    in property <string> playlists-status: "loading";
+    in property <[PlaylistCardData]> playlist-cards;
+    in property <string> playlists-empty-text: "";
+    in property <string> playlist-status: "loading";
+    in property <string> playlist-title: "";
+    in property <string> playlist-comment: "";
+    in property <string> playlist-summary-line: "";
+    in property <image> playlist-cover;
+    in property <bool> playlist-is-favourites: false;
+    in property <bool> playlist-can-edit: false;
+    in property <[TrackRowData]> playlist-tracks;
+
+    // Playlist modal dialog state
+    in property <bool> playlist-dialog-visible: false;
+    in property <string> playlist-dialog-mode: "create";
+    in-out property <string> playlist-dialog-name: "";
+    in-out property <string> playlist-dialog-comment: "";
+    in-out property <bool> playlist-dialog-public: false;
+    in property <string> playlist-dialog-target-name: "";
+    in property <bool> playlist-dialog-busy: false;
+
+    // Now Playing fullscreen overlay state
+    in property <bool> np-open: false;
+    in property <string> np-queue-name: "Queue";
+    in property <string> np-track-title: "";
+    in property <[CreditPartData]> np-artist-parts;
+    in property <string> np-album-title: "";
+    in property <string> np-album-id: "";
+    in property <string> np-song-id: "";
+    in property <image> np-cover;
+    in property <image> np-wash;
+    in property <bool> np-has-wash: false;
+    in property <color> np-halo: Theme.accent;
+    in property <bool> np-starred: false;
+    in property <bool> np-playing: false;
+    in property <bool> np-has-next: false;
+    in property <bool> np-shuffle: false;
+    in property <string> np-repeat-mode: "off";
+    in-out property <float> np-seek-secs: 0.0;
+    in property <float> np-duration-secs: 0.0;
+    in property <string> np-elapsed-text: "0:00";
+    in property <string> np-duration-text: "0:00";
+    in-out property <float> np-volume: 1.0;
+    in property <bool> np-muted: false;
+    in property <[QueueTrackData]> np-up-next;
+    in property <string> np-timeline-label: "";
+    in property <[TimelineSegmentData]> np-timeline-segments;
+    in property <bool> np-timeline-has-left-cap: false;
+    in property <TimelineSegmentData> np-timeline-left-cap;
+    in property <bool> np-timeline-has-right-cap: false;
+    in property <TimelineSegmentData> np-timeline-right-cap;
+
+    // Settings state
+    in property <bool> settings-config-read-only: false;
+    in property <int> settings-replay-gain-index: 0;
+    in-out property <float> settings-preamp-db: 0.0;
+    in property <string> settings-preamp-label: "+0.0 dB";
+    in-out property <bool> settings-prevent-clipping: true;
+    in property <string> settings-sync-status-line: "";
+    in property <string> settings-sync-transfer-line: "";
+    in property <bool> settings-sync-running: false;
+    in property <bool> settings-can-sync: true;
+    in property <bool> settings-metadata-refreshing: false;
+    in property <bool> settings-has-offline-store: true;
+    in property <string> settings-offline-problem: "";
+    in-out property <bool> settings-auto-sync: true;
+    in property <string> settings-auto-sync-note: "";
+    in property <[ActiveDownloadData]> settings-active-downloads;
+    in property <int> settings-kbps-index: 1;
+    in property <[string]> settings-kbps-sizes;
+    in property <string> settings-downloaded-label: "…";
+    in property <string> settings-library-label: "";
+    in property <float> settings-storage-fill-ratio: 0.0;
+    in property <string> settings-disk-free-label: "";
+    in property <string> settings-cover-cache-label: "";
+    in property <bool> settings-confirm-remove-downloads: false;
+    in property <bool> settings-has-downloads: false;
+    in property <string> settings-server-url: "";
+    in property <string> settings-username: "";
+    in property <int> settings-favourites-waiting: 0;
+
     // Callbacks
     callback login-submit();
     callback sign-out();
@@ -226,6 +314,51 @@ export component MainWindow inherits Window {
     callback context-menu-go-album();
     callback context-menu-go-artist();
     callback context-menu-toggle-fav();
+
+    // Playlists & Playlist detail callbacks
+    callback playlists-create();
+    callback open-playlist(string);
+    callback play-playlist(string);
+    callback enqueue-playlist(string);
+    callback edit-playlist(string);
+    callback delete-playlist(string);
+    callback playlist-context-menu(string, length, length);
+    callback playlist-play();
+    callback playlist-shuffle();
+    callback playlist-enqueue();
+    callback playlist-edit-current();
+    callback playlist-delete-current();
+    callback playlist-play-track(int);
+    callback playlist-enqueue-track(int);
+    callback playlist-move-track-up(int);
+    callback playlist-move-track-down(int);
+    callback playlist-remove-track(int);
+    callback playlist-track-context-menu(int, length, length);
+
+    // Playlist dialog callbacks
+    callback playlist-dialog-dismiss();
+    callback playlist-dialog-create(string);
+    callback playlist-dialog-edit(string, string, bool);
+    callback playlist-dialog-delete();
+
+    // Now Playing overlay callbacks
+    callback np-close();
+    callback np-timeline-width-changed(length);
+    callback np-timeline-seek-segment(int, float);
+    callback np-timeline-seek-cap(bool, float);
+
+    // Settings callbacks
+    callback settings-set-replay-gain-mode(int);
+    callback settings-set-preamp-db(float);
+    callback settings-set-prevent-clipping(bool);
+    callback settings-start-sync();
+    callback settings-set-auto-sync(bool);
+    callback settings-set-kbps(int);
+    callback settings-request-remove-downloads();
+    callback settings-confirm-remove-downloads-now();
+    callback settings-cancel-remove-downloads();
+    callback settings-clear-cover-cache();
+    callback settings-retry-favourites-sync();
 
     public function focus-login() {
         login.focus-initial();
@@ -487,11 +620,171 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.active-view != "albums" && root.active-view != "album" && root.active-view != "artist": Text {
-                        text: "View \"" + root.active-view + "\" coming in next phase";
-                        color: Theme.muted;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    if root.active-view == "playlists": PlaylistsView {
+                        x: Theme.edge;
+                        width: parent.width - 2 * Theme.edge;
+                        height: 100%;
+                        status: root.playlists-status;
+                        playlists: root.playlist-cards;
+                        empty-text: root.playlists-empty-text;
+                        retry => {
+                            root.retry-view();
+                        }
+                        create-playlist => {
+                            root.playlists-create();
+                        }
+                        open-playlist(key) => {
+                            root.open-playlist(key);
+                        }
+                        play-playlist(key) => {
+                            root.play-playlist(key);
+                        }
+                        enqueue-playlist(key) => {
+                            root.enqueue-playlist(key);
+                        }
+                        edit-playlist(id) => {
+                            root.edit-playlist(id);
+                        }
+                        delete-playlist(id) => {
+                            root.delete-playlist(id);
+                        }
+                        context-menu(key, x, y) => {
+                            root.playlist-context-menu(key, x, y);
+                        }
+                    }
+
+                    if root.active-view == "playlist": PlaylistView {
+                        x: Theme.edge;
+                        width: parent.width - 2 * Theme.edge;
+                        height: 100%;
+                        status: root.playlist-status;
+                        playlist-title: root.playlist-title;
+                        playlist-comment: root.playlist-comment;
+                        summary-line: root.playlist-summary-line;
+                        cover: root.playlist-cover;
+                        is-favourites: root.playlist-is-favourites;
+                        can-edit: root.playlist-can-edit;
+                        offline-mode: root.offline-mode;
+                        tracks: root.playlist-tracks;
+                        retry => {
+                            root.retry-view();
+                        }
+                        play => {
+                            root.playlist-play();
+                        }
+                        shuffle => {
+                            root.playlist-shuffle();
+                        }
+                        enqueue => {
+                            root.playlist-enqueue();
+                        }
+                        edit => {
+                            root.playlist-edit-current();
+                        }
+                        delete => {
+                            root.playlist-delete-current();
+                        }
+                        play-track(i) => {
+                            root.playlist-play-track(i);
+                        }
+                        enqueue-track(i) => {
+                            root.playlist-enqueue-track(i);
+                        }
+                        move-track-up(i) => {
+                            root.playlist-move-track-up(i);
+                        }
+                        move-track-down(i) => {
+                            root.playlist-move-track-down(i);
+                        }
+                        remove-track(i) => {
+                            root.playlist-remove-track(i);
+                        }
+                        toggle-track-fav(sid, aid) => {
+                            root.toggle-track-fav(sid, aid);
+                        }
+                        open-album(id) => {
+                            root.open-album(id);
+                        }
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                        track-context-menu(i, x, y) => {
+                            root.playlist-track-context-menu(i, x, y);
+                        }
+                    }
+
+                    if root.active-view == "settings": SettingsView {
+                        width: 100%;
+                        height: 100%;
+                        config-read-only: root.settings-config-read-only;
+                        replay-gain-index: root.settings-replay-gain-index;
+                        preamp-db <=> root.settings-preamp-db;
+                        preamp-label: root.settings-preamp-label;
+                        prevent-clipping <=> root.settings-prevent-clipping;
+                        sync-status-line: root.settings-sync-status-line;
+                        sync-transfer-line: root.settings-sync-transfer-line;
+                        sync-running: root.settings-sync-running;
+                        can-sync: root.settings-can-sync;
+                        metadata-refreshing: root.settings-metadata-refreshing;
+                        has-offline-store: root.settings-has-offline-store;
+                        offline-problem: root.settings-offline-problem;
+                        auto-sync <=> root.settings-auto-sync;
+                        auto-sync-note: root.settings-auto-sync-note;
+                        active-downloads: root.settings-active-downloads;
+                        kbps-index: root.settings-kbps-index;
+                        kbps-sizes: root.settings-kbps-sizes;
+                        downloaded-label: root.settings-downloaded-label;
+                        library-label: root.settings-library-label;
+                        storage-fill-ratio: root.settings-storage-fill-ratio;
+                        disk-free-label: root.settings-disk-free-label;
+                        cover-cache-label: root.settings-cover-cache-label;
+                        confirm-remove-downloads: root.settings-confirm-remove-downloads;
+                        has-downloads: root.settings-has-downloads;
+                        server-url: root.settings-server-url;
+                        username: root.settings-username;
+                        favourites-waiting: root.settings-favourites-waiting;
+                        set-replay-gain-mode(i) => {
+                            root.settings-set-replay-gain-mode(i);
+                        }
+                        set-preamp-db(v) => {
+                            root.settings-set-preamp-db(v);
+                        }
+                        set-prevent-clipping(b) => {
+                            root.settings-set-prevent-clipping(b);
+                        }
+                        start-sync => {
+                            root.settings-start-sync();
+                        }
+                        stop-sync => {
+                            root.stop-sync();
+                        }
+                        refresh-metadata => {
+                            root.refresh();
+                        }
+                        set-auto-sync(b) => {
+                            root.settings-set-auto-sync(b);
+                        }
+                        set-kbps(i) => {
+                            root.settings-set-kbps(i);
+                        }
+                        request-remove-downloads => {
+                            root.settings-request-remove-downloads();
+                        }
+                        confirm-remove-downloads-now => {
+                            root.settings-confirm-remove-downloads-now();
+                        }
+                        cancel-remove-downloads => {
+                            root.settings-cancel-remove-downloads();
+                        }
+                        clear-cover-cache => {
+                            root.settings-clear-cover-cache();
+                        }
+                        retry-favourites-sync => {
+                            root.settings-retry-favourites-sync();
+                        }
+                        sign-out => {
+                            root.sign-out();
+                        }
                     }
                 }
 
@@ -605,6 +898,127 @@ export component MainWindow inherits Window {
             toggle-queue => {
                 root.toggle-queue();
             }
+        }
+    }
+
+    // Fullscreen Now Playing overlay
+    if !root.restoring && root.signed-in && root.np-open: NowPlayingOverlay {
+        width: 100%;
+        height: 100%;
+        queue-name: root.np-queue-name;
+        track-title: root.np-track-title;
+        artist-parts: root.np-artist-parts;
+        album-title: root.np-album-title;
+        album-id: root.np-album-id;
+        song-id: root.np-song-id;
+        cover: root.np-cover;
+        wash-image: root.np-wash;
+        has-wash: root.np-has-wash;
+        halo-color: root.np-halo;
+        starred: root.np-starred;
+        playing: root.np-playing;
+        has-next: root.np-has-next;
+        shuffle: root.np-shuffle;
+        repeat-mode: root.np-repeat-mode;
+        seek-secs <=> root.np-seek-secs;
+        duration-secs: root.np-duration-secs;
+        elapsed-text: root.np-elapsed-text;
+        duration-text: root.np-duration-text;
+        volume <=> root.np-volume;
+        muted: root.np-muted;
+        up-next: root.np-up-next;
+        timeline-label: root.np-timeline-label;
+        timeline-segments: root.np-timeline-segments;
+        timeline-has-left-cap: root.np-timeline-has-left-cap;
+        timeline-left-cap: root.np-timeline-left-cap;
+        timeline-has-right-cap: root.np-timeline-has-right-cap;
+        timeline-right-cap: root.np-timeline-right-cap;
+        close-overlay => {
+            root.np-close();
+        }
+        open-album(id) => {
+            root.open-album(id);
+        }
+        open-artist(id) => {
+            root.open-artist(id);
+        }
+        toggle-fav => {
+            root.player-toggle-fav();
+        }
+        toggle-pause => {
+            root.player-toggle-pause();
+        }
+        prev-track => {
+            root.player-prev();
+        }
+        next-track => {
+            root.player-next();
+        }
+        stop-playback => {
+            root.player-stop();
+        }
+        toggle-shuffle => {
+            root.player-toggle-shuffle();
+        }
+        cycle-repeat => {
+            root.player-cycle-repeat();
+        }
+        seek-preview(v) => {
+            root.player-seek-preview(v);
+        }
+        seek-commit(v) => {
+            root.player-seek-commit(v);
+        }
+        seek-scrolled(dy) => {
+            root.player-seek-scrolled(dy);
+        }
+        toggle-mute => {
+            root.player-toggle-mute();
+        }
+        volume-changed(v) => {
+            root.player-volume-changed(v);
+        }
+        volume-scrolled(dy) => {
+            root.player-volume-scrolled(dy);
+        }
+        jump-entry(id) => {
+            root.queue-jump-entry(id);
+        }
+        queue-context-menu(id, x, y) => {
+            root.queue-context-menu(id, x, y);
+        }
+        timeline-width-changed(w) => {
+            root.np-timeline-width-changed(w);
+        }
+        timeline-seek-segment(i, f) => {
+            root.np-timeline-seek-segment(i, f);
+        }
+        timeline-seek-cap(left, f) => {
+            root.np-timeline-seek-cap(left, f);
+        }
+    }
+
+    // Playlist create/edit/delete modal
+    if root.playlist-dialog-visible: PlaylistDialog {
+        width: 100%;
+        height: 100%;
+        mode: root.playlist-dialog-mode;
+        name-value <=> root.playlist-dialog-name;
+        comment-value <=> root.playlist-dialog-comment;
+        public-value <=> root.playlist-dialog-public;
+        target-name: root.playlist-dialog-target-name;
+        busy: root.playlist-dialog-busy;
+        dismiss => {
+            root.playlist-dialog-dismiss();
+        }
+        submit-create(name) => {
+            root.playlist-dialog-create(name);
+        }
+        submit-edit(name, comment, pub) => {
+            root.playlist-dialog-edit(name, comment, pub);
+        }
+        submit-delete => {
+            root.playlist-dialog-delete();
         }
     }
 

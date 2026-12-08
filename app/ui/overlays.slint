@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { MenuDestItem } from "models.slint";
-import { NytraButton } from "widgets.slint";
+import { NytraButton, NytraInput } from "widgets.slint";
 import { Toolbar } from "toolbar.slint";
 
 export component PopupModal inherits Rectangle {
@@ -353,5 +353,171 @@ export component ToastBanner inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+    }
+}
+
+export component PlaylistDialog inherits Rectangle {
+    in property <string> mode: "create"; // "create" | "edit" | "delete"
+    in-out property <string> name-value: "";
+    in-out property <string> comment-value: "";
+    in-out property <bool> public-value: false;
+    in property <string> target-name: "";
+    in property <bool> busy: false;
+
+    callback dismiss();
+    callback submit-create(string);
+    callback submit-edit(string, string, bool);
+    callback submit-delete();
+
+    background: #00000088;
+
+    TouchArea {
+        clicked => {
+            if !root.busy {
+                root.dismiss();
+            }
+        }
+    }
+
+    Rectangle {
+        width: Math.min(440px, parent.width - 48px);
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        border-radius: 6px;
+
+        TouchArea { }
+
+        box := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            Text {
+                text: root.mode == "create" ? "New playlist" : root.mode == "edit" ? "Edit playlist" : "Delete playlist";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 600;
+            }
+
+            if root.mode == "delete": Text {
+                text: "Delete \"" + root.target-name + "\"? This removes it from the server.";
+                color: Theme.text;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+
+            if root.mode != "delete": VerticalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: "Name";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                NytraInput {
+                    text <=> root.name-value;
+                    placeholder: "Playlist name";
+                    enabled: !root.busy;
+                    accepted => {
+                        if root.name-value != "" && !root.busy {
+                            if root.mode == "create" {
+                                root.submit-create(root.name-value);
+                            } else {
+                                root.submit-edit(root.name-value, root.comment-value, root.public-value);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.mode == "edit": VerticalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: "Description";
+                    color: Theme.muted;
+                    font-size: 13px;
+                }
+
+                NytraInput {
+                    text <=> root.comment-value;
+                    placeholder: "Optional notes";
+                    enabled: !root.busy;
+                    accepted => {
+                        if root.name-value != "" && !root.busy {
+                            root.submit-edit(root.name-value, root.comment-value, root.public-value);
+                        }
+                    }
+                }
+            }
+
+            if root.mode == "edit": HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Rectangle {
+                    width: 40px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.public-value ? Theme.accent : Theme.control;
+
+                    TouchArea {
+                        enabled: !root.busy;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.public-value = !root.public-value;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        x: root.public-value ? 21px : 3px;
+                        y: 3px;
+                        border-radius: 8px;
+                        background: #ffffff;
+                    }
+                }
+
+                Text {
+                    text: "Public playlist";
+                    color: Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                NytraButton {
+                    text: "Cancel";
+                    enabled: !root.busy;
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+
+                NytraButton {
+                    text: root.mode == "create" ? "Create" : root.mode == "edit" ? "Save" : "Delete";
+                    kind: root.mode == "delete" ? "danger" : "primary";
+                    enabled: !root.busy && (root.mode == "delete" || root.name-value != "");
+                    clicked => {
+                        if root.mode == "create" {
+                            root.submit-create(root.name-value);
+                        } else if root.mode == "edit" {
+                            root.submit-edit(root.name-value, root.comment-value, root.public-value);
+                        } else {
+                            root.submit-delete();
+                        }
+                    }
+                }
+            }
+        }
     }
 }

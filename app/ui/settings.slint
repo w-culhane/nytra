@@ -1,0 +1,619 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ActiveDownloadData } from "models.slint";
+import { NytraButton, NytraSlider } from "widgets.slint";
+
+component SettingsCard inherits Rectangle {
+    in property <string> heading;
+    in property <bool> locked: false;
+
+    border-radius: 6px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border;
+    height: layout.preferred-height;
+
+    layout := VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            Text {
+                text: root.heading;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            if root.locked: HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: Icons.lock;
+                        colorize: Theme.muted;
+                    }
+                }
+
+                Text {
+                    text: "Managed by config.toml (read-only)";
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        @children
+    }
+}
+
+component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? Theme.accent : Theme.control;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: root.checked ? 21px : 3px;
+        y: 3px;
+        border-radius: 8px;
+        background: #ffffff;
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    // Playback / ReplayGain
+    in property <bool> config-read-only: false;
+    in property <int> replay-gain-index: 0; // 0: Auto, 1: Album, 2: Track, 3: Off
+    in-out property <float> preamp-db: 0.0;
+    in property <string> preamp-label: "+0.0 dB";
+    in-out property <bool> prevent-clipping: true;
+
+    // Offline sync
+    in property <string> sync-status-line: "";
+    in property <string> sync-transfer-line: "";
+    in property <bool> sync-running: false;
+    in property <bool> can-sync: true;
+    in property <bool> metadata-refreshing: false;
+    in property <bool> has-offline-store: true;
+    in property <string> offline-problem: "";
+    in-out property <bool> auto-sync: true;
+    in property <string> auto-sync-note: "";
+    in property <[ActiveDownloadData]> active-downloads;
+
+    // Quality
+    in property <int> kbps-index: 1; // 0: 96, 1: 128, 2: 192
+    in property <[string]> kbps-sizes; // e.g. ["~1.2 GB", "~1.6 GB", "~2.4 GB"]
+
+    // Storage
+    in property <string> downloaded-label: "…";
+    in property <string> library-label: "";
+    in property <float> storage-fill-ratio: 0.0;
+    in property <string> disk-free-label: "";
+    in property <string> cover-cache-label: "";
+    in property <bool> confirm-remove-downloads: false;
+    in property <bool> has-downloads: false;
+
+    // Account
+    in property <string> server-url: "";
+    in property <string> username: "";
+    in property <int> favourites-waiting: 0;
+
+    // Callbacks
+    callback set-replay-gain-mode(int);
+    callback set-preamp-db(float);
+    callback set-prevent-clipping(bool);
+    callback start-sync();
+    callback stop-sync();
+    callback refresh-metadata();
+    callback set-auto-sync(bool);
+    callback set-kbps(int);
+    callback request-remove-downloads();
+    callback confirm-remove-downloads-now();
+    callback cancel-remove-downloads();
+    callback clear-cover-cache();
+    callback retry-favourites-sync();
+    callback sign-out();
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: root.width;
+
+        VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 24px;
+            padding-left: Math.max(Theme.edge, (root.width - 680px) / 2);
+            padding-right: Math.max(Theme.edge, (root.width - 680px) / 2);
+            spacing: 16px;
+
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+
+                // ReplayGain Card
+                SettingsCard {
+                    heading: "ReplayGain";
+                    locked: root.config-read-only;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        for mode-label[idx] in ["Auto", "Album", "Track", "Off"]: Rectangle {
+                            height: 30px;
+                            border-radius: 4px;
+                            background: root.replay-gain-index == idx ? Theme.accent : (rg-ta.has-hover && !root.config-read-only ? Theme.control : Theme.tile);
+                            opacity: root.config-read-only ? 0.55 : 1.0;
+
+                            rg-ta := TouchArea {
+                                enabled: !root.config-read-only;
+                                mouse-cursor: !root.config-read-only ? pointer : default;
+                                clicked => {
+                                    root.set-replay-gain-mode(idx);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: mode-label;
+                                    color: root.replay-gain-index == idx ? Theme.on-accent : Theme.text;
+                                    font-size: 13px;
+                                    font-weight: root.replay-gain-index == idx ? 600 : 400;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        Text {
+                            text: "Pre-amp";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+
+                            NytraSlider {
+                                width: 100%;
+                                minimum: -12.0;
+                                maximum: 12.0;
+                                value <=> root.preamp-db;
+                                enabled: !root.config-read-only && root.replay-gain-index != 3;
+                                moved(v) => {
+                                    root.set-preamp-db(v);
+                                }
+                                committed(v) => {
+                                    root.set-preamp-db(v);
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: 64px;
+                            text: root.preamp-label;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Prevent clipping";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+
+                        ToggleSwitch {
+                            checked <=> root.prevent-clipping;
+                            enabled: !root.config-read-only && root.replay-gain-index != 3;
+                            toggled(on) => {
+                                root.set-prevent-clipping(on);
+                            }
+                        }
+                    }
+                }
+
+                // Offline Library & Quality Card
+                SettingsCard {
+                    heading: "Offline library";
+                    locked: root.config-read-only;
+
+                    if !root.has-offline-store: Text {
+                        text: root.offline-problem != "" ? root.offline-problem : "Offline library unavailable.";
+                        color: Theme.danger;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.sync-status-line != "": Text {
+                        text: root.sync-status-line;
+                        color: Theme.text;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.sync-transfer-line != "": Text {
+                        text: root.sync-transfer-line;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        if !root.sync-running: NytraButton {
+                            text: "Sync";
+                            kind: "primary";
+                            enabled: root.has-offline-store && root.can-sync;
+                            clicked => {
+                                root.start-sync();
+                            }
+                        }
+
+                        if root.sync-running: NytraButton {
+                            text: "Stop sync";
+                            clicked => {
+                                root.stop-sync();
+                            }
+                        }
+
+                        NytraButton {
+                            text: root.metadata-refreshing ? "Refreshing…" : "Refresh metadata";
+                            enabled: !root.metadata-refreshing && !root.sync-running;
+                            clicked => {
+                                root.refresh-metadata();
+                            }
+                        }
+                    }
+
+                    for dl in root.active-downloads: VerticalLayout {
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: stretch;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: dl.title;
+                                color: Theme.text;
+                                font-size: 13px;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                horizontal-stretch: 0;
+                                text: dl.detail;
+                                color: Theme.muted;
+                                font-size: 12px;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.tile;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * Math.clamp(dl.progress, 0.0, 1.0);
+                                height: parent.height;
+                                background: Theme.accent;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+
+                            Text {
+                                text: "Sync automatically";
+                                color: Theme.text;
+                                font-size: 14px;
+                            }
+
+                            if root.auto-sync-note != "": Text {
+                                text: root.auto-sync-note;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked <=> root.auto-sync;
+                                enabled: !root.config-read-only;
+                                toggled(on) => {
+                                    root.set-auto-sync(on);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    Text {
+                        text: "Download quality (Opus)";
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 500;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: stretch;
+
+                        for q[idx] in [
+                            { rate: "96 kbps", note: "Smallest" },
+                            { rate: "128 kbps", note: "Default" },
+                            { rate: "192 kbps", note: "Closest to the original" },
+                        ]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 68px;
+                            border-radius: 5px;
+                            background: root.kbps-index == idx ? Theme.tile : (q-ta.has-hover && !root.config-read-only ? Theme.row-hover : Theme.bg);
+                            border-width: root.kbps-index == idx ? 1.5px : 1px;
+                            border-color: root.kbps-index == idx ? Theme.accent : Theme.border;
+                            opacity: root.config-read-only ? 0.65 : 1.0;
+
+                            q-ta := TouchArea {
+                                enabled: !root.config-read-only;
+                                mouse-cursor: !root.config-read-only ? pointer : default;
+                                clicked => {
+                                    root.set-kbps(idx);
+                                }
+                            }
+
+                            VerticalLayout {
+                                padding: 10px;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: q.rate;
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+
+                                if idx < root.kbps-sizes.length && root.kbps-sizes[idx] != "": Text {
+                                    text: root.kbps-sizes[idx];
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                }
+
+                                Text {
+                                    text: q.note;
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Storage Card
+                SettingsCard {
+                    heading: "Storage";
+
+                    HorizontalLayout {
+                        alignment: stretch;
+                        spacing: 8px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.downloaded-label;
+                            color: Theme.text;
+                            font-size: 13px;
+                        }
+
+                        if root.library-label != "": Text {
+                            horizontal-stretch: 0;
+                            text: root.library-label;
+                            color: Theme.muted;
+                            font-size: 13px;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.tile;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * Math.clamp(root.storage-fill-ratio, 0.0, 1.0);
+                            height: parent.height;
+                            background: Theme.accent;
+                        }
+                    }
+
+                    if root.disk-free-label != "" || root.cover-cache-label != "": HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        if root.disk-free-label != "": Text {
+                            horizontal-stretch: 1;
+                            text: root.disk-free-label;
+                            color: Theme.muted;
+                            font-size: 12px;
+                        }
+
+                        if root.cover-cache-label != "": Text {
+                            horizontal-stretch: 0;
+                            text: root.cover-cache-label;
+                            color: Theme.muted;
+                            font-size: 12px;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        if !root.confirm-remove-downloads: NytraButton {
+                            text: "Remove downloads";
+                            enabled: root.has-downloads && !root.sync-running;
+                            clicked => {
+                                root.request-remove-downloads();
+                            }
+                        }
+
+                        if root.confirm-remove-downloads: HorizontalLayout {
+                            spacing: 8px;
+
+                            NytraButton {
+                                text: "Confirm remove downloads";
+                                kind: "danger";
+                                clicked => {
+                                    root.confirm-remove-downloads-now();
+                                }
+                            }
+
+                            NytraButton {
+                                text: "Cancel";
+                                clicked => {
+                                    root.cancel-remove-downloads();
+                                }
+                            }
+                        }
+
+                        NytraButton {
+                            text: "Clear cover cache";
+                            clicked => {
+                                root.clear-cover-cache();
+                            }
+                        }
+                    }
+                }
+
+                // Account Card
+                SettingsCard {
+                    heading: "Account";
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+
+                            Text {
+                                text: root.username != "" ? root.username : "Signed in";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 500;
+                            }
+
+                            if root.server-url != "": Text {
+                                text: root.server-url;
+                                color: Theme.muted;
+                                font-size: 13px;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            NytraButton {
+                                text: "Sign out";
+                                kind: "danger";
+                                clicked => {
+                                    root.sign-out();
+                                }
+                            }
+                        }
+                    }
+
+                    if root.favourites-waiting > 0: HorizontalLayout {
+                        spacing: 10px;
+                        alignment: stretch;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.favourites-waiting + " favourite changes waiting to send.";
+                            color: Theme.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+
+                        NytraButton {
+                            text: "Retry now";
+                            clicked => {
+                                root.retry-favourites-sync();
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}

@@ -553,7 +553,7 @@ fn held_for_space(free: Option<u64>, remaining: u64) -> Option<Held> {
 
 /// Free space on the disk holding `dir`.
 #[cfg(target_os = "linux")]
-fn free_space(dir: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_space(dir: &std::path::Path) -> Option<u64> {
     let stat = rustix::fs::statvfs(dir)
         .inspect_err(|e| tracing::debug!("couldn't ask for free space: {e}"))
         .ok()?;
