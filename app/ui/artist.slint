@@ -325,10 +325,9 @@ export component ArtistView inherits Rectangle {
         spacing: 16px;
         padding-top: 8px;
 
-        // Hero header
+        // Hero header; the text column takes the rest of the width so genres wrap
         HorizontalLayout {
             spacing: 18px;
-            alignment: start;
 
             Rectangle {
                 width: 120px;
@@ -378,6 +377,30 @@ export component ArtistView inherits Rectangle {
                     font-size: 14px;
                 }
 
+                // Genres, wrapping onto further lines within the column
+                if root.genres.length > 0: FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    cross-axis-alignment: start;
+
+                    for g in root.genres: Rectangle {
+                        height: 22px;
+                        border-radius: 11px;
+                        background: Theme.text.with-alpha(0.12);
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: g;
+                                color: Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
@@ -398,26 +421,6 @@ export component ArtistView inherits Rectangle {
                         has-icon: true;
                         clicked => {
                             root.shuffle();
-                        }
-                    }
-
-                    for g in root.genres: Rectangle {
-                        height: 24px;
-                        y: (Theme.control-h - self.height) / 2;
-                        border-radius: 3px;
-                        background: Theme.panel;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: g;
-                                color: Theme.muted;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
                         }
                     }
                 }

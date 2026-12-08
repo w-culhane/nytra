@@ -323,6 +323,24 @@ pub fn run(
         }
     }
 
+    // Open the first artist the catalog names (NYTRA_SMOKE_ARTIST picks another by id)
+    let artist = std::env::var("NYTRA_SMOKE_ARTIST")
+        .ok()
+        .or_else(|| match shared.catalog() {
+            Catalog::Ready(albums) => albums.iter().find_map(|a| a.artist_id.clone()),
+            _ => None,
+        });
+    if let Some(id) = artist {
+        app.invoke_open_artist(id.into());
+        session.wait_until(shared, "artist page", Duration::from_secs(20), || {
+            app.get_artist_status() != "loading"
+        })?;
+        session.settle(shared, Duration::from_millis(300));
+        session.snapshot(shared, "05-artist")?;
+        app.invoke_go_back();
+        session.settle(shared, Duration::from_millis(80));
+    }
+
     keys_ui::run_command(&mut ctrl.borrow_mut(), crate::keys::Command::Help);
     session.settle(shared, Duration::from_millis(120));
     session.snapshot(shared, "06-help")?;
