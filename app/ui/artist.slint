@@ -221,6 +221,7 @@ export component ArtistView inherits Rectangle {
     callback open-album(string);
     callback play-album(string);
     callback enqueue-album(string);
+    callback toggle-album-fav(string);
     callback open-artist(string);
     callback album-context-menu(string, length, length);
     callback play-remix(int);
@@ -516,6 +517,9 @@ export component ArtistView inherits Rectangle {
                         }
                         enqueue-album(id) => {
                             root.enqueue-album(id);
+                        }
+                        toggle-fav(id) => {
+                            root.toggle-album-fav(id);
                         }
                         open-artist(id) => {
                             root.open-artist(id);

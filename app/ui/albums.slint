@@ -12,6 +12,7 @@ export component AlbumCard inherits Rectangle {
     callback open-album(string);
     callback play-album(string);
     callback enqueue-album(string);
+    callback toggle-fav(string);
     callback open-artist(string);
     callback context-menu(string, length, length);
 
@@ -22,7 +23,7 @@ export component AlbumCard inherits Rectangle {
     // Either one raises the card: its surface shows and the cover grows into
     // the card's own padding, so nothing overlaps a neighbour.
     property <bool> cursor: root.card.selected && Steer.keys;
-    property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover);
+    property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover || fav-ta.has-hover);
     property <length> grow: (root.cursor || root.hovered) ? Theme.card-pad - 2px : 0px;
     animate grow {
         duration: 180ms;
@@ -61,22 +62,32 @@ export component AlbumCard inherits Rectangle {
                 source: root.card.cover;
             }
 
-            // Favourite badge, riding the cover's corner as it grows
-            if root.card.starred: Rectangle {
-                x: parent.width - 6px - self.width + root.grow;
-                y: 6px - root.grow;
-                width: 24px;
-                height: 24px;
-                border-radius: 12px;
-                background: #0000008c;
+            // Favourite button: stays on a favourited card, otherwise shown on
+            // hover. It rides the cover's corner as the cover grows.
+            Rectangle {
+                visible: root.card.starred || root.hovered;
+                x: parent.width - 8px - self.width + root.grow;
+                y: 8px - root.grow;
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: fav-ta.has-hover ? #000000bf : #0000008c;
+
+                fav-ta := TouchArea {
+                    enabled: parent.visible;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.toggle-fav(root.card.id);
+                    }
+                }
 
                 Image {
-                    width: 13px;
-                    height: 13px;
-                    x: 5.5px;
-                    y: 5.5px;
-                    source: Icons.heart-filled;
-                    colorize: Theme.accent;
+                    width: 16px;
+                    height: 16px;
+                    x: 8px;
+                    y: 8px;
+                    source: root.card.starred ? Icons.heart-filled : Icons.heart;
+                    colorize: root.card.starred ? Theme.accent : #ffffff;
                 }
             }
 
@@ -217,6 +228,7 @@ export component AlbumsView inherits Rectangle {
     callback open-album(string);
     callback play-album(string);
     callback enqueue-album(string);
+    callback toggle-album-fav(string);
     callback open-artist(string);
     callback context-menu(string, length, length);
 
@@ -351,6 +363,9 @@ export component AlbumsView inherits Rectangle {
                 }
                 enqueue-album(id) => {
                     root.enqueue-album(id);
+                }
+                toggle-fav(id) => {
+                    root.toggle-album-fav(id);
                 }
                 open-artist(id) => {
                     root.open-artist(id);

@@ -56,7 +56,7 @@ export component PlayerBar inherits Rectangle {
         spacing: 16px;
         alignment: stretch;
 
-        // Left: cover + title / artist·album (click opens Now Playing) + heart
+        // Left: cover + title / artist·album (click opens Now Playing)
         Rectangle {
             horizontal-stretch: 1;
             min-width: 180px;
@@ -70,7 +70,7 @@ export component PlayerBar inherits Rectangle {
 
                 // Clickable cover + text unit opening Now Playing
                 open-ta := TouchArea {
-                    width: Math.min(52px + 10px + Math.max(title-lbl.preferred-width, sub-lbl.preferred-width), parent.width - (root.song-id != "" ? 41px : 0px));
+                    width: Math.min(52px + 10px + Math.max(title-lbl.preferred-width, sub-lbl.preferred-width), parent.width);
                     height: parent.height;
                     mouse-cursor: pointer;
                     clicked => {
@@ -131,23 +131,10 @@ export component PlayerBar inherits Rectangle {
                         }
                     }
                 }
-
-                if root.song-id != "": VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: root.starred ? Icons.heart-filled : Icons.heart;
-                        flat: true;
-                        use-active-color: root.starred;
-                        active-color: Theme.accent;
-                        clicked => {
-                            root.toggle-fav();
-                        }
-                    }
-                }
             }
         }
 
-        // Center: 5 transport controls + seek bar (matching original PlaybackControls)
+        // Center: transport controls + favourite, then the seek bar
         VerticalLayout {
             horizontal-stretch: 2;
             max-width: 560px;
@@ -157,6 +144,11 @@ export component PlayerBar inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 6px;
+
+                // Balances the heart at the far end, so play stays centred.
+                Rectangle {
+                    width: Theme.control-h;
+                }
 
                 IconButton {
                     icon: Icons.shuffle;
@@ -221,6 +213,17 @@ export component PlayerBar inherits Rectangle {
                     active-color: Theme.accent;
                     clicked => {
                         root.cycle-repeat();
+                    }
+                }
+
+                IconButton {
+                    icon: root.starred ? Icons.heart-filled : Icons.heart;
+                    flat: true;
+                    enabled: root.song-id != "";
+                    use-active-color: root.starred;
+                    active-color: Theme.accent;
+                    clicked => {
+                        root.toggle-fav();
                     }
                 }
             }

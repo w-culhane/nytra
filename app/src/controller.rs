@@ -577,6 +577,11 @@ impl Controller {
         });
 
         let c = Rc::clone(ctrl);
+        app.on_toggle_album_fav(move |id| {
+            crate::favourites::toggle(&c.borrow().shared, StarKind::Album, id.into(), None);
+        });
+
+        let c = Rc::clone(ctrl);
         app.on_album_play(move || {
             c.borrow().play_loaded_album(0, Some(false));
         });

@@ -124,6 +124,8 @@ component RoundTransportButton inherits Rectangle {
     in property <bool> toggle: false;
     in property <bool> pressed: false;
     in property <bool> enabled: true;
+    // Draws the icon in the accent, for a state the glyph itself carries.
+    in property <bool> accent: false;
     callback clicked();
 
     width: 44px;
@@ -149,7 +151,7 @@ component RoundTransportButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.icon;
-        colorize: root.is-on ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.text;
+        colorize: root.accent ? Theme.accent : root.is-on ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.text;
     }
 }
 
@@ -696,39 +698,18 @@ export component NowPlayingOverlay inherits Rectangle {
                                 spacing: 14px;
 
 
-                                // Song title + heart, artist, album (left-aligned)
+                                // Song title, artist, album (left-aligned)
                                 VerticalLayout {
                                     vertical-stretch: 0;
                                     spacing: 4px;
 
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: stretch;
-
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            min-width: 0px;
-                                            text: root.track-title != "" ? root.track-title : "Nothing playing";
-                                            color: Theme.text;
-                                            font-size: Math.clamp(root.width * 0.026, 24px, 34px);
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-
-                                        if root.song-id != "": VerticalLayout {
-                                            alignment: center;
-                                            horizontal-stretch: 0;
-                                            IconButton {
-                                                icon: root.starred ? Icons.heart-filled : Icons.heart;
-                                                flat: true;
-                                                use-active-color: root.starred;
-                                                active-color: Theme.accent;
-                                                clicked => {
-                                                    root.toggle-fav();
-                                                }
-                                            }
-                                        }
+                                    Text {
+                                        min-width: 0px;
+                                        text: root.track-title != "" ? root.track-title : "Nothing playing";
+                                        color: Theme.text;
+                                        font-size: Math.clamp(root.width * 0.026, 24px, 34px);
+                                        font-weight: 600;
+                                        overflow: elide;
                                     }
 
                                     if root.artist-parts.length > 0: CreditRun {
@@ -799,11 +780,16 @@ export component NowPlayingOverlay inherits Rectangle {
                                     }
                                 }
 
-                                // 5 Circular transport controls
+                                // Circular transport controls, then the favourite
                                 HorizontalLayout {
                                     vertical-stretch: 0;
                                     alignment: center;
                                     spacing: 10px;
+
+                                    // Balances the heart at the far end, so play stays centred.
+                                    Rectangle {
+                                        width: 44px;
+                                    }
 
                                     VerticalLayout {
                                         alignment: center;
@@ -876,6 +862,19 @@ export component NowPlayingOverlay inherits Rectangle {
                                             pressed: root.repeat-mode != "off";
                                             clicked => {
                                                 root.cycle-repeat();
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        RoundTransportButton {
+                                            icon: root.starred ? Icons.heart-filled : Icons.heart;
+                                            flat: true;
+                                            accent: root.starred;
+                                            enabled: root.song-id != "";
+                                            clicked => {
+                                                root.toggle-fav();
                                             }
                                         }
                                     }

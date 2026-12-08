@@ -275,6 +275,7 @@ export component MainWindow inherits Window {
     callback open-album(string);
     callback play-album(string);
     callback enqueue-album(string);
+    callback toggle-album-fav(string);
     callback open-artist(string);
     callback album-context-menu(string, length, length);
     callback album-play();
@@ -557,6 +558,9 @@ export component MainWindow inherits Window {
                         enqueue-album(id) => {
                             root.enqueue-album(id);
                         }
+                        toggle-album-fav(id) => {
+                            root.toggle-album-fav(id);
+                        }
                         open-artist(id) => {
                             root.open-artist(id);
                         }
@@ -667,6 +671,9 @@ export component MainWindow inherits Window {
                         }
                         enqueue-album(id) => {
                             root.enqueue-album(id);
+                        }
+                        toggle-album-fav(id) => {
+                            root.toggle-album-fav(id);
                         }
                         open-artist(id) => {
                             root.open-artist(id);
