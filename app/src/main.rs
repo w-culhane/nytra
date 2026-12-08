@@ -77,6 +77,7 @@ fn main() {
     } else {
         Output::Device
     };
+    let smoke_session = smoke::install_platform();
     let (player_handle, mut events) = player::spawn(output);
     player_handle.send(Command::SetReplayGain(
         config::playback().replay_gain_config(),
@@ -84,8 +85,10 @@ fn main() {
     shared.init_player(player_handle.clone());
 
     let app = MainWindow::new().expect("create Slint MainWindow");
-    let _ = slint::set_xdg_app_id(APP_ID);
-    let _controller = controller::Controller::init(&app, Arc::clone(&shared));
+    if smoke_session.is_none() {
+        let _ = slint::set_xdg_app_id(APP_ID);
+    }
+    let ctrl = controller::Controller::init(&app, Arc::clone(&shared));
 
     #[cfg(target_os = "linux")]
     if output == Output::Device {
@@ -178,6 +181,16 @@ fn main() {
             }
         }
     });
+
+    if let Some(session) = smoke_session {
+        if let Err(e) = smoke::run(&app, &shared, &ctrl, session) {
+            eprintln!("smoke failed: {e}");
+            save_queues_before_close(&shared);
+            std::process::exit(1);
+        }
+        save_queues_before_close(&shared);
+        return;
+    }
 
     app.run().expect("run Slint event loop");
     save_queues_before_close(&shared);
