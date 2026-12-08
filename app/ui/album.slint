@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, TrackRowData } from "models.slint";
 import { CoverImage, NytraButton, IconButton } from "widgets.slint";
@@ -59,8 +59,6 @@ component AlbumTrackRow inherits Rectangle {
     height: root.item.is-disc-header ? 32px : 36px;
     border-radius: 4px;
     background: transparent;
-    border-width: (!root.item.is-disc-header && root.item.selected) ? 1.5px : 0px;
-    border-color: root.item.selected ? Theme.accent : transparent;
     opacity: root.item.unavailable ? 0.45 : 1.0;
 
     if root.item.is-disc-header: HorizontalLayout {
@@ -77,15 +75,21 @@ component AlbumTrackRow inherits Rectangle {
         }
     }
 
-    if !root.item.is-disc-header: Rectangle {
+    if !root.item.is-disc-header: body := Rectangle {
         width: 100%;
         height: 100%;
+        // The keyboard's cursor and the pointer's hover are never drawn together.
+        property <bool> cursor: root.item.selected && Steer.keys;
+        property <bool> hovered: !Steer.keys && (row-ta.has-hover || play-btn.has-hover || fav-btn.has-hover || enq-btn.has-hover);
         border-radius: 4px;
-        background: row-ta.has-hover ? Theme.hover : transparent;
+        background: body.cursor ? Theme.cursor : (body.hovered ? Theme.hover : transparent);
 
         row-ta := TouchArea {
             mouse-cursor: pointer;
             pointer-event(event) => {
+                if event.kind == PointerEventKind.move {
+                    Steer.keys = false;
+                }
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                     root.context-menu(root.item.index, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
                 }
@@ -107,7 +111,7 @@ component AlbumTrackRow inherits Rectangle {
                 horizontal-stretch: 0;
 
                 Rectangle {
-                    visible: row-ta.has-hover || play-btn.has-hover;
+                    visible: body.hovered;
                     width: 28px;
                     height: 28px;
                     y: (parent.height - self.height) / 2;
@@ -133,7 +137,7 @@ component AlbumTrackRow inherits Rectangle {
                 }
 
                 Text {
-                    visible: !(row-ta.has-hover || play-btn.has-hover);
+                    visible: !body.hovered;
                     width: 100%;
                     height: 100%;
                     text: root.item.track-num;
@@ -240,7 +244,7 @@ component AlbumTrackRow inherits Rectangle {
                 horizontal-stretch: 0;
 
                 Rectangle {
-                    visible: root.item.starred || row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                    visible: root.item.starred || body.hovered;
                     width: 26px;
                     height: 26px;
                     x: 1px;
@@ -273,7 +277,7 @@ component AlbumTrackRow inherits Rectangle {
                 horizontal-stretch: 0;
 
                 Rectangle {
-                    visible: row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                    visible: body.hovered;
                     width: 26px;
                     height: 26px;
                     x: 1px;
@@ -642,6 +646,18 @@ export component AlbumView inherits Rectangle {
                     y: 12px;
                     width: parent.width - 24px;
                     height: parent.height - 24px;
+
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.tracks.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.tracks.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
 
                     for row in root.tracks: AlbumTrackRow {
                         item: row;

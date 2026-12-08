@@ -24,7 +24,8 @@ export global Theme {
 
     // Hover feedback: one rule per kind of clickable, the same in every view.
     //  - rows, cards, tabs and segments: a `hover` wash over what is beneath
-    //    (the selected one is `tile`, or `accent` in a pill group)
+    //    (the chosen tab or segment is `tile`, or `accent` in a pill group);
+    //    a hovered card also grows its cover, as the cursor's does
     //  - flat buttons: `control` fill, content `muted` -> `text`
     //  - solid buttons: `button-hover`; accent buttons: `accent-hover`
     //  - destructive buttons: `danger` fill, white content
@@ -39,6 +40,9 @@ export global Theme {
     out property <color> chip: root.text.with-alpha(0.12);
     out property <color> chip-hover: root.text.with-alpha(0.24);
     out property <color> border-hover: root.text;
+
+    // The keyboard's cursor: an accent-tinted surface, never an outline.
+    out property <color> cursor: root.accent.with-alpha(root.dark ? 0.32 : 0.24);
     out property <color> album-row-bg: root.dark ? #3235398c : #f5f5f58c;
 
     // Release type colors
@@ -60,4 +64,51 @@ export global Theme {
     out property <length> r-control: 2px;
     out property <length> r-panel: 6px;
     out property <string> font-family: "Noto Sans";
+}
+
+// Whether the keyboard or the pointer is steering, and where the keyboard's
+// cursor is. Rows draw the cursor only while keys steer and hover only while
+// the pointer does: a pointer shows where it is by itself. Rust sets `keys` on
+// a handled key; a row clears it when the pointer moves over it.
+export global Steer {
+    in-out property <bool> keys: false;
+
+    // Set by Rust to scroll a list until its cursor's row is in view: the
+    // list ("main", "queue" or "up-next"), the row, and a tick to announce it.
+    in-out property <string> reveal-list;
+    in-out property <int> reveal-row: -1;
+    in-out property <int> reveal-tick: 0;
+
+    // With `anchor`, the main list is asked to bring the cursor to what is
+    // in view instead: it calls `place` with the nearest row in view when
+    // `reveal-row` is not (or is -1, for no cursor yet), and scrolls nothing.
+    in-out property <bool> anchor: false;
+    callback place(int);
+
+    // Where a list of `rows` equal rows should scroll to show `reveal-row`.
+    // `content` and `visible` are its viewport and visible heights, `y` its
+    // viewport-y.
+    pure public function reveal-y(rows: int, content: length, visible: length, y: length) -> length {
+        let h = content / Math.max(1, rows);
+        let top = root.reveal-row * h;
+        if top < -y {
+            return -top;
+        }
+        if top + h > visible - y {
+            return Math.min(0px, visible - top - h);
+        }
+        return y;
+    }
+
+    // Answer an `anchor` request for a list with these measures.
+    public function settle(rows: int, content: length, visible: length, y: length) {
+        let h = content / Math.max(1, rows);
+        if h > 0px {
+            let first = Math.ceil(-y / h - 0.01);
+            let last = Math.max(first, Math.floor((visible - y) / h + 0.01) - 1);
+            if root.reveal-row < first || root.reveal-row > last {
+                root.place(Math.max(first, Math.min(last, root.reveal-row)));
+            }
+        }
+    }
 }

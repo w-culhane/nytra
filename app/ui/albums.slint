@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumCardData, AlbumRowData } from "models.slint";
 import { CoverImage, NytraButton, LinkLabel } from "widgets.slint";
@@ -16,13 +16,25 @@ export component AlbumCard inherits Rectangle {
     callback context-menu(string, length, length);
 
     border-radius: 8px;
-    background: root.card.selected ? Theme.tile : (ta.has-hover ? Theme.hover : transparent);
-    border-width: root.card.selected ? 2px : 0px;
-    border-color: root.card.selected ? Theme.accent : transparent;
+    background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
+
+    // The keyboard's cursor and the pointer's hover are never drawn together.
+    // Either one raises the card: its surface shows and the cover grows into
+    // the card's own padding, so nothing overlaps a neighbour.
+    property <bool> cursor: root.card.selected && Steer.keys;
+    property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover);
+    property <length> grow: (root.cursor || root.hovered) ? Theme.card-pad - 2px : 0px;
+    animate grow {
+        duration: 180ms;
+        easing: ease-out;
+    }
 
     ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Steer.keys = false;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.card.id, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
             }
@@ -42,14 +54,16 @@ export component AlbumCard inherits Rectangle {
             height: self.width;
 
             CoverImage {
-                width: 100%;
-                height: 100%;
+                x: -root.grow;
+                y: -root.grow;
+                width: parent.width + 2 * root.grow;
+                height: parent.height + 2 * root.grow;
                 source: root.card.cover;
             }
 
             // Enqueue button (visible on card hover)
             Rectangle {
-                visible: ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover;
+                visible: root.hovered;
                 x: parent.width - 8px - 38px - 8px - 32px;
                 y: parent.height - 11px - 32px;
                 width: 32px;
@@ -77,7 +91,7 @@ export component AlbumCard inherits Rectangle {
 
             // Play button (visible on card hover)
             Rectangle {
-                visible: ta.has-hover || play-ta.has-hover || enqueue-ta.has-hover;
+                visible: root.hovered;
                 x: parent.width - 8px - 38px;
                 y: parent.height - 8px - 38px;
                 width: 38px;
@@ -296,6 +310,18 @@ export component AlbumsView inherits Rectangle {
     if root.status == "ready" && root.rows.length > 0: ListView {
         width: 100%;
         height: 100%;
+
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.rows.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.rows.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
 
         for row in root.rows: HorizontalLayout {
             spacing: Theme.card-gap;

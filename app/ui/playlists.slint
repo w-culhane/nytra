@@ -1,5 +1,5 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PlaylistCardData, TrackRowData } from "models.slint";
 import { CoverImage, NytraButton, IconButton, LinkLabel } from "widgets.slint";
@@ -17,13 +17,17 @@ component PlaylistListRow inherits Rectangle {
 
     height: 68px;
     border-radius: 6px;
-    background: root.item.selected ? Theme.tile : (row-ta.has-hover ? Theme.hover : transparent);
-    border-width: root.item.selected ? 1.5px : 0px;
-    border-color: root.item.selected ? Theme.accent : transparent;
+    background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
+    // The keyboard's cursor and the pointer's hover are never drawn together.
+    property <bool> cursor: root.item.selected && Steer.keys;
+    property <bool> hovered: !Steer.keys && (row-ta.has-hover || play-btn.has-hover || enq-btn.has-hover || edit-btn.has-hover || del-btn.has-hover);
 
     row-ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Steer.keys = false;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.item.key, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
             }
@@ -107,7 +111,7 @@ component PlaylistListRow inherits Rectangle {
             horizontal-stretch: 0;
             spacing: 6px;
             alignment: center;
-            visible: row-ta.has-hover || play-btn.has-hover || enq-btn.has-hover || edit-btn.has-hover || del-btn.has-hover;
+            visible: root.hovered;
 
             Rectangle {
                 width: 30px;
@@ -315,6 +319,18 @@ export component PlaylistsView inherits Rectangle {
         if root.playlists.length > 0: ListView {
             vertical-stretch: 1;
 
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.playlists.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.playlists.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
+
             for item in root.playlists: PlaylistListRow {
                 item: item;
                 open-playlist(key) => {
@@ -359,14 +375,18 @@ component PlaylistTrackRow inherits Rectangle {
 
     height: 48px;
     border-radius: 4px;
-    background: row-ta.has-hover ? Theme.hover : transparent;
-    border-width: root.item.selected ? 1.5px : 0px;
-    border-color: root.item.selected ? Theme.accent : transparent;
+    background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
+    // The keyboard's cursor and the pointer's hover are never drawn together.
+    property <bool> cursor: root.item.selected && Steer.keys;
+    property <bool> hovered: !Steer.keys && (row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover || up-btn.has-hover || down-btn.has-hover || rm-btn.has-hover);
     opacity: root.item.unavailable ? 0.45 : 1.0;
 
     row-ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Steer.keys = false;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.item.index, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
             }
@@ -474,7 +494,7 @@ component PlaylistTrackRow inherits Rectangle {
             horizontal-stretch: 0;
 
             Rectangle {
-                visible: root.item.starred || row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover || up-btn.has-hover || down-btn.has-hover || rm-btn.has-hover;
+                visible: root.item.starred || root.hovered;
                 width: 24px;
                 height: 24px;
                 x: 1px;
@@ -506,7 +526,7 @@ component PlaylistTrackRow inherits Rectangle {
             horizontal-stretch: 0;
 
             Rectangle {
-                visible: row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover || up-btn.has-hover || down-btn.has-hover || rm-btn.has-hover;
+                visible: root.hovered;
                 width: 24px;
                 height: 24px;
                 x: 1px;
@@ -536,7 +556,7 @@ component PlaylistTrackRow inherits Rectangle {
         HorizontalLayout {
             horizontal-stretch: 0;
             spacing: 2px;
-            visible: root.can-edit && (row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover || up-btn.has-hover || down-btn.has-hover || rm-btn.has-hover);
+            visible: root.can-edit && root.hovered;
 
             Rectangle {
                 width: 22px;
@@ -829,6 +849,18 @@ export component PlaylistView inherits Rectangle {
         if root.tracks.length > 0: ListView {
             horizontal-stretch: 1;
             height: 100%;
+
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.tracks.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.tracks.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
 
             for item[idx] in root.tracks: PlaylistTrackRow {
                 item: item;

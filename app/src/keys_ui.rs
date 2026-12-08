@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use library::StarKind;
 use player::{Command as PlayerCommand, Place};
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::artist::{self, Filter};
 use crate::catalog::{self, Catalog};
@@ -18,7 +18,7 @@ use crate::playlists::{self, PlaylistId};
 use crate::playlists_ui;
 use crate::queue::{Dest, MenuSubmenu, Target};
 use crate::state::View;
-use crate::{HelpRowData, MainWindow, PaletteItemData, go_back, keys, queues};
+use crate::{HelpRowData, MainWindow, PaletteItemData, Steer, go_back, keys, queues};
 
 const GG_WINDOW: Duration = Duration::from_millis(800);
 const SEEK_STEP_US: i64 = 10_000_000;
@@ -118,34 +118,39 @@ pub fn build_state(ctrl: &Controller) -> keys::State {
         .shared
         .with_queues(|q| (q.clearable(active_len), q.slots().len() > 1));
 
-    let track_selected = match &ctrl.view {
-        View::Album(_) => ctrl
-            .album_page
-            .as_ref()
-            .and_then(|p| p.selected_track)
-            .is_some(),
-        View::Playlist(_) => ctrl
-            .playlist_page
-            .as_ref()
-            .and_then(|p| p.selected_track)
-            .is_some(),
-        View::Artist(_) => ctrl
-            .artist_page
-            .as_ref()
-            .and_then(|p| p.selected_remix)
-            .is_some(),
-        _ => false,
-    };
+    // Selection shortcuts act on a cursor the user can see: it is drawn while
+    // the keys steer, and not once the pointer does.
+    let shown = cursor_shown(ctrl);
+    let track_selected = shown
+        && match &ctrl.view {
+            View::Album(_) => ctrl
+                .album_page
+                .as_ref()
+                .and_then(|p| p.selected_track)
+                .is_some(),
+            View::Playlist(_) => ctrl
+                .playlist_page
+                .as_ref()
+                .and_then(|p| p.selected_track)
+                .is_some(),
+            View::Artist(_) => ctrl
+                .artist_page
+                .as_ref()
+                .and_then(|p| p.selected_remix)
+                .is_some(),
+            _ => false,
+        };
 
-    let album_selected = match &ctrl.view {
-        View::Albums => ctrl.selected_album_id.is_some(),
-        View::Artist(_) => ctrl
-            .artist_page
-            .as_ref()
-            .and_then(|p| p.selected_album.as_ref())
-            .is_some(),
-        _ => false,
-    };
+    let album_selected = shown
+        && match &ctrl.view {
+            View::Albums => ctrl.selected_album_id.is_some(),
+            View::Artist(_) => ctrl
+                .artist_page
+                .as_ref()
+                .and_then(|p| p.selected_album.as_ref())
+                .is_some(),
+            _ => false,
+        };
 
     let playlist_editable = match (&ctrl.view, ctrl.playlist_page.as_ref()) {
         (View::Playlist(PlaylistId::Server(_)), Some(page)) => {
@@ -179,7 +184,7 @@ pub fn build_state(ctrl: &Controller) -> keys::State {
         palette: ctrl.palette_open,
         popup: ctrl.shared.popup().is_some(),
         album_selected,
-        playlist_selected: ctrl.selected_playlist_key.is_some(),
+        playlist_selected: shown && ctrl.selected_playlist_key.is_some(),
         playlist_editable,
         track_selected,
         favourites_only: ctrl.shared.library().favourites,
@@ -321,7 +326,155 @@ pub fn dispatch(ctrl: &mut Controller, stroke: keys::Stroke, app: &MainWindow) -
     }
 }
 
+/// Whether the keyboard's cursor is drawn, and so can be acted on. It is while
+/// the keys steer; a row clears this once the pointer moves over it.
+fn cursor_shown(ctrl: &Controller) -> bool {
+    ctrl.window
+        .upgrade()
+        .is_some_and(|app| app.global::<Steer>().get_keys())
+}
+
+/// Whether the cursor is in the queue panel or the now playing view, not in
+/// the page's own list.
+fn cursor_in_panel(ctrl: &Controller) -> bool {
+    ctrl.now_playing_open || (ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some())
+}
+
+/// The list holding the cursor, as `Steer.reveal-list` names it, and the
+/// cursor's row there. The artist page's sections are not a list of equal
+/// rows, so a cursor among them has no row.
+fn cursor_row(ctrl: &Controller, app: &MainWindow) -> Option<(&'static str, usize)> {
+    if ctrl.now_playing_open {
+        let row = app.get_np_up_next().iter().position(|r| r.selected)?;
+        return Some(("up-next", row));
+    }
+    if ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some() {
+        let row = app.get_queue_tracks().iter().position(|r| r.selected)?;
+        return Some(("queue", row));
+    }
+    let row = match &ctrl.view {
+        View::Albums => {
+            let id = ctrl.selected_album_id.as_deref()?;
+            let index = arranged_album_ids(ctrl).iter().position(|x| x == id)?;
+            index / ctrl.grid_columns.max(1)
+        }
+        View::Playlists => app.get_playlist_cards().iter().position(|r| r.selected)?,
+        View::Album(_) => app.get_album_tracks().iter().position(|r| r.selected)?,
+        View::Playlist(_) => app.get_playlist_tracks().iter().position(|r| r.selected)?,
+        View::Artist(_) => app
+            .get_artist_remix_tracks()
+            .iter()
+            .position(|r| r.selected)?,
+        View::Settings => return None,
+    };
+    Some(("main", row))
+}
+
+/// Put the cursor on `row` of the page's list, keeping its column in a grid.
+/// Returns whether the page has such a row.
+pub fn place_cursor(ctrl: &mut Controller, app: &MainWindow, row: usize) -> bool {
+    let track_at = |tracks: ModelRc<crate::TrackRowData>| {
+        // A disc heading is not a track: take the one under it.
+        (row..tracks.row_count())
+            .filter_map(|r| tracks.row_data(r))
+            .find_map(|r| usize::try_from(r.index).ok())
+    };
+    let placed = match &ctrl.view {
+        View::Albums => {
+            let ids = arranged_album_ids(ctrl);
+            let cols = ctrl.grid_columns.max(1);
+            let column = ctrl
+                .selected_album_id
+                .as_deref()
+                .and_then(|id| ids.iter().position(|x| x == id))
+                .map_or(0, |index| index % cols);
+            let Some(last) = ids.len().checked_sub(1) else {
+                return false;
+            };
+            ctrl.selected_album_id = Some(ids[(row * cols + column).min(last)].clone());
+            true
+        }
+        View::Playlists => {
+            let list = arranged_playlist_keys(ctrl);
+            let Some(last) = list.len().checked_sub(1) else {
+                return false;
+            };
+            ctrl.selected_playlist_key = Some(list[row.min(last)].clone());
+            true
+        }
+        View::Album(_) => match (track_at(app.get_album_tracks()), ctrl.album_page.as_mut()) {
+            (Some(track), Some(page)) => {
+                page.selected_track = Some(track);
+                true
+            }
+            _ => false,
+        },
+        View::Playlist(_) => {
+            match (
+                track_at(app.get_playlist_tracks()),
+                ctrl.playlist_page.as_mut(),
+            ) {
+                (Some(track), Some(page)) => {
+                    page.selected_track = Some(track);
+                    true
+                }
+                _ => false,
+            }
+        }
+        View::Artist(_) | View::Settings => false,
+    };
+    if placed {
+        ctrl.sync_current_library_view();
+    }
+    placed
+}
+
+/// Scroll the cursor's list until the cursor is in view.
+fn reveal_cursor(ctrl: &Controller, app: &MainWindow) {
+    if let Some((list, row)) = cursor_row(ctrl, app) {
+        announce(app, list, row as i32, false);
+    }
+}
+
+/// Tell the lists where the cursor is (see `Steer` in `theme.slint`).
+fn announce(app: &MainWindow, list: &str, row: i32, anchor: bool) {
+    let steer = app.global::<Steer>();
+    steer.set_reveal_list(list.into());
+    steer.set_reveal_row(row);
+    steer.set_anchor(anchor);
+    steer.set_reveal_tick(steer.get_reveal_tick().wrapping_add(1));
+}
+
+/// An arrow key: move the cursor, and keep it in view.
+fn steer_cursor(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow) {
+    let shown = app.global::<Steer>().get_keys();
+    let row = cursor_row(ctrl, app);
+    // The first press only brings back a cursor that was not being drawn. The
+    // pointer may have scrolled it away since, or there may be none yet: the
+    // page's list then puts it on what is in view, through `place_cursor`.
+    let listed = matches!(
+        ctrl.view,
+        View::Albums | View::Playlists | View::Album(_) | View::Playlist(_)
+    );
+    if !shown && listed && !cursor_in_panel(ctrl) {
+        announce(app, "main", row.map_or(-1, |(_, row)| row as i32), true);
+        return;
+    }
+    if shown || row.is_none() {
+        move_selection(ctrl, dx, dy, app);
+    }
+    reveal_cursor(ctrl, app);
+}
+
 pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
+    carry_out(ctrl, cmd);
+    // The keys steer now: the cursor is drawn, and hover is not.
+    if let Some(app) = ctrl.window.upgrade() {
+        app.global::<Steer>().set_keys(true);
+    }
+}
+
+fn carry_out(ctrl: &mut Controller, cmd: keys::Command) {
     use keys::Command::*;
     let Some(app) = ctrl.window.upgrade() else {
         return;
@@ -524,19 +677,25 @@ pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
             ctrl.now_playing_open = !ctrl.now_playing_open;
             ctrl.sync_now_playing_ui();
         }
-        Left => move_selection(ctrl, -1, 0, &app),
-        Right => move_selection(ctrl, 1, 0, &app),
-        Up => move_selection(ctrl, 0, -1, &app),
+        Left => steer_cursor(ctrl, -1, 0, &app),
+        Right => steer_cursor(ctrl, 1, 0, &app),
+        Up => steer_cursor(ctrl, 0, -1, &app),
         Down => {
             if app.get_search_has_focus() {
                 app.invoke_focus_root();
             }
-            move_selection(ctrl, 0, 1, &app);
+            steer_cursor(ctrl, 0, 1, &app);
         }
-        PageUp => move_selection(ctrl, 0, -5, &app),
-        PageDown => move_selection(ctrl, 0, 5, &app),
-        First => jump_selection(ctrl, true, &app),
-        Last => jump_selection(ctrl, false, &app),
+        PageUp => steer_cursor(ctrl, 0, -5, &app),
+        PageDown => steer_cursor(ctrl, 0, 5, &app),
+        First => {
+            jump_selection(ctrl, true, &app);
+            reveal_cursor(ctrl, &app);
+        }
+        Last => {
+            jump_selection(ctrl, false, &app);
+            reveal_cursor(ctrl, &app);
+        }
         Open => activate_selection(ctrl),
         Play => play_selection(ctrl, Some(false)),
         ShuffleAlbum => play_selection(ctrl, Some(true)),

@@ -269,6 +269,7 @@ pub fn run(
         return run_perf_benchmarks(app, shared, ctrl, &mut session);
     }
 
+    check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
     check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
 
     // Open first album if catalog is non-empty
@@ -429,6 +430,49 @@ fn check_clicks_after_window_drag(
     }
     session.settle(shared, GAP);
     println!("smoke: clicks land after window move and resize");
+    Ok(())
+}
+
+/// The first arrow key only shows the cursor, on an album in view; the pointer
+/// hides it again; the next keys move it.
+fn check_cursor_starts_in_view(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use crate::keys::Command;
+    let Catalog::Ready(albums) = shared.catalog() else {
+        return Ok(());
+    };
+    let columns = ctrl.borrow().grid_columns;
+    if albums.len() <= columns {
+        return Ok(());
+    }
+    let steer = app.global::<crate::Steer>();
+    let mut press = |command| {
+        keys_ui::run_command(&mut ctrl.borrow_mut(), command);
+        session.settle(shared, Duration::from_millis(80));
+        ctrl.borrow().selected_album_id.clone()
+    };
+    let first = press(Command::Down);
+    if first.is_none() || !steer.get_keys() {
+        return Err("the first arrow key did not show a cursor".into());
+    }
+    steer.set_keys(false);
+    if press(Command::Down) != first {
+        return Err("the arrow key that brings the cursor back also moved it".into());
+    }
+    if press(Command::Down) == first {
+        return Err("the arrow key did not move the cursor".into());
+    }
+    if press(Command::Up) != first {
+        return Err("the cursor did not return to where it started".into());
+    }
+    eprintln!("smoke: the cursor starts in view and follows the keys");
+    ctrl.borrow_mut().selected_album_id = None;
+    ctrl.borrow().sync_current_library_view();
+    steer.set_keys(false);
     Ok(())
 }
 

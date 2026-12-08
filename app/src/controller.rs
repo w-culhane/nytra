@@ -531,9 +531,23 @@ impl Controller {
             c.borrow_mut().retry_active_view();
         });
 
+        // A list answering the first arrow key with the row to start from.
+        let c = Rc::clone(ctrl);
+        let weak = app.as_weak();
+        app.global::<crate::Steer>().on_place(move |row| {
+            if let Some(app) = weak.upgrade() {
+                keys_ui::place_cursor(&mut c.borrow_mut(), &app, row.max(0) as usize);
+            }
+        });
+
         let c = Rc::clone(ctrl);
         app.on_open_album(move |id| {
-            c.borrow_mut().navigate_to(View::Album(id.into()));
+            let mut ctrl = c.borrow_mut();
+            // The keys pick up from the album last opened in the grid.
+            if matches!(ctrl.view, View::Albums) {
+                ctrl.selected_album_id = Some(id.to_string());
+            }
+            ctrl.navigate_to(View::Album(id.into()));
         });
 
         let c = Rc::clone(ctrl);

@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumRowData, ArtistSectionData, ArtistTabData, TrackRowData } from "models.slint";
 import { CoverImage, NytraButton, IconButton, LinkLabel } from "widgets.slint";
@@ -19,14 +19,18 @@ component RemixTrackRow inherits Rectangle {
 
     height: 52px;
     border-radius: 6px;
-    background: row-ta.has-hover ? Theme.hover : transparent;
-    border-width: root.item.selected ? 1.5px : 0px;
-    border-color: root.item.selected ? Theme.accent : transparent;
+    background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
+    // The keyboard's cursor and the pointer's hover are never drawn together.
+    property <bool> cursor: root.item.selected && Steer.keys;
+    property <bool> hovered: !Steer.keys && (row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover);
     opacity: root.item.unavailable ? 0.45 : 1.0;
 
     row-ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Steer.keys = false;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.item.index, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
             }
@@ -164,7 +168,7 @@ component RemixTrackRow inherits Rectangle {
             horizontal-stretch: 0;
 
             Rectangle {
-                visible: root.item.starred || row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                visible: root.item.starred || root.hovered;
                 width: 26px;
                 height: 26px;
                 x: 1px;
@@ -197,7 +201,7 @@ component RemixTrackRow inherits Rectangle {
             horizontal-stretch: 0;
 
             Rectangle {
-                visible: row-ta.has-hover || fav-btn.has-hover || enq-btn.has-hover;
+                visible: root.hovered;
                 width: 26px;
                 height: 26px;
                 x: 1px;
@@ -471,6 +475,18 @@ export component ArtistView inherits Rectangle {
         // Remixed tab track list
         if root.remixed-active: ListView {
             vertical-stretch: 1;
+
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.remix-tracks.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.remix-tracks.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
 
             for row in root.remix-tracks: RemixTrackRow {
                 item: row;

@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { QueueSlotData, QueueTrackData } from "models.slint";
 import { CoverImage, IconButton, NytraButton } from "widgets.slint";
@@ -21,9 +21,10 @@ component QueueTrackRow inherits Rectangle {
 
     height: 48px;
     border-radius: Theme.r-control;
-    background: root.is-dragged ? Theme.tile : (root.item.current ? Theme.tile : (!root.dragging-any && row-ta.has-hover ? Theme.hover : transparent));
-    border-width: root.item.selected ? 1.5px : 0px;
-    border-color: root.item.selected ? Theme.accent : transparent;
+    background: root.is-dragged ? Theme.tile : (root.cursor ? Theme.cursor : (root.item.current ? Theme.tile : (root.hovered ? Theme.hover : transparent)));
+    // The keyboard's cursor and the pointer's hover are never drawn together.
+    property <bool> cursor: root.item.selected && Steer.keys;
+    property <bool> hovered: !Steer.keys && !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover);
     opacity: root.is-dragged ? 0.45 : 1.0;
 
     // Top drop indicator
@@ -49,6 +50,9 @@ component QueueTrackRow inherits Rectangle {
         mouse-cursor: root.dragging-any ? MouseCursor.grabbing : MouseCursor.pointer;
 
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Steer.keys = false;
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.item.entry-id, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
             } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -95,7 +99,7 @@ component QueueTrackRow inherits Rectangle {
             width: 14px;
             horizontal-stretch: 0;
 
-            if !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover): Image {
+            if root.hovered: Image {
                 width: 14px;
                 height: 14px;
                 x: 0px;
@@ -166,7 +170,7 @@ component QueueTrackRow inherits Rectangle {
             horizontal-stretch: 0;
 
             Rectangle {
-                visible: !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover);
+                visible: root.hovered;
                 width: 24px;
                 height: 24px;
                 x: 0px;
@@ -474,6 +478,14 @@ export component QueuePanel inherits Rectangle {
                 y: 0px;
                 width: parent.width - 12px;
                 height: parent.height - 6px;
+
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "queue" {
+                    self.content-y = Steer.reveal-y(root.tracks.length, self.content-height, self.visible-height, self.content-y);
+                }
+            }
 
                 for item[idx] in root.tracks: QueueTrackRow {
                     item: item;
