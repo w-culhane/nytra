@@ -31,14 +31,21 @@ pub fn is_remix(album: &Album) -> bool {
         .any(|r| r.eq_ignore_ascii_case("remix"))
 }
 
-/// All the album's genres from the OpenSubsonic list, or the single classic
-/// genre when the server sends no list.
+/// Most genres shown on an album page, so a heavily tagged release cannot
+/// push the play buttons far down the column.
+pub const MAX_GENRES: usize = 6;
+
+/// The album's genres from the OpenSubsonic list, or the single classic genre
+/// when the server sends no list, up to [`MAX_GENRES`].
 pub fn genres(album: &Album) -> Vec<&str> {
     let mut names: Vec<&str> = Vec::new();
     let listed = album.genres.iter().map(|g| g.name.trim());
     for name in listed.chain(album.genre.as_deref().map(str::trim)) {
         if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             names.push(name);
+            if names.len() == MAX_GENRES {
+                break;
+            }
         }
     }
     names
@@ -239,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_every_genre() {
+    fn lists_genres_up_to_the_cap() {
         let g = |v| {
             genres(&album(v).album)
                 .into_iter()
@@ -253,6 +260,10 @@ mod tests {
         );
         assert_eq!(g(json!({ "genre": "Ambient" })), ["Ambient"]);
         assert!(g(json!({ "genre": "", "genres": [] })).is_empty());
+        let many: Vec<_> = (0..MAX_GENRES + 3)
+            .map(|i| json!({ "name": format!("Genre {i}") }))
+            .collect();
+        assert_eq!(g(json!({ "genres": many })).len(), MAX_GENRES);
     }
 
     #[test]
