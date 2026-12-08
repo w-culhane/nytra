@@ -187,7 +187,7 @@ pub fn sync_queue_panel(
     let current_id = np.queue.current_id();
     let active_len = np.queue.len();
 
-    let (active_name, clearable, slot_rows) = shared.with_queues(|q| {
+    let (active_id_str, active_name, clearable, slot_rows) = shared.with_queues(|q| {
         let active_id = q.active();
         let active_name = q.active_slot().name.clone();
         let clearable = q.clearable(active_len);
@@ -210,10 +210,31 @@ pub fn sync_queue_panel(
                 }
             })
             .collect();
-        (active_name, clearable, rows)
+        (active_id.to_string(), active_name, clearable, rows)
     });
 
+    let total_secs: u64 = np
+        .queue
+        .entries()
+        .iter()
+        .map(|e| u64::from(e.track.song.duration.unwrap_or(0)))
+        .sum();
+    let summary = if active_len == 0 {
+        String::new()
+    } else {
+        format!(
+            "{active_len} {} · {}",
+            if active_len == 1 { "track" } else { "tracks" },
+            crate::album::length(
+                total_secs.min(u64::from(u32::MAX)) as u32,
+                active_len as u32
+            ),
+        )
+    };
+
+    app.set_queue_active_id(active_id_str.into());
     app.set_queue_active_name(active_name.into());
+    app.set_queue_summary(summary.into());
     app.set_queue_clearable(clearable);
     app.set_queue_slots(ModelRc::new(VecModel::from(slot_rows)));
 

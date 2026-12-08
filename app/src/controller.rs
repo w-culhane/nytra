@@ -760,6 +760,36 @@ impl Controller {
         });
 
         let c = Rc::clone(ctrl);
+        app.on_queue_save_as_playlist(move || {
+            let mut ctrl = c.borrow_mut();
+            let song_ids: Vec<String> = ctrl.shared.with_now_playing(|np| {
+                np.queue
+                    .entries()
+                    .iter()
+                    .map(|e| e.track.song.id.clone())
+                    .collect()
+            });
+            if song_ids.is_empty() {
+                return;
+            }
+            let queue_name = ctrl.shared.with_queues(|q| q.active_slot().name.clone());
+            let suggested_name = if queue_name == queues::DEFAULT_NAME {
+                String::new()
+            } else {
+                queue_name
+            };
+            ctrl.playlist_dialog = Some(PlaylistDialogState {
+                dialog: PlaylistDialog::Create {
+                    song_ids,
+                    suggested_name,
+                    open_after: false,
+                },
+                busy: false,
+            });
+            ctrl.sync_playlist_dialog_ui();
+        });
+
+        let c = Rc::clone(ctrl);
         app.on_queue_jump_entry(move |id| {
             playback_ui::jump_queue_entry(&c.borrow().shared, id.as_str());
         });

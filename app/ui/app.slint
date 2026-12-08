@@ -139,7 +139,9 @@ export component MainWindow inherits Window {
     out property <bool> player-seek-dragging: player-bar.seek-dragging;
 
     // Queue panel state
+    in property <string> queue-active-id: "";
     in property <string> queue-active-name: "Queue";
+    in property <string> queue-summary: "";
     in property <[QueueSlotData]> queue-slots;
     in property <[QueueTrackData]> queue-tracks;
     in property <bool> queue-clearable: false;
@@ -308,6 +310,7 @@ export component MainWindow inherits Window {
     callback queue-select-slot(string);
     callback queue-remove-slot(string);
     callback queue-clear-all();
+    callback queue-save-as-playlist();
     callback queue-jump-entry(string);
     callback queue-move-entry(string, int);
     callback queue-remove-entry(string);
@@ -843,38 +846,54 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.queue-open: QueuePanel {
+                if root.queue-open: Rectangle {
+                    width: 340px + Theme.edge;
                     height: 100%;
-                    active-queue-name: root.queue-active-name;
-                    slots: root.queue-slots;
-                    tracks: root.queue-tracks;
-                    clearable: root.queue-clearable;
-                    close-panel => {
-                        root.toggle-queue();
-                    }
-                    select-slot(id) => {
-                        root.queue-select-slot(id);
-                    }
-                    remove-slot(id) => {
-                        root.queue-remove-slot(id);
-                    }
-                    clear-all => {
-                        root.queue-clear-all();
-                    }
-                    jump-entry(id) => {
-                        root.queue-jump-entry(id);
-                    }
-                    move-entry(id, to) => {
-                        root.queue-move-entry(id, to);
-                    }
-                    remove-entry(id) => {
-                        root.queue-remove-entry(id);
-                    }
-                    open-artist(id) => {
-                        root.open-artist(id);
-                    }
-                    context-menu(id, x, y) => {
-                        root.queue-context-menu(id, x, y);
+                    horizontal-stretch: 0;
+                    background: transparent;
+
+                    QueuePanel {
+                        x: 0px;
+                        y: 0px;
+                        width: 340px;
+                        height: 100%;
+                        active-queue-id: root.queue-active-id;
+                        active-queue-name: root.queue-active-name;
+                        summary: root.queue-summary;
+                        offline-mode: root.offline-mode;
+                        slots: root.queue-slots;
+                        tracks: root.queue-tracks;
+                        clearable: root.queue-clearable;
+                        close-panel => {
+                            root.toggle-queue();
+                        }
+                        select-slot(id) => {
+                            root.queue-select-slot(id);
+                        }
+                        remove-slot(id) => {
+                            root.queue-remove-slot(id);
+                        }
+                        save-as-playlist => {
+                            root.queue-save-as-playlist();
+                        }
+                        clear-all => {
+                            root.queue-clear-all();
+                        }
+                        jump-entry(id) => {
+                            root.queue-jump-entry(id);
+                        }
+                        move-entry(id, to) => {
+                            root.queue-move-entry(id, to);
+                        }
+                        remove-entry(id) => {
+                            root.queue-remove-entry(id);
+                        }
+                        open-artist(id) => {
+                            root.open-artist(id);
+                        }
+                        context-menu(id, x, y) => {
+                            root.queue-context-menu(id, x, y);
+                        }
                     }
                 }
             }

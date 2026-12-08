@@ -3,140 +3,125 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { QueueSlotData, QueueTrackData } from "models.slint";
 import { CoverImage, IconButton, NytraButton } from "widgets.slint";
-import { CreditRun } from "album.slint";
-
-component QueueSlotRow inherits Rectangle {
-    in property <QueueSlotData> slot;
-    in property <bool> can-delete: false;
-
-    callback select-slot(string);
-    callback remove-slot(string);
-
-    height: 30px;
-    border-radius: 4px;
-    background: root.slot.active ? Theme.accent : (ta.has-hover ? Theme.tile : transparent);
-
-    ta := TouchArea {
-        enabled: root.slot.can-switch || root.slot.active;
-        mouse-cursor: root.slot.can-switch ? pointer : default;
-        clicked => {
-            if root.slot.can-switch {
-                root.select-slot(root.slot.id);
-            }
-        }
-    }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 4px;
-        spacing: 6px;
-        alignment: stretch;
-
-        Text {
-            horizontal-stretch: 1;
-            text: root.slot.name;
-            color: root.slot.active ? Theme.on-accent : Theme.text;
-            font-size: 13px;
-            font-weight: root.slot.active ? 600 : 400;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        Text {
-            horizontal-stretch: 0;
-            text: root.slot.count;
-            color: root.slot.active ? Theme.on-accent : Theme.muted;
-            opacity: root.slot.active ? 0.85 : 1.0;
-            font-size: 12px;
-            vertical-alignment: center;
-        }
-
-        Rectangle {
-            width: 22px;
-            horizontal-stretch: 0;
-
-            Rectangle {
-                visible: root.can-delete && (ta.has-hover || del-ta.has-hover || root.slot.active);
-                width: 20px;
-                height: 20px;
-                x: 1px;
-                y: 5px;
-                border-radius: 10px;
-                background: del-ta.has-hover ? (root.slot.active ? #00000040 : Theme.control) : transparent;
-
-                del-ta := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.remove-slot(root.slot.id);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 4px;
-                    y: 4px;
-                    source: Icons.close;
-                    colorize: root.slot.active ? Theme.on-accent : Theme.muted;
-                }
-            }
-        }
-    }
-}
 
 component QueueTrackRow inherits Rectangle {
     in property <QueueTrackData> item;
-    in property <bool> is-first: false;
-    in property <bool> is-last: false;
+    in property <int> total-tracks: 0;
+    in property <bool> dragging-any: false;
+    in property <bool> is-dragged: false;
+    in property <bool> drop-above: false;
+    in property <bool> drop-below: false;
 
     callback jump(string);
-    callback move-up(string, int);
-    callback move-down(string, int);
+    callback drag-started(string, int);
+    callback drag-moved(int);
+    callback drag-ended(bool);
     callback remove-entry(string);
-    callback open-artist(string);
     callback context-menu(string, length, length);
 
     height: 48px;
-    border-radius: 4px;
-    background: root.item.current ? Theme.tile : (row-ta.has-hover ? Theme.row-hover : transparent);
+    border-radius: Theme.r-control;
+    background: root.is-dragged ? Theme.tile : (root.item.current ? Theme.tile : (!root.dragging-any && row-ta.has-hover ? Theme.row-hover : transparent));
     border-width: root.item.selected ? 1.5px : 0px;
     border-color: root.item.selected ? Theme.accent : transparent;
+    opacity: root.is-dragged ? 0.45 : 1.0;
+
+    // Top drop indicator
+    if root.drop-above: Rectangle {
+        x: 4px;
+        y: 0px;
+        width: parent.width - 8px;
+        height: 2px;
+        background: Theme.accent;
+    }
+
+    // Bottom drop indicator
+    if root.drop-below: Rectangle {
+        x: 4px;
+        y: parent.height - 2px;
+        width: parent.width - 8px;
+        height: 2px;
+        background: Theme.accent;
+    }
 
     row-ta := TouchArea {
-        mouse-cursor: pointer;
+        property <bool> drag-active: false;
+        mouse-cursor: root.dragging-any ? MouseCursor.grabbing : MouseCursor.pointer;
+
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.context-menu(root.item.entry-id, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.drag-active = false;
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                if self.drag-active {
+                    self.drag-active = false;
+                    root.drag-ended(true);
+                } else {
+                    root.jump(root.item.entry-id);
+                }
+            } else if event.kind == PointerEventKind.cancel {
+                if self.drag-active {
+                    self.drag-active = false;
+                    root.drag-ended(false);
+                }
             }
         }
-        clicked => {
-            root.jump(root.item.entry-id);
+
+        moved => {
+            if self.pressed {
+                let dy = self.mouse-y - self.pressed-y;
+                if !self.drag-active && (dy > 5px || dy < -5px) {
+                    self.drag-active = true;
+                    root.drag-started(root.item.entry-id, root.item.index);
+                }
+                if self.drag-active && root.total-tracks > 0 {
+                    let delta = Math.round(dy / 48px);
+                    let target = Math.clamp(root.item.index + delta, 0, root.total-tracks - 1);
+                    root.drag-moved(target);
+                }
+            }
         }
     }
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
         spacing: 8px;
         alignment: stretch;
 
+        // Drag grip (visible on hover)
         Rectangle {
-            width: 34px;
-            height: 34px;
-            y: (parent.height - self.height) / 2;
+            width: 14px;
             horizontal-stretch: 0;
 
-            CoverImage {
-                width: 100%;
-                height: 100%;
-                source: root.item.cover;
-                radius: 3px;
+            if !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover): Image {
+                width: 14px;
+                height: 14px;
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                source: Icons.grip;
+                colorize: Theme.muted;
             }
         }
 
+        // Cover art (36x36)
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            CoverImage {
+                width: 36px;
+                height: 36px;
+                source: root.item.cover;
+                radius: Theme.r-control;
+            }
+        }
+
+        // Title & artist (strictly bounded so duration & remove button never clip)
         Rectangle {
             horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
             clip: true;
 
             VerticalLayout {
@@ -149,21 +134,12 @@ component QueueTrackRow inherits Rectangle {
                     width: 100%;
                     text: root.item.title;
                     color: root.item.current ? Theme.accent : Theme.text;
-                    font-size: 13px;
+                    font-size: 14px;
                     font-weight: root.item.current ? 600 : 400;
                     overflow: elide;
                 }
 
-                if root.item.artist-parts.length > 0: CreditRun {
-                    parts: root.item.artist-parts;
-                    text-color: Theme.muted;
-                    font-size: 12px;
-                    open-artist(id) => {
-                        root.open-artist(id);
-                    }
-                }
-
-                if root.item.artist-parts.length == 0 && root.item.artist != "": Text {
+                if root.item.artist != "": Text {
                     width: 100%;
                     text: root.item.artist;
                     color: Theme.muted;
@@ -173,71 +149,30 @@ component QueueTrackRow inherits Rectangle {
             }
         }
 
-        // Hover actions: move up, move down, remove
-        HorizontalLayout {
+        // Duration (always visible, never clipped)
+        Text {
+            width: 38px;
             horizontal-stretch: 0;
-            spacing: 2px;
-            alignment: center;
-            visible: row-ta.has-hover || up-ta.has-hover || down-ta.has-hover || rm-ta.has-hover;
+            text: root.item.duration;
+            color: Theme.muted;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        // Remove button (visible on hover)
+        Rectangle {
+            width: 24px;
+            horizontal-stretch: 0;
 
             Rectangle {
-                width: 22px;
-                height: 22px;
+                visible: !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover);
+                width: 24px;
+                height: 24px;
+                x: 0px;
                 y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: up-ta.has-hover && !root.is-first ? Theme.control : transparent;
-                opacity: root.is-first ? 0.3 : 1.0;
-
-                up-ta := TouchArea {
-                    enabled: parent.visible && !root.is-first;
-                    mouse-cursor: !root.is-first ? pointer : default;
-                    clicked => {
-                        root.move-up(root.item.entry-id, root.item.index - 1);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.chevron-up;
-                    colorize: Theme.text;
-                }
-            }
-
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: down-ta.has-hover && !root.is-last ? Theme.control : transparent;
-                opacity: root.is-last ? 0.3 : 1.0;
-
-                down-ta := TouchArea {
-                    enabled: parent.visible && !root.is-last;
-                    mouse-cursor: !root.is-last ? pointer : default;
-                    clicked => {
-                        root.move-down(root.item.entry-id, root.item.index + 1);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.chevron-down;
-                    colorize: Theme.text;
-                }
-            }
-
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: rm-ta.has-hover ? Theme.danger : transparent;
+                border-radius: Theme.r-control;
+                background: rm-ta.has-hover ? Theme.control : transparent;
 
                 rm-ta := TouchArea {
                     enabled: parent.visible;
@@ -248,31 +183,23 @@ component QueueTrackRow inherits Rectangle {
                 }
 
                 Image {
-                    width: 12px;
-                    height: 12px;
+                    width: 14px;
+                    height: 14px;
                     x: 5px;
                     y: 5px;
                     source: Icons.close;
-                    colorize: rm-ta.has-hover ? #ffffff : Theme.muted;
+                    colorize: rm-ta.has-hover ? Theme.text : Theme.muted;
                 }
             }
-        }
-
-        Text {
-            visible: !(row-ta.has-hover || up-ta.has-hover || down-ta.has-hover || rm-ta.has-hover);
-            width: 38px;
-            horizontal-stretch: 0;
-            text: root.item.duration;
-            color: Theme.muted;
-            font-size: 12px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
         }
     }
 }
 
 export component QueuePanel inherits Rectangle {
+    in property <string> active-queue-id: "";
     in property <string> active-queue-name: "Queue";
+    in property <string> summary: "";
+    in property <bool> offline-mode: false;
     in property <[QueueSlotData]> slots;
     in property <[QueueTrackData]> tracks;
     in property <bool> clearable: false;
@@ -280,6 +207,7 @@ export component QueuePanel inherits Rectangle {
     callback close-panel();
     callback select-slot(string);
     callback remove-slot(string);
+    callback save-as-playlist();
     callback clear-all();
     callback jump-entry(string);
     callback move-entry(string, int);
@@ -287,33 +215,171 @@ export component QueuePanel inherits Rectangle {
     callback open-artist(string);
     callback context-menu(string, length, length);
 
-    width: 320px;
-    background: Theme.panel;
+    property <bool> dragging: false;
+    property <string> drag-entry-id: "";
+    property <int> drag-from-index: -1;
+    property <int> drag-to-index: -1;
 
-    // Left 1px hairline border
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 1px;
-        height: parent.height;
-        background: Theme.border;
-    }
+    width: 340px;
+    background: Theme.panel;
+    border-radius: Theme.r-panel;
+    clip: true;
 
     VerticalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
         padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 8px;
+        padding-bottom: 0px;
+        spacing: 6px;
 
-        // Header
+        // Header: Queue switcher dropdown + remove active queue button
         HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
             spacing: 6px;
             alignment: stretch;
 
-            Text {
+            if root.slots.length > 1: Rectangle {
                 horizontal-stretch: 1;
-                text: root.slots.length > 1 ? "Queues (" + root.slots.length + ")" : root.active-queue-name;
+                min-width: 0px;
+                height: Theme.control-h;
+                border-radius: Theme.r-control;
+                background: Theme.tile;
+                border-width: 1px;
+                border-color: switcher-ta.has-hover ? Theme.accent : Theme.border;
+
+                switcher-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        queue-menu.show();
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    alignment: stretch;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.active-queue-name;
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        horizontal-stretch: 0;
+                        text: "(" + root.slots.length + ")";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: Icons.chevron-down;
+                            colorize: Theme.muted;
+                        }
+                    }
+                }
+
+                queue-menu := PopupWindow {
+                    x: 0px;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+
+                    Rectangle {
+                        background: Theme.tile;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.r-control;
+
+                        VerticalLayout {
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+
+                            for slot in root.slots: Rectangle {
+                                height: 32px;
+                                background: (!slot.active && slot-ta.has-hover) ? Theme.accent : transparent;
+                                opacity: (slot.can-switch || slot.active) ? 1.0 : 0.5;
+
+                                slot-ta := TouchArea {
+                                    enabled: slot.can-switch;
+                                    mouse-cursor: slot.can-switch ? pointer : default;
+                                    clicked => {
+                                        queue-menu.close();
+                                        root.select-slot(slot.id);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 4px;
+                                    spacing: 8px;
+                                    alignment: stretch;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: slot.name;
+                                        color: slot.active ? Theme.accent : (slot-ta.has-hover ? Theme.on-accent : Theme.text);
+                                        font-size: 14px;
+                                        font-weight: slot.active ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 0;
+                                        text: slot.count;
+                                        color: (!slot.active && slot-ta.has-hover) ? Theme.on-accent : Theme.muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 24px;
+                                        height: 24px;
+                                        y: 4px;
+                                        horizontal-stretch: 0;
+                                        border-radius: Theme.r-control;
+                                        background: del-slot-ta.has-hover ? Theme.control : transparent;
+
+                                        del-slot-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                queue-menu.close();
+                                                root.remove-slot(slot.id);
+                                            }
+                                        }
+
+                                        Image {
+                                            width: 13px;
+                                            height: 13px;
+                                            x: 5.5px;
+                                            y: 5.5px;
+                                            source: Icons.close;
+                                            colorize: (!slot.active && slot-ta.has-hover) ? Theme.on-accent : Theme.muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.slots.length <= 1: Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.active-queue-name;
                 color: Theme.text;
                 font-size: 15px;
                 font-weight: 600;
@@ -321,42 +387,71 @@ export component QueuePanel inherits Rectangle {
                 overflow: elide;
             }
 
-            if root.clearable: NytraButton {
-                text: "Clear";
-                clicked => {
-                    root.clear-all();
-                }
-            }
-
             IconButton {
+                horizontal-stretch: 0;
                 icon: Icons.close;
                 flat: true;
+                enabled: root.tracks.length > 0 || root.slots.length > 1;
                 clicked => {
-                    root.close-panel();
+                    root.remove-slot(root.active-queue-id);
                 }
             }
         }
 
-        // Queue switcher when multiple queues exist
-        if root.slots.length > 1: ListView {
-            height: Math.min(130px, root.slots.length * 32px);
-            horizontal-stretch: 0;
+        // Subhead: summary + save as playlist
+        if root.tracks.length > 0: HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            spacing: 8px;
+            alignment: stretch;
 
-            for slot in root.slots: QueueSlotRow {
-                slot: slot;
-                can-delete: root.clearable;
-                select-slot(id) => {
-                    root.select-slot(id);
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.summary;
+                color: Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                horizontal-stretch: 0;
+                height: 24px;
+                min-width: save-row.preferred-width;
+                border-radius: Theme.r-control;
+                background: (!root.offline-mode && save-ta.has-hover) ? Theme.tile : transparent;
+                opacity: root.offline-mode ? 0.45 : 1.0;
+
+                save-ta := TouchArea {
+                    enabled: !root.offline-mode;
+                    mouse-cursor: !root.offline-mode ? pointer : default;
+                    clicked => {
+                        root.save-as-playlist();
+                    }
                 }
-                remove-slot(id) => {
-                    root.remove-slot(id);
+
+                save-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: Icons.plus;
+                            colorize: save-ta.has-hover ? Theme.text : Theme.muted;
+                        }
+                    }
+                    Text {
+                        text: "Save";
+                        font-size: 12px;
+                        color: save-ta.has-hover ? Theme.text : Theme.muted;
+                        vertical-alignment: center;
+                    }
                 }
             }
-        }
-
-        if root.slots.length > 1: Rectangle {
-            height: 1px;
-            background: Theme.border;
         }
 
         if root.tracks.length == 0: Rectangle {
@@ -371,30 +466,78 @@ export component QueuePanel inherits Rectangle {
             }
         }
 
-        if root.tracks.length > 0: ListView {
+        if root.tracks.length > 0: Rectangle {
             vertical-stretch: 1;
 
-            for item[idx] in root.tracks: QueueTrackRow {
-                item: item;
-                is-first: idx == 0;
-                is-last: idx + 1 >= root.tracks.length;
-                jump(id) => {
-                    root.jump-entry(id);
+            ListView {
+                x: 6px;
+                y: 0px;
+                width: parent.width - 12px;
+                height: parent.height - 6px;
+
+                for item[idx] in root.tracks: QueueTrackRow {
+                    item: item;
+                    total-tracks: root.tracks.length;
+                    dragging-any: root.dragging;
+                    is-dragged: root.dragging && idx == root.drag-from-index;
+                    drop-above: root.dragging && root.drag-to-index == idx && root.drag-to-index < root.drag-from-index;
+                    drop-below: root.dragging && root.drag-to-index == idx && root.drag-to-index > root.drag-from-index;
+                    jump(id) => {
+                        root.jump-entry(id);
+                    }
+                    drag-started(id, from) => {
+                        root.dragging = true;
+                        root.drag-entry-id = id;
+                        root.drag-from-index = from;
+                        root.drag-to-index = from;
+                    }
+                    drag-moved(to) => {
+                        root.drag-to-index = to;
+                    }
+                    drag-ended(commit) => {
+                        if commit && root.drag-from-index != root.drag-to-index && root.drag-to-index >= 0 {
+                            root.move-entry(root.drag-entry-id, root.drag-to-index);
+                        }
+                        root.dragging = false;
+                        root.drag-entry-id = "";
+                        root.drag-from-index = -1;
+                        root.drag-to-index = -1;
+                    }
+                    remove-entry(id) => {
+                        root.remove-entry(id);
+                    }
+                    context-menu(id, x, y) => {
+                        root.context-menu(id, x, y);
+                    }
                 }
-                move-up(id, to) => {
-                    root.move-entry(id, to);
-                }
-                move-down(id, to) => {
-                    root.move-entry(id, to);
-                }
-                remove-entry(id) => {
-                    root.remove-entry(id);
-                }
-                open-artist(id) => {
-                    root.open-artist(id);
-                }
-                context-menu(id, x, y) => {
-                    root.context-menu(id, x, y);
+            }
+        }
+
+        // Footer: Clear / Clear all button pinned at bottom
+        if root.clearable: Rectangle {
+            height: 51px;
+            background: transparent;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 14px;
+                padding-right: 14px;
+                alignment: center;
+
+                NytraButton {
+                    text: root.slots.length > 1 ? "Clear all" : "Clear";
+                    clicked => {
+                        root.clear-all();
+                    }
                 }
             }
         }
