@@ -260,6 +260,13 @@ pub fn run(
     session.settle(shared, Duration::from_millis(250));
     session.snapshot(shared, "02-albums")?;
 
+    if std::env::var("NYTRA_SMOKE_PERF")
+        .ok()
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return run_perf_benchmarks(app, shared, ctrl, &mut session);
+    }
+
     // Open first album if catalog is non-empty
     let first_album = match shared.catalog() {
         Catalog::Ready(albums) => albums.first().map(|a| a.id.clone()),
@@ -298,6 +305,126 @@ pub fn run(
     session.settle(shared, Duration::from_millis(150));
     session.snapshot(shared, "07-settings")?;
 
+    app.invoke_sign_out();
+    session.wait_until(shared, "sign out", Duration::from_secs(10), || {
+        !app.get_signed_in()
+    })?;
+    Ok(())
+}
+
+fn summarize_ms(label: &str, samples: &mut [f64]) {
+    if samples.is_empty() {
+        return;
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    let min = samples[0];
+    let med = samples[samples.len() / 2];
+    let max = samples[samples.len() - 1];
+    let avg = samples.iter().sum::<f64>() / samples.len() as f64;
+    println!(
+        "perf: {label:<34} n={:<2}  min={min:6.2} ms  med={med:6.2} ms  avg={avg:6.2} ms  max={max:6.2} ms",
+        samples.len()
+    );
+}
+
+/// Large-queue UI benchmark (`NYTRA_SMOKE_PERF=1`): opens Favourites, shuffles
+/// the entire playlist into the queue, and measures queue pane toggling,
+/// Now Playing position ticks, and timeline segment seeking.
+fn run_perf_benchmarks(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    // Open Favourites playlist and shuffle all tracks into the queue
+    app.invoke_open_playlist("favourites".into());
+    session.wait_until(
+        shared,
+        "favourites playlist load",
+        Duration::from_secs(30),
+        || app.get_playlist_status() == "ready" || app.get_playlist_status() == "failed",
+    )?;
+    if app.get_playlist_status() != "ready" {
+        return Err("favourites playlist failed to load".into());
+    }
+    app.invoke_playlist_shuffle();
+    session.wait_until(
+        shared,
+        "shuffled favourites playback",
+        Duration::from_secs(20),
+        || app.get_player_has_track(),
+    )?;
+    session.settle(shared, Duration::from_millis(300));
+
+    let queue_len = shared.with_now_playing(|np| np.queue.len());
+    println!("perf: loaded shuffled favourites queue with {queue_len} tracks");
+
+    // 1. Toggle Queue panel open/close (10 iterations)
+    let mut open_ms = Vec::new();
+    let mut close_ms = Vec::new();
+    for i in 0..10 {
+        let t0 = Instant::now();
+        app.invoke_toggle_queue();
+        session.pump_once(shared);
+        open_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        if i == 0 {
+            session.snapshot(shared, "perf-queue")?;
+        }
+
+        let t1 = Instant::now();
+        app.invoke_toggle_queue();
+        session.pump_once(shared);
+        close_ms.push(t1.elapsed().as_secs_f64() * 1000.0);
+    }
+    summarize_ms("queue panel open + render", &mut open_ms);
+    summarize_ms("queue panel close + render", &mut close_ms);
+
+    // 2. Open Now Playing and benchmark 20 dirty::POSITION ticks
+    let t_open_np = Instant::now();
+    app.invoke_player_open_now_playing();
+    session.pump_once(shared);
+    println!(
+        "perf: {:<34} {:6.2} ms",
+        "now playing open + render",
+        t_open_np.elapsed().as_secs_f64() * 1000.0
+    );
+    session.settle(shared, Duration::from_millis(250));
+    session.snapshot(shared, "perf-now-playing")?;
+
+    let mut pos_ms = Vec::new();
+    for i in 0..20 {
+        let t0 = Instant::now();
+        shared.set_position(Duration::from_secs(5 + i));
+        session.pump_once(shared);
+        pos_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    summarize_ms("now playing position tick + render", &mut pos_ms);
+
+    // 3. Click timeline segments to seek across the large shuffled queue
+    let seg_count = ctrl
+        .borrow()
+        .last_timeline
+        .as_ref()
+        .map_or(0, |tl| tl.segments.len());
+    let mut seek_ms = Vec::new();
+    if seg_count > 1 {
+        for step in 0..10 {
+            let idx = (step * 3 + 1) % seg_count;
+            let prev_id = shared.with_now_playing(|np| np.queue.current_id());
+            let t0 = Instant::now();
+            app.invoke_np_timeline_seek_segment(idx as i32, 0.25);
+            let _ = session.wait_until(shared, "timeline seek", Duration::from_secs(5), || {
+                shared.with_now_playing(|np| np.queue.current_id()) != prev_id
+            });
+            session.pump_once(shared);
+            seek_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        summarize_ms("timeline segment seek (end-to-end)", &mut seek_ms);
+    }
+
+    // 4. Close Now Playing and sign out
+    app.invoke_np_close();
+    session.pump_once(shared);
     app.invoke_sign_out();
     session.wait_until(shared, "sign out", Duration::from_secs(10), || {
         !app.get_signed_in()

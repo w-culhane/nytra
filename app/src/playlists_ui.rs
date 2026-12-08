@@ -1,11 +1,14 @@
 //! Playlist list, playlist detail view-model builders, and async CRUD helpers.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use library::StarKind;
 use player::Track;
-use slint::{Image, ModelRc, SharedString, VecModel};
-use subsonic::{Client, PlaylistUpdate, PlaylistWithSongs};
+use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use subsonic::{Client, PlaylistUpdate, PlaylistWithSongs, Song};
 
 use crate::artist;
 use crate::controller::post_to_ui;
@@ -15,6 +18,133 @@ use crate::offline;
 use crate::playlists::{self, PlaylistDialog, PlaylistId};
 use crate::state::{Popup, Shared, View};
 use crate::{MainWindow, PlaylistCardData, TrackRowData, album, fmt_duration, queues};
+
+struct PlaylistTrackSnapshot {
+    songs: Vec<Song>,
+    files: Vec<Option<String>>,
+    playing_id: Option<String>,
+    offline_mode: bool,
+    selected_track: Option<usize>,
+}
+
+/// Virtualized Slint model for playlist detail tracks. Only materializes rows
+/// and fetches 96px covers for entries actually visible in the `ListView`,
+/// preventing O(N) UI stalls and cover-fetch storms on large playlists.
+pub struct PlaylistTrackModel {
+    shared: Arc<Shared>,
+    covers: Arc<CoverCache>,
+    snapshot: RefCell<PlaylistTrackSnapshot>,
+    pending_cover_rows: RefCell<HashSet<usize>>,
+    notify: ModelNotify,
+}
+
+impl PlaylistTrackModel {
+    pub fn new(shared: Arc<Shared>, covers: Arc<CoverCache>) -> Rc<Self> {
+        Rc::new(Self {
+            shared,
+            covers,
+            snapshot: RefCell::new(PlaylistTrackSnapshot {
+                songs: Vec::new(),
+                files: Vec::new(),
+                playing_id: None,
+                offline_mode: false,
+                selected_track: None,
+            }),
+            pending_cover_rows: RefCell::new(HashSet::new()),
+            notify: ModelNotify::default(),
+        })
+    }
+
+    pub fn update(
+        &self,
+        songs: &[Song],
+        files: &[Option<String>],
+        playing_id: Option<String>,
+        offline_mode: bool,
+        selected_track: Option<usize>,
+    ) {
+        let mut snap = self.snapshot.borrow_mut();
+        snap.songs.clear();
+        snap.songs.extend_from_slice(songs);
+        snap.files.clear();
+        snap.files.extend_from_slice(files);
+        snap.playing_id = playing_id;
+        snap.offline_mode = offline_mode;
+        snap.selected_track = selected_track;
+        drop(snap);
+        self.pending_cover_rows.borrow_mut().clear();
+        self.notify.reset();
+    }
+
+    pub fn notify_loaded_covers(&self) {
+        let rows: Vec<usize> = self.pending_cover_rows.borrow_mut().drain().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let count = self.row_count();
+        for r in rows {
+            if r < count {
+                self.notify.row_changed(r);
+            }
+        }
+    }
+}
+
+impl Model for PlaylistTrackModel {
+    type Data = TrackRowData;
+
+    fn row_count(&self) -> usize {
+        self.snapshot.borrow().songs.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let snap = self.snapshot.borrow();
+        let song = snap.songs.get(row)?;
+        let starred = self.shared.starred();
+        let cover_opt = self.covers.get_or_load(
+            &self.shared,
+            song.cover_art.as_deref(),
+            96,
+            song.album_id.as_deref(),
+        );
+        if cover_opt.is_none() && song.cover_art.as_deref().is_some_and(|s| !s.is_empty()) {
+            self.pending_cover_rows.borrow_mut().insert(row);
+        }
+        let downloaded = snap.files.get(row).and_then(|f| f.as_ref()).is_some();
+        Some(TrackRowData {
+            index: row as i32,
+            is_disc_header: false,
+            disc_label: SharedString::new(),
+            song_id: song.id.clone().into(),
+            album_id: song.album_id.as_deref().unwrap_or("").into(),
+            track_num: (row + 1).to_string().into(),
+            title: song.title.clone().into(),
+            title_parts: ModelRc::default(),
+            extra_parts: ModelRc::default(),
+            artist: song
+                .display_artist
+                .as_deref()
+                .or(song.artist.as_deref())
+                .unwrap_or("")
+                .into(),
+            artist_id: song.artist_id.as_deref().unwrap_or("").into(),
+            artist_parts: credit_parts_to_slint(&artist::song_credits(song)),
+            album_name: song.album.as_deref().unwrap_or("").into(),
+            year_label: SharedString::new(),
+            duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
+            playing: snap.playing_id.as_deref() == Some(song.id.as_str()),
+            unavailable: snap.offline_mode && !downloaded,
+            starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
+            saved: downloaded,
+            selected: snap.selected_track == Some(row),
+            cover: cover_opt.unwrap_or_default(),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
 
 pub struct PlaylistLoaded {
     pub data: PlaylistWithSongs,
@@ -150,6 +280,7 @@ pub fn sync_playlist_detail_view(
     app: &MainWindow,
     shared: &Arc<Shared>,
     covers: &Arc<CoverCache>,
+    track_model: &PlaylistTrackModel,
     state: &PlaylistPageState,
 ) {
     app.set_offline_mode(shared.unreachable());
@@ -160,7 +291,6 @@ pub fn sync_playlist_detail_view(
             app.set_playlist_status("ready".into());
             let pl = &loaded.data.playlist;
             let entries = &loaded.data.entry;
-            let starred = shared.starred();
             let offline_mode = shared.unreachable();
             let username = shared
                 .client()
@@ -195,13 +325,15 @@ pub fn sync_playlist_detail_view(
             } else {
                 pl.cover_art
                     .as_deref()
-                    .and_then(|c| covers.get_or_load(shared, Some(c), 480, None))
+                    .and_then(|c| {
+                        covers.get_or_load(shared, Some(c), library::PINNED_COVER_SIZE, None)
+                    })
                     .or_else(|| {
                         entries.first().and_then(|s| {
                             covers.get_or_load(
                                 shared,
                                 s.cover_art.as_deref(),
-                                480,
+                                library::PINNED_COVER_SIZE,
                                 s.album_id.as_deref(),
                             )
                         })
@@ -210,50 +342,13 @@ pub fn sync_playlist_detail_view(
             };
             app.set_playlist_cover(cover);
 
-            let rows: Vec<TrackRowData> = entries
-                .iter()
-                .enumerate()
-                .map(|(i, song)| {
-                    let cover = covers
-                        .get_or_load(
-                            shared,
-                            song.cover_art.as_deref(),
-                            96,
-                            song.album_id.as_deref(),
-                        )
-                        .unwrap_or_default();
-                    let downloaded = loaded.files.get(i).and_then(|f| f.as_ref()).is_some();
-                    TrackRowData {
-                        index: i as i32,
-                        is_disc_header: false,
-                        disc_label: SharedString::new(),
-                        song_id: song.id.clone().into(),
-                        album_id: song.album_id.as_deref().unwrap_or("").into(),
-                        track_num: (i + 1).to_string().into(),
-                        title: song.title.clone().into(),
-                        title_parts: ModelRc::default(),
-                        extra_parts: ModelRc::default(),
-                        artist: song
-                            .display_artist
-                            .as_deref()
-                            .or(song.artist.as_deref())
-                            .unwrap_or("")
-                            .into(),
-                        artist_id: song.artist_id.as_deref().unwrap_or("").into(),
-                        artist_parts: credit_parts_to_slint(&artist::song_credits(song)),
-                        album_name: song.album.as_deref().unwrap_or("").into(),
-                        year_label: SharedString::new(),
-                        duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
-                        playing: playing_id.as_deref() == Some(song.id.as_str()),
-                        unavailable: offline_mode && !downloaded,
-                        starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
-                        saved: downloaded,
-                        selected: state.selected_track == Some(i),
-                        cover,
-                    }
-                })
-                .collect();
-            app.set_playlist_tracks(ModelRc::new(VecModel::from(rows)));
+            track_model.update(
+                entries,
+                &loaded.files,
+                playing_id,
+                offline_mode,
+                state.selected_track,
+            );
         }
     }
 }

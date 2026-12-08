@@ -20,17 +20,20 @@ use crate::keys_ui;
 use crate::library_ui::{
     self, AlbumGridModel, AlbumPageState, ArtistPageState, DEFAULT_COLUMNS, PageStatus,
 };
-use crate::now_playing_ui;
+use crate::now_playing_ui::{self, UpNextModel};
 use crate::offline::{self, Offline, SyncTrigger};
-use crate::playback_ui::{self, ContextMenuState, PlaybackUiState};
+use crate::perf;
+use crate::playback_ui::{self, ContextMenuState, PlaybackUiState, QueueTrackModel};
 use crate::playlists::{self, PlaylistDialog, PlaylistId};
-use crate::playlists_ui::{self, PlaylistDialogState, PlaylistPageState};
+use crate::playlists_ui::{self, PlaylistDialogState, PlaylistPageState, PlaylistTrackModel};
 use crate::queue::{self, Dest, Menu, MenuSubmenu, Target};
 use crate::settings::SyncPhase;
 use crate::settings_ui;
 use crate::state::{LoginForm, Popup, Shared, View, dirty};
 use crate::timeline::Timeline;
-use crate::{MainWindow, Theme, WindowActions, fmt_duration, go_back, navigate, queues};
+use crate::{
+    MainWindow, Theme, TimelineSegmentData, WindowActions, fmt_duration, go_back, navigate, queues,
+};
 
 thread_local! {
     static UI_CTRL: RefCell<Option<RcWeak<RefCell<Controller>>>> = const { RefCell::new(None) };
@@ -64,6 +67,10 @@ pub struct Controller {
     pub mpris_art_task: Option<tokio::task::JoinHandle<()>>,
 
     pub album_grid: Rc<AlbumGridModel>,
+    pub queue_model: Rc<QueueTrackModel>,
+    pub playlist_track_model: Rc<PlaylistTrackModel>,
+    pub up_next_model: Rc<UpNextModel>,
+    pub library_view_stale: bool,
     pub grid_columns: usize,
     pub remixers: Option<HashMap<String, String>>,
     pub remixers_gen: Option<u64>,
@@ -79,6 +86,8 @@ pub struct Controller {
     pub now_playing_open: bool,
     pub timeline_width_px: f32,
     pub last_timeline: Option<Timeline>,
+    pub timeline_model: Option<Rc<VecModel<TimelineSegmentData>>>,
+    pub timeline_cur_seg_idx: Option<usize>,
     pub confirm_remove_downloads: bool,
     pub cover_cache_bytes: Option<u64>,
 
@@ -96,6 +105,13 @@ impl Controller {
         let covers = Arc::new(CoverCache::new());
         let album_grid = AlbumGridModel::new(Arc::clone(&shared), Arc::clone(&covers));
         app.set_album_rows(ModelRc::from(album_grid.clone()));
+        let queue_model = QueueTrackModel::new(Arc::clone(&shared), Arc::clone(&covers));
+        app.set_queue_tracks(ModelRc::from(queue_model.clone()));
+        let playlist_track_model =
+            PlaylistTrackModel::new(Arc::clone(&shared), Arc::clone(&covers));
+        app.set_playlist_tracks(ModelRc::from(playlist_track_model.clone()));
+        let up_next_model = UpNextModel::new(Arc::clone(&shared), Arc::clone(&covers));
+        app.set_np_up_next(ModelRc::from(up_next_model.clone()));
 
         let ctrl = Rc::new(RefCell::new(Self {
             shared: Arc::clone(&shared),
@@ -112,6 +128,10 @@ impl Controller {
             mpris_art_id: None,
             mpris_art_task: None,
             album_grid,
+            queue_model,
+            playlist_track_model,
+            up_next_model,
+            library_view_stale: false,
             grid_columns: DEFAULT_COLUMNS,
             remixers: None,
             remixers_gen: None,
@@ -126,6 +146,8 @@ impl Controller {
             now_playing_open: false,
             timeline_width_px: 680.0,
             last_timeline: None,
+            timeline_model: None,
+            timeline_cur_seg_idx: None,
             confirm_remove_downloads: false,
             cover_cache_bytes: None,
             selected_album_id: None,
@@ -433,6 +455,7 @@ impl Controller {
 
         let c = Rc::clone(ctrl);
         app.on_toggle_queue(move || {
+            let _scope = perf::Scope::start("on_toggle_queue");
             let mut ctrl = c.borrow_mut();
             ctrl.queue_open = !ctrl.queue_open;
             if let Some(app) = ctrl.window.upgrade() {
@@ -441,7 +464,7 @@ impl Controller {
                     playback_ui::sync_queue_panel(
                         &app,
                         &ctrl.shared,
-                        &ctrl.covers,
+                        &ctrl.queue_model,
                         &ctrl.playback_ui,
                     );
                 }
@@ -1498,6 +1521,7 @@ impl Controller {
     }
 
     pub fn sync_dirty(&mut self, bits: u32) {
+        let _scope = perf::Scope::start_with("sync_dirty", || format!("bits=0x{bits:x}"));
         if bits & dirty::LOOK != 0 {
             self.apply_look();
         }
@@ -1520,17 +1544,20 @@ impl Controller {
             != 0
             || (bits & dirty::SYNC != 0 && self.view == View::Settings);
         if view_dirty {
-            if bits & dirty::PLAYLISTS != 0
+            if self.now_playing_open {
+                self.library_view_stale = true;
+            } else if bits & dirty::PLAYLISTS != 0
                 && let View::Playlist(id) = self.view.clone()
             {
                 self.start_playlist_load(id);
             } else {
                 self.sync_current_library_view();
             }
-        } else if bits & dirty::COVERS != 0 {
+        } else if bits & dirty::COVERS != 0 && !self.now_playing_open {
             match &self.view {
                 View::Albums => self.album_grid.notify_loaded_covers(),
-                View::Album(_) | View::Artist(_) | View::Playlists | View::Playlist(_) => {
+                View::Playlist(_) => self.playlist_track_model.notify_loaded_covers(),
+                View::Album(_) | View::Artist(_) | View::Playlists => {
                     self.sync_current_library_view()
                 }
                 View::Settings => {}
@@ -1546,6 +1573,8 @@ impl Controller {
         }
         let player_full =
             bits & (dirty::PLAYER | dirty::FAVOURITES | dirty::COVERS | dirty::LOOK) != 0;
+        let covers_only_player = bits & (dirty::PLAYER | dirty::FAVOURITES | dirty::LOOK) == 0
+            && bits & dirty::COVERS != 0;
         if (player_full || bits & dirty::POSITION != 0)
             && let Some(app) = self.window.upgrade()
         {
@@ -1557,18 +1586,34 @@ impl Controller {
                     &mut self.playback_ui,
                 );
                 if self.queue_open {
-                    playback_ui::sync_queue_panel(
-                        &app,
-                        &self.shared,
-                        &self.covers,
-                        &self.playback_ui,
-                    );
+                    if covers_only_player {
+                        self.queue_model.notify_loaded_covers();
+                    } else {
+                        playback_ui::sync_queue_panel(
+                            &app,
+                            &self.shared,
+                            &self.queue_model,
+                            &self.playback_ui,
+                        );
+                    }
+                }
+                if self.now_playing_open {
+                    if covers_only_player {
+                        self.up_next_model.notify_loaded_covers();
+                    }
+                    self.sync_now_playing_ui();
                 }
             } else {
                 playback_ui::sync_player_position(&app, &self.shared, &mut self.playback_ui);
-            }
-            if self.now_playing_open {
-                self.sync_now_playing_ui();
+                if self.now_playing_open {
+                    now_playing_ui::sync_now_playing_position(
+                        &app,
+                        &self.shared,
+                        &self.playback_ui,
+                        self.timeline_model.as_ref(),
+                        self.timeline_cur_seg_idx,
+                    );
+                }
             }
         }
         if bits & (dirty::FAVOURITES | dirty::PLAYLISTS | dirty::PLAYER) != 0
@@ -1629,6 +1674,8 @@ impl Controller {
             self.g_pressed_at = None;
             self.now_playing_open = false;
             self.last_timeline = None;
+            self.timeline_model = None;
+            self.timeline_cur_seg_idx = None;
             self.confirm_remove_downloads = false;
             self.cover_cache_bytes = None;
             self.remixers = None;
@@ -1894,6 +1941,7 @@ impl Controller {
     }
 
     pub(crate) fn sync_current_library_view(&self) {
+        let _scope = perf::Scope::start("sync_current_library_view");
         let Some(app) = self.window.upgrade() else {
             return;
         };
@@ -1934,7 +1982,13 @@ impl Controller {
             ),
             View::Playlist(id) => {
                 if let Some(page) = self.playlist_page.as_ref().filter(|p| &p.id == id) {
-                    playlists_ui::sync_playlist_detail_view(&app, &self.shared, &self.covers, page);
+                    playlists_ui::sync_playlist_detail_view(
+                        &app,
+                        &self.shared,
+                        &self.covers,
+                        &self.playlist_track_model,
+                        page,
+                    );
                 }
             }
             View::Settings => settings_ui::sync_settings_view(
@@ -2371,15 +2425,23 @@ impl Controller {
     pub(crate) fn sync_now_playing_ui(&mut self) {
         if let Some(app) = self.window.upgrade() {
             app.set_np_open(self.now_playing_open);
-            self.last_timeline = now_playing_ui::sync_now_playing_overlay(
+            let res = now_playing_ui::sync_now_playing_overlay(
                 &app,
                 &self.shared,
                 &self.covers,
+                &self.up_next_model,
                 &self.playback_ui,
                 self.np_selected_entry,
                 self.timeline_width_px,
                 self.now_playing_open,
             );
+            self.last_timeline = res.timeline;
+            self.timeline_model = res.timeline_model;
+            self.timeline_cur_seg_idx = res.current_seg_idx;
+        }
+        if !self.now_playing_open && self.library_view_stale {
+            self.library_view_stale = false;
+            self.sync_current_library_view();
         }
     }
 

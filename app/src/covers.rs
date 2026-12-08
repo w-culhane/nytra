@@ -1,19 +1,68 @@
 //! Async cover art loader, bounded in-memory image cache, and artwork wash
 //! generator (ported from the cover backdrop gradient algorithm).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use image::RgbaImage;
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::offline;
+use crate::perf;
 use crate::state::{Shared, dirty};
 
 const MAX_CACHED_COVERS: usize = 256;
 const SAMPLE_SIZE: u32 = 16;
 const WASH_SIZE: u32 = 64;
 const SATURATE: f32 = 2.4;
+
+/// UI-thread cache of `slint::Image` handles (which hold GPU texture references
+/// in FemtoVG). Caching the `Image` handle directly avoids both pixel buffer
+/// copies and redundant OpenGL texture uploads on every UI sync.
+struct UiImageCache {
+    epoch: u64,
+    images: HashMap<CoverKey, Image>,
+    order: VecDeque<CoverKey>,
+    washes: HashMap<(CoverKey, bool), (Image, Color)>,
+}
+
+impl UiImageCache {
+    fn new() -> Self {
+        Self {
+            epoch: 0,
+            images: HashMap::new(),
+            order: VecDeque::new(),
+            washes: HashMap::new(),
+        }
+    }
+
+    fn sync_epoch(&mut self, epoch: u64) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.images.clear();
+            self.order.clear();
+            self.washes.clear();
+        }
+    }
+
+    fn insert_image(&mut self, key: CoverKey, img: Image) {
+        if !self.images.contains_key(&key) {
+            if self.images.len() >= MAX_CACHED_COVERS
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.images.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.images.insert(key, img);
+    }
+}
+
+thread_local! {
+    static UI_IMAGE_CACHE: RefCell<UiImageCache> = RefCell::new(UiImageCache::new());
+}
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct CoverKey {
@@ -32,14 +81,11 @@ impl CoverKey {
     }
 }
 
-/// Decoded RGBA image + precomputed dark/light backdrop washes.
+/// Decoded RGBA pixel buffer + tiny 16×16 sample for lazy backdrop washes.
 #[derive(Clone)]
 struct DecodedCover {
-    width: u32,
-    height: u32,
-    pixels: Arc<Vec<u8>>,
-    wash_dark: WashResult,
-    wash_light: WashResult,
+    buffer: SharedPixelBuffer<Rgba8Pixel>,
+    sample: Arc<RgbaImage>,
 }
 
 #[derive(Debug, Clone)]
@@ -50,20 +96,13 @@ pub struct WashResult {
 
 impl DecodedCover {
     fn to_image(&self) -> Image {
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            &self.pixels,
-            self.width,
-            self.height,
-        );
-        Image::from_rgba8(buf)
+        perf::record_image_upload();
+        Image::from_rgba8(self.buffer.clone())
     }
 
     fn wash_image(&self, dark: bool) -> (Image, Color) {
-        let w = if dark {
-            &self.wash_dark
-        } else {
-            &self.wash_light
-        };
+        perf::record_image_upload();
+        let w = compute_wash_from_sample(&self.sample, dark);
         let buf =
             SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&w.pixels, WASH_SIZE, WASH_SIZE);
         let halo = Color::from_rgb_u8(w.halo[0], w.halo[1], w.halo[2]);
@@ -75,6 +114,7 @@ impl DecodedCover {
 pub struct CoverCache {
     entries: Mutex<LruEntries>,
     in_flight: Mutex<HashSet<CoverKey>>,
+    epoch: AtomicU64,
 }
 
 struct LruEntries {
@@ -121,6 +161,7 @@ impl CoverCache {
                 order: VecDeque::new(),
             }),
             in_flight: Mutex::new(HashSet::new()),
+            epoch: AtomicU64::new(1),
         }
     }
 
@@ -129,10 +170,12 @@ impl CoverCache {
         entries.map.clear();
         entries.order.clear();
         self.in_flight.lock().unwrap().clear();
+        self.epoch.fetch_add(1, Ordering::Release);
     }
 
-    /// Returns a cached Slint `Image` if already decoded; otherwise queues
-    /// async loading & decoding and notifies `shared` (`dirty::COVERS`) when ready.
+    /// Returns a cached Slint `Image` if already decoded (reusing the same
+    /// GPU texture handle); otherwise queues async loading & decoding and
+    /// temporarily falls back to any already-decoded size for `id`.
     pub fn get_or_load(
         self: &Arc<Self>,
         shared: &Arc<Shared>,
@@ -142,10 +185,64 @@ impl CoverCache {
     ) -> Option<Image> {
         let id = id.filter(|s| !s.is_empty())?;
         let key = CoverKey::new(id, size, album.map(str::to_owned));
-        if let Some(decoded) = self.entries.lock().unwrap().get(&key) {
-            return Some(decoded.to_image());
+        let epoch = self.epoch.load(Ordering::Acquire);
+
+        // Fast path: UI-thread Slint Image handle cache (O(1), zero copy, zero GPU upload).
+        let cached = UI_IMAGE_CACHE.with(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.sync_epoch(epoch);
+            ui.images.get(&key).cloned()
+        });
+        if let Some(img) = cached {
+            perf::record_cache_hit();
+            return Some(img);
         }
+
+        // Check decoded pixel cache; if missing, look for any already-decoded size as placeholder.
+        let (exact_decoded, fallback_key_decoded) = {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some(decoded) = entries.get(&key) {
+                (Some(decoded), None)
+            } else {
+                let fb = entries
+                    .order
+                    .iter()
+                    .rev()
+                    .find(|k| k.id == id)
+                    .cloned()
+                    .and_then(|fk| entries.get(&fk).map(|d| (fk, d)));
+                (None, fb)
+            }
+        };
+
+        if let Some(decoded) = exact_decoded {
+            perf::record_cache_hit();
+            let img = decoded.to_image();
+            UI_IMAGE_CACHE.with(|cell| {
+                let mut ui = cell.borrow_mut();
+                ui.sync_epoch(epoch);
+                ui.insert_image(key, img.clone());
+            });
+            return Some(img);
+        }
+
+        perf::record_cache_miss();
         self.spawn_load(shared, key);
+
+        if let Some((fb_key, fb_decoded)) = fallback_key_decoded {
+            let img = UI_IMAGE_CACHE.with(|cell| {
+                let mut ui = cell.borrow_mut();
+                ui.sync_epoch(epoch);
+                if let Some(existing) = ui.images.get(&fb_key) {
+                    return existing.clone();
+                }
+                let built = fb_decoded.to_image();
+                ui.insert_image(fb_key, built.clone());
+                built
+            });
+            return Some(img);
+        }
+
         None
     }
 
@@ -160,22 +257,53 @@ impl CoverCache {
         dark: bool,
     ) -> Option<(Image, Color)> {
         let id = id.filter(|s| !s.is_empty())?;
-        {
-            let mut entries = self.entries.lock().unwrap();
-            let exact = CoverKey::new(id, preferred_size, album.map(str::to_owned));
-            if let Some(decoded) = entries.get(&exact) {
-                return Some(decoded.wash_image(dark));
-            }
-            if let Some(any_key) = entries.order.iter().rev().find(|k| k.id == id).cloned()
-                && let Some(decoded) = entries.get(&any_key)
-            {
-                return Some(decoded.wash_image(dark));
-            }
+        let exact = CoverKey::new(id, preferred_size, album.map(str::to_owned));
+        let epoch = self.epoch.load(Ordering::Acquire);
+
+        let cached_wash = UI_IMAGE_CACHE.with(|cell| {
+            let mut ui = cell.borrow_mut();
+            ui.sync_epoch(epoch);
+            ui.washes.get(&(exact.clone(), dark)).cloned()
+        });
+        if let Some(hit) = cached_wash {
+            perf::record_cache_hit();
+            return Some(hit);
         }
-        self.spawn_load(
-            shared,
-            CoverKey::new(id, preferred_size, album.map(str::to_owned)),
-        );
+
+        let found = {
+            let mut entries = self.entries.lock().unwrap();
+            if let Some(decoded) = entries.get(&exact) {
+                Some((exact.clone(), decoded))
+            } else {
+                entries
+                    .order
+                    .iter()
+                    .rev()
+                    .find(|k| k.id == id)
+                    .cloned()
+                    .and_then(|fk| entries.get(&fk).map(|d| (fk, d)))
+            }
+        };
+
+        if let Some((found_key, decoded)) = found {
+            let result = UI_IMAGE_CACHE.with(|cell| {
+                let mut ui = cell.borrow_mut();
+                ui.sync_epoch(epoch);
+                if let Some(existing) = ui.washes.get(&(found_key.clone(), dark)) {
+                    return existing.clone();
+                }
+                let built = decoded.wash_image(dark);
+                if ui.washes.len() >= 64 {
+                    ui.washes.clear();
+                }
+                ui.washes.insert((found_key, dark), built.clone());
+                ui.washes.insert((exact, dark), built.clone());
+                built
+            });
+            return Some(result);
+        }
+
+        self.spawn_load(shared, exact);
         None
     }
 
@@ -215,6 +343,7 @@ impl CoverCache {
             let key = key.clone();
             Arc::new(move || {
                 cache.entries.lock().unwrap().map.remove(&key);
+                cache.epoch.fetch_add(1, Ordering::Release);
                 shared.notify(dirty::COVERS);
             }) as Arc<dyn Fn() + Send + Sync>
         };
@@ -238,14 +367,17 @@ impl CoverCache {
 fn decode_cover(bytes: &[u8]) -> Option<DecodedCover> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (width, height) = img.dimensions();
-    let wash_dark = compute_wash(&img, true);
-    let wash_light = compute_wash(&img, false);
+    let sample = image::imageops::resize(
+        &img,
+        SAMPLE_SIZE,
+        SAMPLE_SIZE,
+        image::imageops::FilterType::Triangle,
+    );
+    let raw = img.into_raw();
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, width, height);
     Some(DecodedCover {
-        width,
-        height,
-        pixels: Arc::new(img.into_raw()),
-        wash_dark,
-        wash_light,
+        buffer,
+        sample: Arc::new(sample),
     })
 }
 
@@ -300,6 +432,7 @@ fn luminance(rgb: [f32; 3]) -> f32 {
 
 /// Computes the 64x64 soft gradient wash image (5 radial lobes + base tint,
 /// WCAG-bounded contrast against text & muted foregrounds) and halo glow color.
+#[cfg(test)]
 pub fn compute_wash(img: &RgbaImage, dark: bool) -> WashResult {
     let sample = image::imageops::resize(
         img,
@@ -307,6 +440,10 @@ pub fn compute_wash(img: &RgbaImage, dark: bool) -> WashResult {
         SAMPLE_SIZE,
         image::imageops::FilterType::Triangle,
     );
+    compute_wash_from_sample(&sample, dark)
+}
+
+fn compute_wash_from_sample(sample: &RgbaImage, dark: bool) -> WashResult {
     let (bright, alpha) = if dark { (0.6, 0.7) } else { (1.1, 0.4) };
     let tone = |c: [f32; 3]| -> [f32; 3] {
         let s = saturate_rgb(c, SATURATE);
@@ -319,7 +456,7 @@ pub fn compute_wash(img: &RgbaImage, dark: bool) -> WashResult {
 
     let h = SAMPLE_SIZE / 2;
     let q = SAMPLE_SIZE / 4;
-    let raw_base = region_average(&sample, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    let raw_base = region_average(sample, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
     let base = tone(raw_base);
 
     let sat = saturate_rgb(raw_base, 1.8).map(|v| v.clamp(0.0, 255.0));
@@ -338,27 +475,27 @@ pub fn compute_wash(img: &RgbaImage, dark: bool) -> WashResult {
     };
 
     let glows: [([f32; 2], f32, [f32; 3]); 5] = [
-        ([0.0, 0.0], 0.70, tone(region_average(&sample, 0, 0, h, h))),
+        ([0.0, 0.0], 0.70, tone(region_average(sample, 0, 0, h, h))),
         (
             [1.0, 0.0],
             0.70,
-            tone(region_average(&sample, h, 0, SAMPLE_SIZE, h)),
+            tone(region_average(sample, h, 0, SAMPLE_SIZE, h)),
         ),
         (
             [0.0, 1.0],
             0.70,
-            tone(region_average(&sample, 0, h, h, SAMPLE_SIZE)),
+            tone(region_average(sample, 0, h, h, SAMPLE_SIZE)),
         ),
         (
             [1.0, 1.0],
             0.70,
-            tone(region_average(&sample, h, h, SAMPLE_SIZE, SAMPLE_SIZE)),
+            tone(region_average(sample, h, h, SAMPLE_SIZE, SAMPLE_SIZE)),
         ),
         (
             [0.5, 0.5],
             0.60,
             tone(region_average(
-                &sample,
+                sample,
                 q,
                 q,
                 SAMPLE_SIZE - q,

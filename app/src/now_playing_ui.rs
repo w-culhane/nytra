@@ -1,19 +1,139 @@
 //! Fullscreen Now Playing overlay sync (wash, halo, timeline, Up Next, prefetch).
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use library::StarKind;
-use player::{EntryId, PlaybackState};
-use slint::{Color, ModelRc, SharedString, VecModel};
+use player::{Entry, EntryId, PlaybackState};
+use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use crate::artist;
 use crate::covers::CoverCache;
 use crate::library_ui::credit_parts_to_slint;
 use crate::offline;
+use crate::perf;
 use crate::playback_ui::{PlaybackUiState, repeat_mode_str};
 use crate::state::Shared;
 use crate::timeline::{self, Segment, SegmentKind, Standing, Timeline};
 use crate::{MainWindow, QueueTrackData, TimelineSegmentData, fmt_duration};
+
+struct UpNextSnapshot {
+    entries: Vec<Entry>,
+    selected_entry: Option<EntryId>,
+}
+
+/// Virtualized Slint model for Now Playing's "Up next" list. Only fetches 96px
+/// covers for rows actually visible in the `ListView` (~6-8 rows instead of 50).
+pub struct UpNextModel {
+    shared: Arc<Shared>,
+    covers: Arc<CoverCache>,
+    snapshot: RefCell<UpNextSnapshot>,
+    pending_cover_rows: RefCell<HashSet<usize>>,
+    notify: ModelNotify,
+}
+
+impl UpNextModel {
+    pub fn new(shared: Arc<Shared>, covers: Arc<CoverCache>) -> Rc<Self> {
+        Rc::new(Self {
+            shared,
+            covers,
+            snapshot: RefCell::new(UpNextSnapshot {
+                entries: Vec::new(),
+                selected_entry: None,
+            }),
+            pending_cover_rows: RefCell::new(HashSet::new()),
+            notify: ModelNotify::default(),
+        })
+    }
+
+    pub fn update(&self, entries: Vec<Entry>, selected_entry: Option<EntryId>) {
+        let mut snap = self.snapshot.borrow_mut();
+        let same_ids = snap.entries.len() == entries.len()
+            && snap
+                .entries
+                .iter()
+                .zip(entries.iter())
+                .all(|(a, b)| a.id == b.id);
+        if same_ids && snap.selected_entry == selected_entry {
+            return;
+        }
+        snap.entries = entries;
+        snap.selected_entry = selected_entry;
+        drop(snap);
+        self.pending_cover_rows.borrow_mut().clear();
+        self.notify.reset();
+    }
+
+    pub fn notify_loaded_covers(&self) {
+        let rows: Vec<usize> = self.pending_cover_rows.borrow_mut().drain().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let count = self.row_count();
+        for r in rows {
+            if r < count {
+                self.notify.row_changed(r);
+            }
+        }
+    }
+}
+
+impl Model for UpNextModel {
+    type Data = QueueTrackData;
+
+    fn row_count(&self) -> usize {
+        self.snapshot.borrow().entries.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let snap = self.snapshot.borrow();
+        let entry = snap.entries.get(row)?;
+        let song = &entry.track.song;
+        let cover_opt = self.covers.get_or_load(
+            &self.shared,
+            song.cover_art.as_deref(),
+            96,
+            song.album_id.as_deref(),
+        );
+        if cover_opt.is_none() && song.cover_art.as_deref().is_some_and(|s| !s.is_empty()) {
+            self.pending_cover_rows.borrow_mut().insert(row);
+        }
+        Some(QueueTrackData {
+            entry_id: entry.id.to_string().into(),
+            index: row as i32,
+            song_id: song.id.clone().into(),
+            album_id: song.album_id.as_deref().unwrap_or("").into(),
+            title: song.title.clone().into(),
+            artist: song
+                .display_artist
+                .as_deref()
+                .or(song.artist.as_deref())
+                .unwrap_or("")
+                .into(),
+            artist_id: song.artist_id.as_deref().unwrap_or("").into(),
+            artist_parts: ModelRc::default(),
+            album_name: song.album.as_deref().unwrap_or("").into(),
+            duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
+            current: false,
+            playing: false,
+            starred: false,
+            selected: snap.selected_entry == Some(entry.id),
+            cover: cover_opt.unwrap_or_default(),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
+
+pub struct NowPlayingSyncResult {
+    pub timeline: Option<Timeline>,
+    pub timeline_model: Option<Rc<VecModel<TimelineSegmentData>>>,
+    pub current_seg_idx: Option<usize>,
+}
 
 fn segment_to_slint(seg: &Segment, index: i32, cur_progress: f32) -> TimelineSegmentData {
     let standing = match seg.standing {
@@ -43,18 +163,25 @@ fn segment_to_slint(seg: &Segment, index: i32, cur_progress: f32) -> TimelineSeg
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn sync_now_playing_overlay(
     app: &MainWindow,
     shared: &Arc<Shared>,
     covers: &Arc<CoverCache>,
+    up_next_model: &UpNextModel,
     pb: &PlaybackUiState,
     selected_entry: Option<EntryId>,
     timeline_width_px: f32,
     open: bool,
-) -> Option<Timeline> {
+) -> NowPlayingSyncResult {
     if !open {
-        return None;
+        return NowPlayingSyncResult {
+            timeline: None,
+            timeline_model: None,
+            current_seg_idx: None,
+        };
     }
+    let _scope = perf::Scope::start("sync_now_playing_overlay");
 
     let np = shared.now_playing();
     let look = shared.look();
@@ -107,11 +234,12 @@ pub fn sync_now_playing_overlay(
         app.set_np_elapsed_text(fmt_duration(shown_secs.max(0.0).round() as u32).into());
         app.set_np_duration_text(fmt_duration(dur_u32).into());
 
+        let large_size = crate::now_playing::cover_size();
         let cover = covers
             .get_or_load(
                 shared,
                 song.cover_art.as_deref(),
-                600,
+                large_size,
                 song.album_id.as_deref(),
             )
             .unwrap_or_default();
@@ -120,7 +248,7 @@ pub fn sync_now_playing_overlay(
         if let Some((wash, halo)) = covers.wash_or_load(
             shared,
             song.cover_art.as_deref(),
-            600,
+            library::PINNED_COVER_SIZE,
             song.album_id.as_deref(),
             look.dark,
         ) {
@@ -136,7 +264,7 @@ pub fn sync_now_playing_overlay(
             ));
         }
 
-        // Prefetch up to 2 upcoming distinct covers at 600px
+        // Prefetch up to 2 upcoming distinct covers at full Now Playing resolution
         if let (Some(client), Some(cur_idx)) = (shared.client(), np.queue.current_index()) {
             let offline = shared.offline();
             let unreachable = shared.unreachable();
@@ -148,7 +276,7 @@ pub fn sync_now_playing_overlay(
                     && !seen.contains(&cid.to_owned())
                 {
                     seen.push(cid.to_owned());
-                    offline::prefetch_cover(&client, &offline, unreachable, cid, 600);
+                    offline::prefetch_cover(&client, &offline, unreachable, cid, large_size);
                     if seen.len() >= 2 {
                         break;
                     }
@@ -172,49 +300,14 @@ pub fn sync_now_playing_overlay(
 
     // Up Next list (entries after current, wrapping on Repeat::All, capped at UP_NEXT_LIMIT)
     let (upcoming, more_count) = crate::now_playing::up_next_window(&np.queue);
-    let queue_rows: Vec<QueueTrackData> = upcoming
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let song = &entry.track.song;
-            let cover = covers
-                .get_or_load(
-                    shared,
-                    song.cover_art.as_deref(),
-                    96,
-                    song.album_id.as_deref(),
-                )
-                .unwrap_or_default();
-            QueueTrackData {
-                entry_id: entry.id.to_string().into(),
-                index: i as i32,
-                song_id: song.id.clone().into(),
-                album_id: song.album_id.as_deref().unwrap_or("").into(),
-                title: song.title.clone().into(),
-                artist: song
-                    .display_artist
-                    .as_deref()
-                    .or(song.artist.as_deref())
-                    .unwrap_or("")
-                    .into(),
-                artist_id: song.artist_id.as_deref().unwrap_or("").into(),
-                artist_parts: credit_parts_to_slint(&artist::song_credits(song)),
-                album_name: song.album.as_deref().unwrap_or("").into(),
-                duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
-                current: false,
-                playing: false,
-                starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
-                selected: selected_entry == Some(entry.id),
-                cover,
-            }
-        })
-        .collect();
-    app.set_np_up_next(ModelRc::new(VecModel::from(queue_rows)));
+    up_next_model.update(upcoming, selected_entry);
     app.set_np_up_next_more(more_count as i32);
 
     // Contextual Timeline
     let cap = timeline::window_capacity(timeline_width_px.max(360.0) as f64);
     let built = Timeline::from_queue_with_source(&np.queue, queue_source.as_deref(), cap);
+    let mut timeline_model = None;
+    let mut current_seg_idx = None;
     if let Some(ref tl) = built {
         let cur_dur = np.track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) as f64;
         let cur_progress = if cur_dur > 0.0 {
@@ -222,14 +315,17 @@ pub fn sync_now_playing_overlay(
         } else {
             0.0
         };
-        let segs: Vec<TimelineSegmentData> = tl
-            .segments
-            .iter()
-            .enumerate()
-            .map(|(i, s)| segment_to_slint(s, i as i32, cur_progress))
-            .collect();
+        let mut segs = Vec::with_capacity(tl.segments.len());
+        for (i, s) in tl.segments.iter().enumerate() {
+            if s.standing == Standing::Current {
+                current_seg_idx = Some(i);
+            }
+            segs.push(segment_to_slint(s, i as i32, cur_progress));
+        }
+        let model = Rc::new(VecModel::from(segs));
         app.set_np_timeline_label(tl.label.clone().into());
-        app.set_np_timeline_segments(ModelRc::new(VecModel::from(segs)));
+        app.set_np_timeline_segments(ModelRc::from(model.clone()));
+        timeline_model = Some(model);
         if let Some(ref lcap) = tl.left_cap {
             app.set_np_timeline_has_left_cap(true);
             app.set_np_timeline_left_cap(segment_to_slint(lcap, -1, 0.0));
@@ -249,5 +345,61 @@ pub fn sync_now_playing_overlay(
         app.set_np_timeline_has_right_cap(false);
     }
 
-    built
+    NowPlayingSyncResult {
+        timeline: built,
+        timeline_model,
+        current_seg_idx,
+    }
+}
+
+/// Fast position-only update for `dirty::POSITION` ticks while Now Playing is
+/// open: updates seek bar, elapsed time, and the single active timeline segment
+/// in place with zero cover lookups or model rebuilds.
+pub fn sync_now_playing_position(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    pb: &PlaybackUiState,
+    timeline_model: Option<&Rc<VecModel<TimelineSegmentData>>>,
+    current_seg_idx: Option<usize>,
+) {
+    let _scope = perf::Scope::start("sync_now_playing_position");
+    let pos_secs = shared.position().as_secs_f64();
+    let (current_eid, dur_secs) = shared.with_now_playing(|np| {
+        (
+            np.queue.current_id(),
+            np.track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) as f64,
+        )
+    });
+    if current_eid.is_none() {
+        return;
+    }
+    let shown_secs = pb.scrub_secs.unwrap_or_else(|| {
+        if let (Some(eid), Some((peid, target, at))) = (current_eid, pb.pending_seek)
+            && eid == peid
+            && at.elapsed() < std::time::Duration::from_millis(650)
+            && (pos_secs - target).abs() > 1.5
+        {
+            target
+        } else if dur_secs > 0.0 {
+            pos_secs.clamp(0.0, dur_secs)
+        } else {
+            pos_secs.max(0.0)
+        }
+    });
+    app.set_np_seek_secs(shown_secs as f32);
+    app.set_np_elapsed_text(fmt_duration(shown_secs.max(0.0).round() as u32).into());
+
+    if let (Some(model), Some(idx)) = (timeline_model, current_seg_idx)
+        && let Some(mut seg) = model.row_data(idx)
+    {
+        let progress = if dur_secs > 0.0 {
+            (shown_secs / dur_secs).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if (seg.progress - progress).abs() > 0.0005 {
+            seg.progress = progress;
+            model.set_row_data(idx, seg);
+        }
+    }
 }

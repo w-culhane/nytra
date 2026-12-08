@@ -428,7 +428,12 @@ pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
             if !ctrl.queue_open {
                 ctrl.queue_open = true;
                 app.set_queue_open(true);
-                playback_ui::sync_queue_panel(&app, &ctrl.shared, &ctrl.covers, &ctrl.playback_ui);
+                playback_ui::sync_queue_panel(
+                    &app,
+                    &ctrl.shared,
+                    &ctrl.queue_model,
+                    &ctrl.playback_ui,
+                );
             } else if ctrl.playback_ui.selected_entry.is_none()
                 && let Some(eid) = ctrl.shared.with_now_playing(|np| {
                     np.queue
@@ -437,7 +442,12 @@ pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
                 })
             {
                 ctrl.playback_ui.selected_entry = Some(eid);
-                playback_ui::sync_queue_panel(&app, &ctrl.shared, &ctrl.covers, &ctrl.playback_ui);
+                playback_ui::sync_queue_panel(
+                    &app,
+                    &ctrl.shared,
+                    &ctrl.queue_model,
+                    &ctrl.playback_ui,
+                );
             } else {
                 ctrl.playback_ui.selected_entry = None;
                 ctrl.queue_open = false;
@@ -447,7 +457,12 @@ pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
         JumpCurrent => {
             if let Some(eid) = ctrl.shared.with_now_playing(|np| np.queue.current_id()) {
                 ctrl.playback_ui.selected_entry = Some(eid);
-                playback_ui::sync_queue_panel(&app, &ctrl.shared, &ctrl.covers, &ctrl.playback_ui);
+                playback_ui::sync_queue_panel(
+                    &app,
+                    &ctrl.shared,
+                    &ctrl.queue_model,
+                    &ctrl.playback_ui,
+                );
             }
         }
         PreviousQueue => switch_neighbour_queue(&ctrl.shared, -1),
@@ -630,7 +645,7 @@ fn move_selection(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow)
     }
     if ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some() {
         move_entry_selection(&ctrl.shared, &mut ctrl.playback_ui.selected_entry, dy);
-        playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.covers, &ctrl.playback_ui);
+        playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.queue_model, &ctrl.playback_ui);
         return;
     }
     match &ctrl.view {
@@ -777,7 +792,7 @@ fn jump_selection(ctrl: &mut Controller, first: bool, app: &MainWindow) {
                 &mut ctrl.playback_ui.selected_entry,
                 if first { -(len as isize) } else { len as isize },
             );
-            playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.covers, &ctrl.playback_ui);
+            playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.queue_model, &ctrl.playback_ui);
         }
         return;
     }

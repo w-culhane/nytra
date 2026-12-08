@@ -443,8 +443,8 @@ export component NowPlayingOverlay inherits Rectangle {
                         height: root.art-size;
                         border-radius: 4px;
                         background: transparent;
-                        drop-shadow-blur: root.playing ? 56px : 24px;
-                        drop-shadow-offset-y: root.playing ? 14px : 6px;
+                        drop-shadow-blur: root.playing ? 20px : 12px;
+                        drop-shadow-offset-y: root.playing ? 10px : 4px;
                         drop-shadow-color: root.has-wash ? root.halo-color.with-alpha(Theme.dark ? 0.36 : 0.22) : #00000075;
 
                         CoverImage {

@@ -15,6 +15,7 @@ mod mpris;
 mod now_playing;
 mod now_playing_ui;
 mod offline;
+mod perf;
 mod playback_ui;
 mod playlists;
 mod playlists_ui;

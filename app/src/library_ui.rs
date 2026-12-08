@@ -228,7 +228,7 @@ impl Model for AlbumGridModel {
                 },
                 &self.covers,
                 &self.shared,
-                256,
+                library::PINNED_COVER_SIZE,
             );
             if missing {
                 any_missing = true;
@@ -773,7 +773,7 @@ pub fn sync_artist_view(
                                             },
                                             covers,
                                             shared,
-                                            256,
+                                            library::PINNED_COVER_SIZE,
                                         );
                                         card
                                     })

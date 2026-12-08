@@ -1,22 +1,136 @@
 //! Playback bar, collapsible multi-queue drawer, context menu, and toast sync
 //! for the Slint UI.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use library::StarKind;
-use player::{Command, EntryId, PlaybackState, Repeat};
-use slint::{ModelRc, SharedString, VecModel};
+use player::{Command, EntryId, PlaybackState, Queue, Repeat};
+use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use crate::artist;
 use crate::covers::CoverCache;
 use crate::library_ui::credit_parts_to_slint;
 use crate::offline::{load_album, load_playlist_by_id};
+use crate::perf;
 use crate::playlists::{self, PlaylistDialog};
 use crate::queue::{self, Dest, Menu, MenuSubmenu, PlayFrom, Target};
 use crate::queues::QueueId;
 use crate::state::{Popup, Shared};
 use crate::{MainWindow, MenuDestItem, QueueSlotData, QueueTrackData, fmt_duration};
+
+struct QueueSnapshot {
+    queue: Arc<Queue>,
+    is_playing: bool,
+    selected_entry: Option<EntryId>,
+}
+
+/// Virtualized Slint model for the queue panel's track list. Only materializes
+/// rows (and fetches 96px covers) for entries actually visible in the `ListView`,
+/// keeping queue panel open/close and track switches O(1) even on large queues.
+pub struct QueueTrackModel {
+    shared: Arc<Shared>,
+    covers: Arc<CoverCache>,
+    snapshot: RefCell<QueueSnapshot>,
+    pending_cover_rows: RefCell<HashSet<usize>>,
+    notify: ModelNotify,
+}
+
+impl QueueTrackModel {
+    pub fn new(shared: Arc<Shared>, covers: Arc<CoverCache>) -> Rc<Self> {
+        Rc::new(Self {
+            shared,
+            covers,
+            snapshot: RefCell::new(QueueSnapshot {
+                queue: Arc::new(Queue::default()),
+                is_playing: false,
+                selected_entry: None,
+            }),
+            pending_cover_rows: RefCell::new(HashSet::new()),
+            notify: ModelNotify::default(),
+        })
+    }
+
+    pub fn update(&self, queue: Arc<Queue>, is_playing: bool, selected_entry: Option<EntryId>) {
+        let mut snap = self.snapshot.borrow_mut();
+        let same_queue = Arc::ptr_eq(&snap.queue, &queue);
+        if same_queue && snap.is_playing == is_playing && snap.selected_entry == selected_entry {
+            return;
+        }
+        snap.queue = queue;
+        snap.is_playing = is_playing;
+        snap.selected_entry = selected_entry;
+        drop(snap);
+        self.pending_cover_rows.borrow_mut().clear();
+        self.notify.reset();
+    }
+
+    pub fn notify_loaded_covers(&self) {
+        let rows: Vec<usize> = self.pending_cover_rows.borrow_mut().drain().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let count = self.row_count();
+        for r in rows {
+            if r < count {
+                self.notify.row_changed(r);
+            }
+        }
+    }
+}
+
+impl Model for QueueTrackModel {
+    type Data = QueueTrackData;
+
+    fn row_count(&self) -> usize {
+        self.snapshot.borrow().queue.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let snap = self.snapshot.borrow();
+        let entry = snap.queue.entries().get(row)?;
+        let song = &entry.track.song;
+        let cover_opt = self.covers.get_or_load(
+            &self.shared,
+            song.cover_art.as_deref(),
+            96,
+            song.album_id.as_deref(),
+        );
+        if cover_opt.is_none() && song.cover_art.as_deref().is_some_and(|s| !s.is_empty()) {
+            self.pending_cover_rows.borrow_mut().insert(row);
+        }
+        let is_current = snap.queue.current_id() == Some(entry.id);
+        Some(QueueTrackData {
+            entry_id: entry.id.to_string().into(),
+            index: row as i32,
+            song_id: song.id.clone().into(),
+            album_id: song.album_id.as_deref().unwrap_or("").into(),
+            title: song.title.clone().into(),
+            artist: song
+                .display_artist
+                .as_deref()
+                .or(song.artist.as_deref())
+                .unwrap_or("")
+                .into(),
+            artist_id: song.artist_id.as_deref().unwrap_or("").into(),
+            artist_parts: ModelRc::default(),
+            album_name: song.album.as_deref().unwrap_or("").into(),
+            duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
+            current: is_current,
+            playing: is_current && snap.is_playing,
+            starred: false,
+            selected: snap.selected_entry == Some(entry.id),
+            cover: cover_opt.unwrap_or_default(),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ContextMenuState {
@@ -56,6 +170,7 @@ pub fn sync_player_bar(
     covers: &Arc<CoverCache>,
     pb: &mut PlaybackUiState,
 ) {
+    let _scope = perf::Scope::start("sync_player_bar");
     let np = shared.now_playing();
     let vol = shared.volume();
     let starred = shared.starred();
@@ -179,12 +294,11 @@ fn apply_player_position(
 pub fn sync_queue_panel(
     app: &MainWindow,
     shared: &Arc<Shared>,
-    covers: &Arc<CoverCache>,
+    queue_model: &QueueTrackModel,
     pb: &PlaybackUiState,
 ) {
+    let _scope = perf::Scope::start("sync_queue_panel");
     let np = shared.now_playing();
-    let starred = shared.starred();
-    let current_id = np.queue.current_id();
     let active_len = np.queue.len();
 
     let (active_id_str, active_name, clearable, slot_rows) = shared.with_queues(|q| {
@@ -239,47 +353,7 @@ pub fn sync_queue_panel(
     app.set_queue_slots(ModelRc::new(VecModel::from(slot_rows)));
 
     let is_playing = np.state == PlaybackState::Playing;
-    let track_rows: Vec<QueueTrackData> = np
-        .queue
-        .entries()
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            let song = &entry.track.song;
-            let cover = covers
-                .get_or_load(
-                    shared,
-                    song.cover_art.as_deref(),
-                    96,
-                    song.album_id.as_deref(),
-                )
-                .unwrap_or_default();
-            let is_current = current_id == Some(entry.id);
-            QueueTrackData {
-                entry_id: entry.id.to_string().into(),
-                index: i as i32,
-                song_id: song.id.clone().into(),
-                album_id: song.album_id.as_deref().unwrap_or("").into(),
-                title: song.title.clone().into(),
-                artist: song
-                    .display_artist
-                    .as_deref()
-                    .or(song.artist.as_deref())
-                    .unwrap_or("")
-                    .into(),
-                artist_id: song.artist_id.as_deref().unwrap_or("").into(),
-                artist_parts: credit_parts_to_slint(&artist::song_credits(song)),
-                album_name: song.album.as_deref().unwrap_or("").into(),
-                duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
-                current: is_current,
-                playing: is_current && is_playing,
-                starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
-                selected: pb.selected_entry == Some(entry.id),
-                cover,
-            }
-        })
-        .collect();
-    app.set_queue_tracks(ModelRc::new(VecModel::from(track_rows)));
+    queue_model.update(np.queue, is_playing, pb.selected_entry);
 }
 
 pub fn sync_context_menu(
