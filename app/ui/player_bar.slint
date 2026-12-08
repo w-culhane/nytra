@@ -72,23 +72,25 @@ export component PlayerBar inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 10px;
-                alignment: start;
+                alignment: stretch;
 
-                TouchArea {
-                    width: 52px;
-                    height: 52px;
-                    y: (parent.height - self.height) / 2;
-                    enabled: root.has-track;
-                    mouse-cursor: root.has-track ? pointer : default;
-                    clicked => {
-                        root.open-now-playing();
-                    }
+                VerticalLayout {
+                    alignment: center;
+                    TouchArea {
+                        width: 52px;
+                        height: 52px;
+                        enabled: root.has-track;
+                        mouse-cursor: root.has-track ? pointer : default;
+                        clicked => {
+                            root.open-now-playing();
+                        }
 
-                    CoverImage {
-                        width: 100%;
-                        height: 100%;
-                        source: root.cover;
-                        radius: 4px;
+                        CoverImage {
+                            width: 100%;
+                            height: 100%;
+                            source: root.cover;
+                            radius: 4px;
+                        }
                     }
                 }
 
@@ -103,13 +105,14 @@ export component PlayerBar inherits Rectangle {
                         spacing: 2px;
 
                         TouchArea {
+                            height: title-lbl.preferred-height;
                             enabled: root.has-track;
                             mouse-cursor: root.has-track ? pointer : default;
                             clicked => {
                                 root.open-now-playing();
                             }
 
-                            Text {
+                            title-lbl := Text {
                                 width: 100%;
                                 text: root.has-track ? root.track-title : "Nothing playing";
                                 color: root.has-track ? (parent.has-hover ? Theme.accent : Theme.text) : Theme.muted;
@@ -156,82 +159,99 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 spacing: 8px;
 
-                IconButton {
-                    icon: Icons.shuffle;
-                    flat: true;
-                    toggle: true;
-                    pressed: root.shuffle;
-                    use-active-color: root.shuffle;
-                    active-color: Theme.accent;
-                    clicked => {
-                        root.toggle-shuffle();
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.shuffle;
+                        flat: true;
+                        toggle: true;
+                        pressed: root.shuffle;
+                        use-active-color: root.shuffle;
+                        active-color: Theme.accent;
+                        clicked => {
+                            root.toggle-shuffle();
+                        }
                     }
                 }
 
-                IconButton {
-                    icon: Icons.skip-back;
-                    flat: true;
-                    enabled: root.has-track;
-                    clicked => {
-                        root.prev-track();
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.skip-back;
+                        flat: true;
+                        enabled: root.has-track;
+                        clicked => {
+                            root.prev-track();
+                        }
                     }
                 }
 
                 // Play/Pause primary circle
-                Rectangle {
-                    width: 34px;
-                    height: 34px;
-                    y: (Theme.control-h - self.height) / 2;
-                    border-radius: 17px;
-                    background: root.has-track ? (pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent) : Theme.button;
-                    opacity: root.has-track ? 1.0 : 0.45;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: root.has-track ? (pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent) : Theme.button;
+                        opacity: root.has-track ? 1.0 : 0.45;
 
-                    pp-ta := TouchArea {
-                        enabled: root.has-track;
-                        mouse-cursor: root.has-track ? pointer : default;
-                        clicked => {
-                            root.toggle-pause();
+                        pp-ta := TouchArea {
+                            enabled: root.has-track;
+                            mouse-cursor: root.has-track ? pointer : default;
+                            clicked => {
+                                root.toggle-pause();
+                            }
+                        }
+
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            x: root.playing ? 9px : 10px;
+                            y: 9px;
+                            source: root.playing ? Icons.pause : Icons.play-filled;
+                            colorize: root.has-track ? Theme.on-accent : Theme.button-text;
                         }
                     }
+                }
 
-                    Image {
-                        width: 16px;
-                        height: 16px;
-                        x: root.playing ? 9px : 10px;
-                        y: 9px;
-                        source: root.playing ? Icons.pause : Icons.play-filled;
-                        colorize: root.has-track ? Theme.on-accent : Theme.button-text;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.stop-filled;
+                        flat: true;
+                        icon-size: 13px;
+                        enabled: root.has-track || root.playing;
+                        clicked => {
+                            root.stop-playback();
+                        }
                     }
                 }
 
-                IconButton {
-                    icon: Icons.stop-filled;
-                    flat: true;
-                    icon-size: 13px;
-                    enabled: root.has-track || root.playing;
-                    clicked => {
-                        root.stop-playback();
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: Icons.skip-forward;
+                        flat: true;
+                        enabled: root.has-next;
+                        clicked => {
+                            root.next-track();
+                        }
                     }
                 }
 
-                IconButton {
-                    icon: Icons.skip-forward;
-                    flat: true;
-                    enabled: root.has-next;
-                    clicked => {
-                        root.next-track();
-                    }
-                }
-
-                IconButton {
-                    icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
-                    flat: true;
-                    toggle: true;
-                    pressed: root.repeat-mode != "off";
-                    use-active-color: root.repeat-mode != "off";
-                    active-color: Theme.accent;
-                    clicked => {
-                        root.cycle-repeat();
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                        flat: true;
+                        toggle: true;
+                        pressed: root.repeat-mode != "off";
+                        use-active-color: root.repeat-mode != "off";
+                        active-color: Theme.accent;
+                        clicked => {
+                            root.cycle-repeat();
+                        }
                     }
                 }
             }
@@ -322,6 +342,7 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: Icons.queue;
+                    flat: true;
                     toggle: true;
                     pressed: root.queue-open;
                     clicked => {

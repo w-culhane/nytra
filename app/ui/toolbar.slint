@@ -192,7 +192,7 @@ export component Toolbar inherits Rectangle {
         width: parent.width - 2 * Theme.edge;
         height: Theme.control-h;
         spacing: 6px;
-        alignment: start;
+        alignment: stretch;
 
         // Logo (shown when not away)
         if !root.away: VerticalLayout {
@@ -215,57 +215,59 @@ export component Toolbar inherits Rectangle {
         }
 
         // Albums / Playlists segmented switch
-        if root.show-shell-tools && !root.away: Rectangle {
-            height: 28px;
-            y: (Theme.control-h - self.height) / 2;
-            background: Theme.panel;
-            border-radius: Theme.r-control;
+        if root.show-shell-tools && !root.away: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 28px;
+                background: Theme.panel;
+                border-radius: Theme.r-control;
 
-            HorizontalLayout {
-                padding: 2px;
-                spacing: 2px;
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
 
-                Rectangle {
-                    height: 24px;
-                    min-width: albums-lbl.preferred-width + 20px;
-                    border-radius: 1px;
-                    background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
-                    albums-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.switch-tab("albums");
+                    Rectangle {
+                        height: 24px;
+                        min-width: albums-lbl.preferred-width + 20px;
+                        border-radius: 1px;
+                        background: root.active-tab == "albums" ? Theme.tile : (albums-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                        albums-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.switch-tab("albums");
+                            }
+                        }
+
+                        albums-lbl := Text {
+                            text: "Albums";
+                            font-size: 13px;
+                            font-weight: root.active-tab == "albums" ? 600 : 500;
+                            color: root.active-tab == "albums" || albums-ta.has-hover ? Theme.text : Theme.muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
                         }
                     }
 
-                    albums-lbl := Text {
-                        text: "Albums";
-                        font-size: 13px;
-                        font-weight: root.active-tab == "albums" ? 600 : 500;
-                        color: root.active-tab == "albums" || albums-ta.has-hover ? Theme.text : Theme.muted;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
-                    }
-                }
-
-                Rectangle {
-                    height: 24px;
-                    min-width: playlists-lbl.preferred-width + 20px;
-                    border-radius: 1px;
-                    background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
-                    playlists-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.switch-tab("playlists");
+                    Rectangle {
+                        height: 24px;
+                        min-width: playlists-lbl.preferred-width + 20px;
+                        border-radius: 1px;
+                        background: root.active-tab == "playlists" ? Theme.tile : (playlists-ta.has-hover ? Theme.text.with-alpha(0.08) : transparent);
+                        playlists-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.switch-tab("playlists");
+                            }
                         }
-                    }
 
-                    playlists-lbl := Text {
-                        text: "Playlists";
-                        font-size: 13px;
-                        font-weight: root.active-tab == "playlists" ? 600 : 500;
-                        color: root.active-tab == "playlists" || playlists-ta.has-hover ? Theme.text : Theme.muted;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
+                        playlists-lbl := Text {
+                            text: "Playlists";
+                            font-size: 13px;
+                            font-weight: root.active-tab == "playlists" ? 600 : 500;
+                            color: root.active-tab == "playlists" || playlists-ta.has-hover ? Theme.text : Theme.muted;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
             }
@@ -352,11 +354,12 @@ export component Toolbar inherits Rectangle {
         }
 
         // Fixed-width status slot (230px) so right-side buttons never shift
-        if root.show-shell-tools: Rectangle {
-            width: 230px;
-            height: 24px;
-            y: (Theme.control-h - self.height) / 2;
-            background: transparent;
+        if root.show-shell-tools: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 230px;
+                height: 24px;
+                background: transparent;
 
             if root.sync-active || root.sync-failed: Rectangle {
                 width: 100%;
@@ -370,7 +373,7 @@ export component Toolbar inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 4px;
                     spacing: 6px;
-                    alignment: start;
+                    alignment: stretch;
 
                     TouchArea {
                         horizontal-stretch: 1;
@@ -408,14 +411,17 @@ export component Toolbar inherits Rectangle {
                         }
                     }
 
-                    if root.sync-active: IconButton {
-                        width: 20px;
-                        height: 20px;
-                        icon: Icons.stop-filled;
-                        icon-size: 10px;
-                        flat: true;
-                        clicked => {
-                            root.stop-sync();
+                    if root.sync-active: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 20px;
+                            height: 20px;
+                            icon: Icons.stop-filled;
+                            icon-size: 10px;
+                            flat: true;
+                            clicked => {
+                                root.stop-sync();
+                            }
                         }
                     }
                 }
@@ -451,6 +457,7 @@ export component Toolbar inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+            }
             }
         }
 

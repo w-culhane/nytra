@@ -16,27 +16,25 @@ export component CreditRun inherits HorizontalLayout {
 
     for part in root.parts: Rectangle {
         horizontal-stretch: 0;
+        width: lbl.preferred-width;
+        height: lbl.preferred-height;
         background: transparent;
 
-        if part.artist-id == "": Text {
-            text: part.text;
-            color: root.text-color;
-            font-size: root.font-size;
-            vertical-alignment: center;
+        ta := TouchArea {
+            enabled: part.artist-id != "";
+            mouse-cursor: part.artist-id != "" ? pointer : default;
+            clicked => {
+                if part.artist-id != "" {
+                    root.open-artist(part.artist-id);
+                }
+            }
         }
 
-        if part.artist-id != "": TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.open-artist(part.artist-id);
-            }
-
-            Text {
-                text: part.text;
-                color: parent.has-hover ? Theme.accent : root.text-color;
-                font-size: root.font-size;
-                vertical-alignment: center;
-            }
+        lbl := Text {
+            text: part.text;
+            color: (part.artist-id != "" && ta.has-hover) ? Theme.accent : root.text-color;
+            font-size: root.font-size;
+            vertical-alignment: center;
         }
     }
 }

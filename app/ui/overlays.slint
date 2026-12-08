@@ -649,6 +649,7 @@ export component CommandPalette inherits Rectangle {
     background: #00000066;
 
     TouchArea {
+        enabled: root.visible;
         clicked => {
             root.dismiss();
         }
@@ -664,7 +665,9 @@ export component CommandPalette inherits Rectangle {
         border-color: Theme.border;
         border-radius: 6px;
 
-        TouchArea { }
+        TouchArea {
+            enabled: root.visible;
+        }
 
         pal-col := VerticalLayout {
             padding: 8px;

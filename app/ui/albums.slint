@@ -124,6 +124,8 @@ export component AlbumCard inherits Rectangle {
                 spacing: 5px;
 
                 if !root.show-kind && root.card.artist != "": TouchArea {
+                    width: Math.min(artist-lbl.preferred-width, root.width - 2 * Theme.card-pad - (root.card.starred ? 18px : 0px) - (root.card.saved ? 18px : 0px));
+                    height: 18px;
                     enabled: root.card.artist-id != "";
                     mouse-cursor: root.card.artist-id != "" ? pointer : default;
                     clicked => {
@@ -133,10 +135,13 @@ export component AlbumCard inherits Rectangle {
                     }
 
                     artist-lbl := Text {
+                        width: 100%;
+                        height: 100%;
                         text: root.card.artist;
                         color: parent.has-hover && root.card.artist-id != "" ? Theme.text : Theme.muted;
                         font-size: 13px;
                         vertical-alignment: center;
+                        horizontal-alignment: center;
                         overflow: elide;
                     }
                 }
