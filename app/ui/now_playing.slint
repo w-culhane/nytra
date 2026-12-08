@@ -406,7 +406,7 @@ component TimelineRail inherits Rectangle {
         width: Math.min(380px, Math.min(root.width, tip-col.preferred-width));
         height: tip-col.preferred-height;
         x: Math.clamp(root.tip-pointer-x - self.width / 2, 0px, Math.max(0px, root.width - self.width));
-        y: -self.height - 6px;
+        y: rail-row.y - self.height - 4px;
         background: Theme.tile;
         border-width: 1px;
         border-color: Theme.border;
