@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use library::StarKind;
-use player::{EntryId, PlaybackState, Track};
+use player::{EntryId, PlaybackState};
 use slint::{Color, ModelRc, SharedString, VecModel};
 
 use crate::artist;
@@ -250,8 +250,4 @@ pub fn sync_now_playing_overlay(
     }
 
     built
-}
-
-pub fn cover_of_track(track: &Track) -> Option<&str> {
-    track.song.cover_art.as_deref()
 }

@@ -14,11 +14,13 @@ music client built as a 4-crate Rust workspace (Rust edition 2024):
 - **`crates/player` (`player`)** — UI-agnostic playback queue and GStreamer
   (`playbin3`) audio engine on its own thread (`nytra-player`). Driven by
   `Command` messages via `PlayerHandle` and emitting `Event`s.
-- **`app/` (`nytra`)** — Dioxus desktop UI (`com.nytra.desktop`). Handles views,
-  keyboard shortcuts & command palette (`app/src/keys.rs`), Linux MPRIS media
-  controls (`app/src/mpris.rs`), system keyring login (`oo7`), live desktop
-  theme/accent tracking (`mundy`), and offscreen WebKitGTK smoke runs
-  (`app/src/smoke.rs`).
+- **`app/` (`nytra`)** — Slint desktop UI (`com.nytra.desktop`, `app/ui/*.slint`).
+  Handles views via [`app/src/state.rs`](app/src/state.rs) and
+  [`app/src/controller.rs`](app/src/controller.rs), keyboard shortcuts &
+  command palette (`app/src/keys.rs` + `app/src/keys_ui.rs`), Linux MPRIS
+  media controls (`app/src/mpris.rs`), system keyring login (`oo7`), live
+  desktop theme/accent tracking (`mundy`), and offscreen software-renderer
+  smoke runs (`app/src/smoke.rs`).
 - **`packaging/`** — Shared Linux desktop/AppStream/icon installer
   (`packaging/linux/`), Nix package & Home Manager module (`packaging/nix/`),
   Fedora RPM spec and `build-rpm.sh` (`packaging/fedora/`), Arch PKGBUILD and
@@ -27,8 +29,8 @@ music client built as a 4-crate Rust workspace (Rust edition 2024):
 
 ## Build, Test & Lint Commands
 
-Use the Nix devShell when `cargo`/`rustc` or native libraries (GTK 3, WebKitGTK
-4.1, GStreamer) are not on the host `PATH`:
+Use the Nix devShell when `cargo`/`rustc` or native libraries (Wayland, X11,
+OpenGL/xkbcommon, Fontconfig/FreeType, GStreamer) are not on the host `PATH`:
 
 ```bash
 # Format, test, and lint the full workspace
@@ -57,8 +59,9 @@ nix flake check
 - **Crate boundaries:** Keep Subsonic protocol/HTTP logic in `crates/subsonic`,
   offline storage/sync/cover caching in `crates/library`, and queue/GStreamer
   playback in `crates/player` (`Command` in via `PlayerHandle`, `Event` out to
-  Dioxus signals and `app/src/mpris.rs`). `app/` owns Dioxus UI, desktop
-  integration, config, keyring, and smoke tests.
+  `app/src/controller.rs` / Slint properties and `app/src/mpris.rs`). `app/`
+  owns the Slint UI (`app/ui/*.slint`), desktop integration, config, keyring,
+  and smoke tests.
 - **Configuration, state & XDG paths:**
   - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional
     declarative account (`[account]`: `server`, `username`), `[offline]`
@@ -88,10 +91,10 @@ nix flake check
   read or write the user's real config, keyring, offline library, or saved
   volume; keep smoke state/library inside the smoke directory and use
   `player::Output::Null`.
-- **Keyboard shortcuts & webview JS:** Define keyboard commands once in
+- **Keyboard shortcuts & focus routing:** Define keyboard commands once in
   `app/src/keys.rs` so key bindings, the `?` help pane, and the `:` command
-  palette stay in sync. WebKitGTK DOM helpers live in `app/assets/*.js` and are
-  injected in `app/src/main.rs`.
+  palette stay in sync. Slint `FocusScope` key events are translated and
+  dispatched in `app/src/keys_ui.rs`.
 - **Formatting & style:** Keep `cargo fmt --check` and
   `cargo clippy --workspace --all-targets` clean. Write focused unit tests
   alongside the module you change.

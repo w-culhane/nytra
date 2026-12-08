@@ -34,6 +34,7 @@ pub(crate) fn auto_sync_note(on: bool, started: Option<bool>, held: Option<&Held
 }
 
 /// "1 song", "4,919 songs".
+#[cfg(test)]
 pub(crate) fn songs_count(n: usize) -> String {
     match n {
         1 => "1 song".into(),
@@ -42,6 +43,7 @@ pub(crate) fn songs_count(n: usize) -> String {
 }
 
 /// What sets a bitrate apart, under its size.
+#[cfg(test)]
 pub(crate) fn quality_note(kbps: u32) -> &'static str {
     match kbps {
         0..=96 => "Smallest",
@@ -268,6 +270,7 @@ pub(crate) fn local_bytes(state: &SyncState, usage: Option<&Usage>) -> Option<u6
 }
 
 /// The songs on disk, following a download as it goes.
+#[cfg(test)]
 pub(crate) fn local_songs(state: &SyncState, usage: &Usage) -> usize {
     match state {
         SyncState::Downloading { songs, .. } => *songs,

@@ -1,10 +1,7 @@
-//! The now playing view: cover size, prefetching, and the "Up next" order.
+//! The now playing view: cover size and the "Up next" order.
 
+#[cfg(test)]
 use player::{Entry, Repeat};
-use subsonic::Client;
-
-use crate::offline::Offline;
-use crate::state::Shared;
 
 /// The size the view's cover is fetched at: the large one kept with
 /// downloaded albums, so it's the same picture offline.
@@ -12,27 +9,14 @@ pub fn cover_size() -> u32 {
     library::PINNED_LARGE_COVER_SIZE
 }
 
-/// Prefetches the large cover for the currently playing track and the next one.
-pub fn prefetch_covers(shared: &Shared, client: &Client, offline: &Offline) {
-    let queue = shared.with_now_playing(|np| np.queue.clone());
-    let unreachable = shared.unreachable();
-    let size = cover_size();
-    for id in [queue.current_id(), queue.next(false)]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(cover_id) = queue.get(id).and_then(|e| e.track.song.cover_art.clone()) {
-            crate::offline::prefetch_cover(client, offline, unreachable, &cover_id, size);
-        }
-    }
-}
-
 /// Maximum "Up next" rows rendered in the Now Playing view so large queues
 /// (such as a Favourites playlist) toggle open and closed instantaneously.
+#[cfg(test)]
 pub const UP_NEXT_LIMIT: usize = 50;
 
 /// Up to [`UP_NEXT_LIMIT`] entries after the current one, in play order
 /// (wrapping to the start when repeating the queue), plus how many more follow.
+#[cfg(test)]
 pub(crate) fn up_next_window(queue: &player::Queue) -> (Vec<Entry>, usize) {
     let entries = queue.entries();
     let Some(cur) = queue.current_index() else {

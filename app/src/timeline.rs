@@ -168,6 +168,7 @@ impl Segment {
         }
     }
 
+    #[cfg(test)]
     pub fn is_collapsed_album(&self) -> bool {
         matches!(self.kind, SegmentKind::Album { .. })
     }
@@ -374,6 +375,7 @@ impl Timeline {
 
 /// Elapsed seconds across the whole timeline given `track_pos` in the current
 /// track.
+#[cfg(test)]
 pub fn elapsed_secs(before_current_secs: u64, current_track_secs: u32, track_pos: Duration) -> u64 {
     let pos = track_pos.as_secs();
     let clamped = if current_track_secs > 0 {
@@ -385,6 +387,7 @@ pub fn elapsed_secs(before_current_secs: u64, current_track_secs: u32, track_pos
 }
 
 /// Fill fraction (`0.0..=1.0`) for the current track's segment.
+#[cfg(test)]
 pub fn fill_fraction(current_track_secs: u32, track_pos: Duration) -> f64 {
     if current_track_secs == 0 {
         return 0.0;

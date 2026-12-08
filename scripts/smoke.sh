@@ -29,7 +29,7 @@ find "$out" -maxdepth 1 -type f -name '*.png' -delete
 export NYTRA_SMOKE="$out"
 # Instances already running (e.g. the developer's own) are not ours to report.
 before=$(pgrep -x nytra | sort || true)
-# Hard memory cap: if WebKit or the app misbehaves, it is killed, not the desktop.
+# Hard memory cap: if the app misbehaves, it is killed, not the desktop.
 status=0
 systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 -- \
     timeout "${NYTRA_SMOKE_TIMEOUT:-180}" "$bin" || status=$?

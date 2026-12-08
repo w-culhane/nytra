@@ -11,7 +11,7 @@ Summary:        Music player for Navidrome, with an offline library
 
 # Nytra is MIT; the rest covers the crates compiled in. Regenerate with
 # packaging/licenses.sh (build-rpm.sh fails while this is out of date).
-License:        MIT AND ((MIT OR Apache-2.0) AND Unicode-3.0) AND (0BSD OR Apache-2.0 OR MIT) AND (Apache-2.0 AND MIT) AND (Apache-2.0 OR BSD-2-Clause OR MIT) AND (Apache-2.0 OR BSD-3-Clause) AND (Apache-2.0 OR BSL-1.0) AND (Apache-2.0 OR CC0-1.0 OR MIT-0) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)) AND (ISC AND (Apache-2.0 OR ISC)) AND (MIT OR Unlicense) AND Apache-2.0 AND BSD-3-Clause AND BSL-1.0 AND ISC AND MPL-2.0 AND Unicode-3.0 AND Zlib
+License:        MIT AND ((MIT OR Apache-2.0) AND Unicode-3.0) AND (0BSD OR Apache-2.0 OR MIT) AND (Apache-2.0 AND MIT) AND (Apache-2.0 OR BSD-2-Clause OR MIT) AND (Apache-2.0 OR BSD-3-Clause OR MIT) AND (Apache-2.0 OR BSD-3-Clause) AND (Apache-2.0 OR BSL-1.0) AND (Apache-2.0 OR CC0-1.0) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND (Apache-2.0 OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0) AND (ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)) AND (ISC AND (Apache-2.0 OR ISC)) AND (MIT OR Unlicense) AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MPL-2.0 AND Unicode-3.0 AND Zlib
 Source0:        %{name}-%{version}.tar.gz
 # `cargo vendor` of Cargo.lock: every crate, unpacked into vendor/.
 Source1:        %{name}-%{version}-vendor.tar.xz
@@ -23,19 +23,29 @@ BuildRequires:  cargo >= 1.88
 BuildRequires:  rust >= 1.88
 # aws-lc (rustls' crypto) is C, built by its cc build script.
 BuildRequires:  gcc
-# The window and webview (Dioxus desktop: tao and wry, on GTK 3 and WebKitGTK).
-BuildRequires:  pkgconfig(gtk+-3.0)
-BuildRequires:  pkgconfig(webkit2gtk-4.1)
-BuildRequires:  pkgconfig(javascriptcoregtk-4.1)
-BuildRequires:  pkgconfig(libsoup-3.0)
+BuildRequires:  cmake
+# The window and renderer (Slint: winit and FemtoVG on Wayland/X11/OpenGL).
+BuildRequires:  pkgconfig(fontconfig)
+BuildRequires:  pkgconfig(freetype2)
+BuildRequires:  pkgconfig(expat)
 BuildRequires:  pkgconfig(dbus-1)
-# Linked by Dioxus desktop's development websocket, even in release builds.
-BuildRequires:  pkgconfig(openssl)
+BuildRequires:  pkgconfig(xkbcommon)
+BuildRequires:  pkgconfig(wayland-client)
+BuildRequires:  pkgconfig(gl)
+BuildRequires:  pkgconfig(x11)
+BuildRequires:  pkgconfig(xcursor)
+BuildRequires:  pkgconfig(xi)
+BuildRequires:  pkgconfig(xrandr)
 # Playback.
 BuildRequires:  pkgconfig(gstreamer-1.0)
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
+# Loaded at runtime by winit / FemtoVG when creating the window and GL context.
+Requires:       wayland-libs-client
+Requires:       libxkbcommon
+Requires:       libglvnd-egl
+Requires:       libglvnd-glx
 # GStreamer plugins are loaded at run time, so nothing pulls them in on its
 # own. Base: playbin3, Opus, Ogg, Vorbis, conversion. Good: HTTP streaming
 # (souphttpsrc), FLAC, MP3, WAV, and audio output.

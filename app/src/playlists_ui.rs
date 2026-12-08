@@ -11,7 +11,7 @@ use crate::artist;
 use crate::controller::post_to_ui;
 use crate::covers::CoverCache;
 use crate::library_ui::{PageStatus, credit_parts_to_slint, local_files_for_songs};
-use crate::offline::{self, Offline};
+use crate::offline;
 use crate::playlists::{self, PlaylistDialog, PlaylistId};
 use crate::state::{Popup, Shared, View};
 use crate::{MainWindow, PlaylistCardData, TrackRowData, album, fmt_duration, queues};
@@ -470,5 +470,3 @@ pub fn submit_delete_playlist(shared: Arc<Shared>, id: String, name: String) {
         }
     });
 }
-
-pub fn delete_from_offline(_offline: &Offline, _id: &str) {}

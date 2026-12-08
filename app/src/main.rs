@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 mod account;
 mod album;
 mod artist;
@@ -8,7 +6,6 @@ mod config;
 mod controller;
 mod covers;
 mod favourites;
-mod icons;
 mod keys;
 mod keys_ui;
 mod library_ui;
@@ -32,7 +29,6 @@ mod state;
 mod timeline;
 mod views;
 mod volume;
-mod widgets;
 
 use std::sync::Arc;
 

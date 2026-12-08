@@ -189,10 +189,6 @@ impl AlbumGridModel {
             }
         }
     }
-
-    pub fn arranged_count(&self) -> usize {
-        self.snapshot.borrow().order.len()
-    }
 }
 
 impl Model for AlbumGridModel {

@@ -2,13 +2,10 @@
 //! the keys, the help pane (`?`, or the toolbar's help button) and the command
 //! palette (`:`), so the three always agree on what can be done where.
 //!
-//! Keys reach the app through app/assets/keys.js, which says what had focus and
-//! claims the keys bound here before the webview acts on them. The selection is
-//! the focused album card or track row; the script moves it, since it knows the
-//! layout. [`route`] turns a key into a command, [`commands`] says which are
-//! available, and [`Ctx::run`] carries one out.
-
-use std::time::Duration;
+//! Keys reach the app through [`crate::keys_ui`] and Slint's root `FocusScope`,
+//! which reports what has focus and routes bound keys before widgets act on them.
+//! [`route`] turns a key into a command, [`commands`] says which are available,
+//! and `keys_ui` carries one out.
 
 use serde::Deserialize;
 
@@ -112,14 +109,7 @@ pub type Entry = (Command, &'static str, &'static str);
 /// The keys that open the selection's menu, as a right-click does.
 const MENU_KEYS: &str = ". / Shift+F10";
 
-/// How far one press seeks.
-const SEEK: Duration = Duration::from_secs(10);
-/// How far one press turns the volume.
-const VOLUME_STEP: f32 = 0.05;
-/// The second key of a `g` chord (`gg`, `gl`, `ga`, `gs`, `gq`, `gn`) must come within this.
-const GG: Duration = Duration::from_millis(800);
-
-/// A key press, as keys.js reports it.
+/// A key press, as normalized by [`crate::keys_ui::key_event_to_stroke`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Stroke {
     /// `KeyboardEvent.key`; a letter's case comes from Shift alone.
