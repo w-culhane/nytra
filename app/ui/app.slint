@@ -206,6 +206,7 @@ export component MainWindow inherits Window {
     in-out property <float> np-volume: 1.0;
     in property <bool> np-muted: false;
     in property <[QueueTrackData]> np-up-next;
+    in property <int> np-up-next-more: 0;
     in property <string> np-timeline-label: "";
     in property <[TimelineSegmentData]> np-timeline-segments;
     in property <bool> np-timeline-has-left-cap: false;
@@ -1010,6 +1011,7 @@ export component MainWindow inherits Window {
         volume <=> root.np-volume;
         muted: root.np-muted;
         up-next: root.np-up-next;
+        up-next-more: root.np-up-next-more;
         timeline-label: root.np-timeline-label;
         timeline-segments: root.np-timeline-segments;
         timeline-has-left-cap: root.np-timeline-has-left-cap;

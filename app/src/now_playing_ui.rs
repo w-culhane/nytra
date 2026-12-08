@@ -68,7 +68,10 @@ pub fn sync_now_playing_overlay(
     });
 
     app.set_np_queue_name(queue_name.into());
-    app.set_np_playing(np.state == PlaybackState::Playing);
+    app.set_np_playing(matches!(
+        np.state,
+        PlaybackState::Playing | PlaybackState::Loading
+    ));
     app.set_np_has_next(np.has_next());
     app.set_np_shuffle(np.queue.shuffle());
     app.set_np_repeat_mode(repeat_mode_str(np.queue.repeat()).into());
@@ -167,12 +170,9 @@ pub fn sync_now_playing_overlay(
         app.set_np_duration_text("0:00".into());
     }
 
-    // Queue list (Up Next panel)
-    let current_id = np.queue.current_id();
-    let is_playing = np.state == PlaybackState::Playing;
-    let queue_rows: Vec<QueueTrackData> = np
-        .queue
-        .entries()
+    // Up Next list (entries after current, wrapping on Repeat::All, capped at UP_NEXT_LIMIT)
+    let (upcoming, more_count) = crate::now_playing::up_next_window(&np.queue);
+    let queue_rows: Vec<QueueTrackData> = upcoming
         .iter()
         .enumerate()
         .map(|(i, entry)| {
@@ -185,7 +185,6 @@ pub fn sync_now_playing_overlay(
                     song.album_id.as_deref(),
                 )
                 .unwrap_or_default();
-            let is_cur = current_id == Some(entry.id);
             QueueTrackData {
                 entry_id: entry.id.to_string().into(),
                 index: i as i32,
@@ -202,8 +201,8 @@ pub fn sync_now_playing_overlay(
                 artist_parts: credit_parts_to_slint(&artist::song_credits(song)),
                 album_name: song.album.as_deref().unwrap_or("").into(),
                 duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
-                current: is_cur,
-                playing: is_cur && is_playing,
+                current: false,
+                playing: false,
                 starred: crate::favourites::has(&starred, StarKind::Song, &song.id),
                 selected: selected_entry == Some(entry.id),
                 cover,
@@ -211,6 +210,7 @@ pub fn sync_now_playing_overlay(
         })
         .collect();
     app.set_np_up_next(ModelRc::new(VecModel::from(queue_rows)));
+    app.set_np_up_next_more(more_count as i32);
 
     // Contextual Timeline
     let cap = timeline::window_capacity(timeline_width_px.max(360.0) as f64);

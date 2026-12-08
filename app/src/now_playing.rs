@@ -1,6 +1,5 @@
 //! The now playing view: cover size and the "Up next" order.
 
-#[cfg(test)]
 use player::{Entry, Repeat};
 
 /// The size the view's cover is fetched at: the large one kept with
@@ -11,12 +10,10 @@ pub fn cover_size() -> u32 {
 
 /// Maximum "Up next" rows rendered in the Now Playing view so large queues
 /// (such as a Favourites playlist) toggle open and closed instantaneously.
-#[cfg(test)]
 pub const UP_NEXT_LIMIT: usize = 50;
 
 /// Up to [`UP_NEXT_LIMIT`] entries after the current one, in play order
 /// (wrapping to the start when repeating the queue), plus how many more follow.
-#[cfg(test)]
 pub(crate) fn up_next_window(queue: &player::Queue) -> (Vec<Entry>, usize) {
     let entries = queue.entries();
     let Some(cur) = queue.current_index() else {
