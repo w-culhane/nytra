@@ -849,7 +849,21 @@ export component MainWindow inherits Window {
                 }
 
                 if root.queue-open: Rectangle {
-                    width: 340px + Theme.edge;
+                    // Sized to take exactly two album-grid columns, so opening
+                    // the panel removes two columns and leaves the rest, and
+                    // their covers, the same size. With the panel closed the
+                    // grid is `grid-w` wide and fits `cols` cards of width
+                    // `card-w` (see `columns_for_width` and `AlbumsView`);
+                    // two cards and their gaps are 2·(card-w + gap). Half a
+                    // pixel to spare, so rounding never costs a third column.
+                    // Too narrow to leave three columns: 340px, and the
+                    // covers resize.
+                    property <length> grid-w: parent.width - 2 * Theme.edge - 4px;
+                    property <int> cols: Math.floor((self.grid-w + Theme.card-gap) / (Theme.card-min + Theme.card-gap));
+                    property <length> card-w: (self.grid-w - (self.cols - 1) * Theme.card-gap) / Math.max(1, self.cols);
+                    property <length> panel-w: self.cols - 2 >= 3 ? 2 * (self.card-w + Theme.card-gap) - Theme.edge - 0.5px : 340px;
+
+                    width: self.panel-w + Theme.edge;
                     height: 100%;
                     horizontal-stretch: 0;
                     background: transparent;
@@ -857,7 +871,7 @@ export component MainWindow inherits Window {
                     QueuePanel {
                         x: 0px;
                         y: 0px;
-                        width: 340px;
+                        width: parent.panel-w;
                         height: 100%;
                         active-queue-id: root.queue-active-id;
                         active-queue-name: root.queue-active-name;

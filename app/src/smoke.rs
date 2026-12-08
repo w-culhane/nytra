@@ -269,6 +269,8 @@ pub fn run(
         return run_perf_benchmarks(app, shared, ctrl, &mut session);
     }
 
+    check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
+
     // Open first album if catalog is non-empty
     let (first_album, second_album) = match shared.catalog() {
         Catalog::Ready(albums) => (
@@ -409,6 +411,50 @@ fn check_clicks_after_window_drag(
     }
     session.settle(shared, GAP);
     println!("smoke: clicks land after window move and resize");
+    Ok(())
+}
+
+/// Regression check for album covers resizing when the queue panel opens: the
+/// panel is sized to take exactly two grid columns, so the cards left keep
+/// their width (to within the half pixel the panel spares for rounding).
+fn check_queue_panel_takes_two_columns(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    // The grid's own width (see `AlbumsView`): the window less its edges and
+    // the scrollbar gutter, and with the panel open, less the panel.
+    const EDGES: f32 = 2.0 * 12.0 + 4.0;
+    const GAP: f32 = 2.0;
+    let card = |grid: f32, cols: usize| (grid - (cols as f32 - 1.0) * GAP) / cols as f32;
+
+    let closed = ctrl.borrow().grid_columns;
+    // Too narrow to leave three columns: the panel is 340px and covers resize.
+    if closed < 5 {
+        println!("smoke: window too narrow for the queue column check, skipped");
+        return Ok(());
+    }
+    let width = session.width as f32 - EDGES;
+    let before = card(width, closed);
+
+    app.invoke_toggle_queue();
+    session.settle(shared, Duration::from_millis(200));
+    session.snapshot(shared, "02-albums-queue")?;
+    let open = ctrl.borrow().grid_columns;
+    let after = card(width - 2.0 * (before + GAP) + 0.5, open);
+    app.invoke_toggle_queue();
+    session.settle(shared, Duration::from_millis(200));
+
+    if open != closed - 2 || (after - before).abs() > 0.5 {
+        return Err(format!(
+            "opening the queue panel resized album cards: {closed} columns of {before:.2}px became {open} of {after:.2}px"
+        ));
+    }
+    if ctrl.borrow().grid_columns != closed {
+        return Err("closing the queue panel did not restore the album columns".into());
+    }
+    println!("smoke: queue panel takes two album columns, covers keep their size");
     Ok(())
 }
 
