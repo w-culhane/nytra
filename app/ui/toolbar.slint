@@ -175,10 +175,25 @@ export component Toolbar inherits Rectangle {
     background: transparent;
 
     // Full-bleed drag area (covers top edge strip & all free gaps).
-    TouchArea {
+    // Uses a small movement threshold so clicks / double-clicks don't start a
+    // compositor drag grab.
+    drag-ta := TouchArea {
+        property <bool> drag-started: false;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                WindowActions.start-drag();
+                self.drag-started = false;
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                self.drag-started = false;
+            }
+        }
+        moved => {
+            if self.pressed && !self.drag-started {
+                let dx = self.mouse-x - self.pressed-x;
+                let dy = self.mouse-y - self.pressed-y;
+                if dx > 4px || dx < -4px || dy > 4px || dy < -4px {
+                    self.drag-started = true;
+                    WindowActions.start-drag();
+                }
             }
         }
         double-clicked => {

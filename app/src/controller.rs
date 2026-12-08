@@ -198,6 +198,11 @@ impl Controller {
                 app.window().with_winit_window(|w| {
                     let _ = w.drag_window();
                 });
+                // Wayland compositors consume the pointer release that ends an
+                // interactive move; clear Slint's TouchArea grab immediately so
+                // pointer input never gets stuck.
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
             }
         });
 
@@ -218,6 +223,8 @@ impl Controller {
                 app.window().with_winit_window(|w| {
                     let _ = w.drag_resize_window(dir);
                 });
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerExited);
             }
         });
 
@@ -1470,19 +1477,19 @@ impl Controller {
         if bits & (dirty::CATALOG | dirty::SERVER | dirty::SYNC) != 0 {
             self.sync_toolbar();
         }
-        if bits & (dirty::CATALOG | dirty::SYNC) != 0 && self.active_session_gen.is_some() {
+        if bits & dirty::CATALOG != 0 && self.active_session_gen.is_some() {
             self.refresh_remixers();
         }
-        if bits
+        let view_dirty = bits
             & (dirty::CATALOG
                 | dirty::FAVOURITES
                 | dirty::PLAYLISTS
-                | dirty::SYNC
                 | dirty::SERVER
                 | dirty::PLAYER
                 | dirty::LOOK)
             != 0
-        {
+            || (bits & dirty::SYNC != 0 && self.view == View::Settings);
+        if view_dirty {
             if bits & dirty::PLAYLISTS != 0
                 && let View::Playlist(id) = self.view.clone()
             {
@@ -1507,13 +1514,29 @@ impl Controller {
         {
             playback_ui::sync_toast(&app, &self.shared);
         }
-        if bits
-            & (dirty::PLAYER | dirty::POSITION | dirty::FAVOURITES | dirty::COVERS | dirty::LOOK)
-            != 0
+        let player_full =
+            bits & (dirty::PLAYER | dirty::FAVOURITES | dirty::COVERS | dirty::LOOK) != 0;
+        if (player_full || bits & dirty::POSITION != 0)
             && let Some(app) = self.window.upgrade()
         {
-            playback_ui::sync_player_bar(&app, &self.shared, &self.covers, &mut self.playback_ui);
-            playback_ui::sync_queue_panel(&app, &self.shared, &self.covers, &self.playback_ui);
+            if player_full {
+                playback_ui::sync_player_bar(
+                    &app,
+                    &self.shared,
+                    &self.covers,
+                    &mut self.playback_ui,
+                );
+                if self.queue_open {
+                    playback_ui::sync_queue_panel(
+                        &app,
+                        &self.shared,
+                        &self.covers,
+                        &self.playback_ui,
+                    );
+                }
+            } else {
+                playback_ui::sync_player_position(&app, &self.shared, &mut self.playback_ui);
+            }
             if self.now_playing_open {
                 self.sync_now_playing_ui();
             }

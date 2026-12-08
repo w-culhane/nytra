@@ -119,6 +119,7 @@ export component MainWindow inherits Window {
     // Player bar state
     in property <bool> player-has-track: false;
     in property <string> player-title: "";
+    in property <string> player-subtitle: "";
     in property <[CreditPartData]> player-artist-parts;
     in property <string> player-album-id: "";
     in property <string> player-song-id: "";
@@ -879,79 +880,87 @@ export component MainWindow inherits Window {
             }
         }
 
-        player-bar := PlayerBar {
+        Rectangle {
             visible: !root.restoring && root.signed-in;
-            height: (!root.restoring && root.signed-in) ? 76px : 0px;
+            height: (!root.restoring && root.signed-in) ? (68px + Theme.edge) : 0px;
             clip: true;
-            has-track: root.player-has-track;
-            track-title: root.player-title;
-            artist-parts: root.player-artist-parts;
-            album-id: root.player-album-id;
-            song-id: root.player-song-id;
-            cover: root.player-cover;
-            starred: root.player-starred;
-            playing: root.player-playing;
-            loading: root.player-loading;
-            has-next: root.player-has-next;
-            shuffle: root.player-shuffle;
-            repeat-mode: root.player-repeat-mode;
-            seek-secs <=> root.player-seek-secs;
-            duration-secs: root.player-duration-secs;
-            elapsed-text: root.player-elapsed-text;
-            duration-text: root.player-duration-text;
-            volume <=> root.player-volume;
-            muted: root.player-muted;
-            queue-open: root.queue-open;
-            open-now-playing => {
-                root.player-open-now-playing();
-            }
-            open-album(id) => {
-                root.open-album(id);
-            }
-            open-artist(id) => {
-                root.open-artist(id);
-            }
-            toggle-fav => {
-                root.player-toggle-fav();
-            }
-            toggle-pause => {
-                root.player-toggle-pause();
-            }
-            prev-track => {
-                root.player-prev();
-            }
-            next-track => {
-                root.player-next();
-            }
-            stop-playback => {
-                root.player-stop();
-            }
-            toggle-shuffle => {
-                root.player-toggle-shuffle();
-            }
-            cycle-repeat => {
-                root.player-cycle-repeat();
-            }
-            seek-preview(v) => {
-                root.player-seek-preview(v);
-            }
-            seek-commit(v) => {
-                root.player-seek-commit(v);
-            }
-            seek-scrolled(dy) => {
-                root.player-seek-scrolled(dy);
-            }
-            toggle-mute => {
-                root.player-toggle-mute();
-            }
-            volume-changed(v) => {
-                root.player-volume-changed(v);
-            }
-            volume-scrolled(dy) => {
-                root.player-volume-scrolled(dy);
-            }
-            toggle-queue => {
-                root.toggle-queue();
+
+            player-bar := PlayerBar {
+                x: Theme.edge;
+                y: 0px;
+                width: parent.width - 2 * Theme.edge;
+                height: 68px;
+                has-track: root.player-has-track;
+                track-title: root.player-title;
+                track-subtitle: root.player-subtitle;
+                artist-parts: root.player-artist-parts;
+                album-id: root.player-album-id;
+                song-id: root.player-song-id;
+                cover: root.player-cover;
+                starred: root.player-starred;
+                playing: root.player-playing;
+                loading: root.player-loading;
+                has-next: root.player-has-next;
+                shuffle: root.player-shuffle;
+                repeat-mode: root.player-repeat-mode;
+                seek-secs <=> root.player-seek-secs;
+                duration-secs: root.player-duration-secs;
+                elapsed-text: root.player-elapsed-text;
+                duration-text: root.player-duration-text;
+                volume <=> root.player-volume;
+                muted: root.player-muted;
+                queue-open: root.queue-open;
+                open-now-playing => {
+                    root.player-open-now-playing();
+                }
+                open-album(id) => {
+                    root.open-album(id);
+                }
+                open-artist(id) => {
+                    root.open-artist(id);
+                }
+                toggle-fav => {
+                    root.player-toggle-fav();
+                }
+                toggle-pause => {
+                    root.player-toggle-pause();
+                }
+                prev-track => {
+                    root.player-prev();
+                }
+                next-track => {
+                    root.player-next();
+                }
+                stop-playback => {
+                    root.player-stop();
+                }
+                toggle-shuffle => {
+                    root.player-toggle-shuffle();
+                }
+                cycle-repeat => {
+                    root.player-cycle-repeat();
+                }
+                seek-preview(v) => {
+                    root.player-seek-preview(v);
+                }
+                seek-commit(v) => {
+                    root.player-seek-commit(v);
+                }
+                seek-scrolled(dy) => {
+                    root.player-seek-scrolled(dy);
+                }
+                toggle-mute => {
+                    root.player-toggle-mute();
+                }
+                volume-changed(v) => {
+                    root.player-volume-changed(v);
+                }
+                volume-scrolled(dy) => {
+                    root.player-volume-scrolled(dy);
+                }
+                toggle-queue => {
+                    root.toggle-queue();
+                }
             }
         }
     }

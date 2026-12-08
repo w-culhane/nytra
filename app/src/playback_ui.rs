@@ -61,7 +61,7 @@ pub fn sync_player_bar(
     let starred = shared.starred();
     let pos_secs = shared.position().as_secs_f64();
 
-    let playing = np.state == PlaybackState::Playing;
+    let playing = matches!(np.state, PlaybackState::Playing | PlaybackState::Loading);
     let loading = np.state == PlaybackState::Loading;
     let has_next = np.has_next();
     let shuffle = np.queue.shuffle();
@@ -89,8 +89,20 @@ pub fn sync_player_bar(
             )
             .unwrap_or_default();
 
+        let artist_name = song
+            .display_artist
+            .as_deref()
+            .or(song.artist.as_deref())
+            .unwrap_or("");
+        let subtitle = match (artist_name, song.album.as_deref()) {
+            ("", Some(album)) => album.to_owned(),
+            (artist, Some(album)) if !album.is_empty() => format!("{artist} · {album}"),
+            (artist, _) => artist.to_owned(),
+        };
+
         app.set_player_has_track(true);
         app.set_player_title(song.title.clone().into());
+        app.set_player_subtitle(subtitle.into());
         app.set_player_artist_parts(credit_parts_to_slint(&artist::song_credits(song)));
         app.set_player_album_id(song.album_id.as_deref().unwrap_or("").into());
         app.set_player_song_id(song.id.clone().into());
@@ -99,33 +111,13 @@ pub fn sync_player_bar(
         app.set_player_duration_secs(dur_secs as f32);
         app.set_player_duration_text(fmt_duration(dur_u32).into());
 
-        let shown_secs = if let Some(s) = pb.scrub_secs {
-            s
-        } else if app.get_player_seek_dragging() {
-            app.get_player_seek_secs() as f64
-        } else if let (Some(eid), Some((peid, target, at))) = (current_eid, pb.pending_seek)
-            && eid == peid
-            && at.elapsed() < Duration::from_millis(650)
-            && (pos_secs - target).abs() > 1.5
-        {
-            target
-        } else {
-            pb.pending_seek = None;
-            let clamped = if dur_secs > 0.0 {
-                pos_secs.clamp(0.0, dur_secs)
-            } else {
-                pos_secs.max(0.0)
-            };
-            app.set_player_seek_secs(clamped as f32);
-            clamped
-        };
-        let clamped_display = shown_secs.max(0.0).round() as u32;
-        app.set_player_elapsed_text(fmt_duration(clamped_display).into());
+        apply_player_position(app, current_eid, dur_secs, pos_secs, pb);
     } else {
         pb.scrub_secs = None;
         pb.pending_seek = None;
         app.set_player_has_track(false);
         app.set_player_title(SharedString::new());
+        app.set_player_subtitle(SharedString::new());
         app.set_player_artist_parts(ModelRc::default());
         app.set_player_album_id(SharedString::new());
         app.set_player_song_id(SharedString::new());
@@ -136,6 +128,52 @@ pub fn sync_player_bar(
         app.set_player_seek_secs(0.0);
         app.set_player_elapsed_text("0:00".into());
     }
+}
+
+/// Lightweight position-only update for `dirty::POSITION` ticks (no cover lookup
+/// or model allocation).
+pub fn sync_player_position(app: &MainWindow, shared: &Arc<Shared>, pb: &mut PlaybackUiState) {
+    let pos_secs = shared.position().as_secs_f64();
+    let (current_eid, dur_secs) = shared.with_now_playing(|np| {
+        (
+            np.queue.current_id(),
+            np.track.as_ref().and_then(|t| t.song.duration).unwrap_or(0) as f64,
+        )
+    });
+    if current_eid.is_some() {
+        apply_player_position(app, current_eid, dur_secs, pos_secs, pb);
+    }
+}
+
+fn apply_player_position(
+    app: &MainWindow,
+    current_eid: Option<EntryId>,
+    dur_secs: f64,
+    pos_secs: f64,
+    pb: &mut PlaybackUiState,
+) {
+    let shown_secs = if let Some(s) = pb.scrub_secs {
+        s
+    } else if app.get_player_seek_dragging() {
+        app.get_player_seek_secs() as f64
+    } else if let (Some(eid), Some((peid, target, at))) = (current_eid, pb.pending_seek)
+        && eid == peid
+        && at.elapsed() < Duration::from_millis(650)
+        && (pos_secs - target).abs() > 1.5
+    {
+        target
+    } else {
+        pb.pending_seek = None;
+        let clamped = if dur_secs > 0.0 {
+            pos_secs.clamp(0.0, dur_secs)
+        } else {
+            pos_secs.max(0.0)
+        };
+        app.set_player_seek_secs(clamped as f32);
+        clamped
+    };
+    let clamped_display = shown_secs.max(0.0).round() as u32;
+    app.set_player_elapsed_text(fmt_duration(clamped_display).into());
 }
 
 pub fn sync_queue_panel(

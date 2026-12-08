@@ -2,11 +2,11 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData } from "models.slint";
 import { CoverImage, IconButton, NytraSlider } from "widgets.slint";
-import { CreditRun } from "album.slint";
 
 export component PlayerBar inherits Rectangle {
     in property <bool> has-track: false;
     in property <string> track-title: "";
+    in property <string> track-subtitle: "";
     in property <[CreditPartData]> artist-parts;
     in property <string> album-id: "";
     in property <string> song-id: "";
@@ -44,96 +44,86 @@ export component PlayerBar inherits Rectangle {
     callback volume-scrolled(float);
     callback toggle-queue();
 
-    height: 76px;
+    height: 68px;
     background: Theme.panel;
-
-    // Top 1px hairline border
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border;
-    }
+    border-radius: Theme.r-panel;
 
     HorizontalLayout {
-        padding-left: Theme.edge;
-        padding-right: Theme.edge;
+        padding-left: 12px;
+        padding-right: 12px;
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 16px;
         alignment: stretch;
 
-        // Left: artwork, title/artist, favourite heart
+        // Left: cover + title / artist·album (click opens Now Playing) + heart
         Rectangle {
             horizontal-stretch: 1;
             min-width: 180px;
             clip: true;
 
-            HorizontalLayout {
+            if root.has-track: HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 spacing: 10px;
-                alignment: stretch;
+                alignment: start;
 
-                VerticalLayout {
-                    alignment: center;
-                    TouchArea {
-                        width: 52px;
-                        height: 52px;
-                        enabled: root.has-track;
-                        mouse-cursor: root.has-track ? pointer : default;
-                        clicked => {
-                            root.open-now-playing();
-                        }
-
-                        CoverImage {
-                            width: 100%;
-                            height: 100%;
-                            source: root.cover;
-                            radius: 4px;
-                        }
+                // Clickable cover + text unit opening Now Playing
+                open-ta := TouchArea {
+                    width: Math.min(52px + 10px + Math.max(title-lbl.preferred-width, sub-lbl.preferred-width), parent.width - (root.song-id != "" ? 41px : 0px));
+                    height: parent.height;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.open-now-playing();
                     }
-                }
 
-                Rectangle {
-                    horizontal-stretch: 1;
-                    clip: true;
-
-                    VerticalLayout {
+                    HorizontalLayout {
                         width: 100%;
                         height: 100%;
-                        alignment: center;
-                        spacing: 2px;
+                        spacing: 10px;
+                        alignment: stretch;
 
-                        TouchArea {
-                            height: title-lbl.preferred-height;
-                            enabled: root.has-track;
-                            mouse-cursor: root.has-track ? pointer : default;
-                            clicked => {
-                                root.open-now-playing();
-                            }
-
-                            title-lbl := Text {
-                                width: 100%;
-                                text: root.has-track ? root.track-title : "Nothing playing";
-                                color: root.has-track ? (parent.has-hover ? Theme.accent : Theme.text) : Theme.muted;
-                                font-size: 14px;
-                                font-weight: 500;
-                                overflow: elide;
+                        VerticalLayout {
+                            alignment: center;
+                            CoverImage {
+                                width: 52px;
+                                height: 52px;
+                                source: root.cover;
+                                radius: Theme.r-control;
                             }
                         }
 
-                        if root.has-track && root.artist-parts.length > 0: CreditRun {
-                            parts: root.artist-parts;
-                            text-color: Theme.muted;
-                            font-size: 13px;
-                            open-artist(id) => {
-                                root.open-artist(id);
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+
+                            VerticalLayout {
+                                width: 100%;
+                                height: 100%;
+                                alignment: center;
+                                spacing: 1px;
+
+                                title-lbl := Text {
+                                    width: 100%;
+                                    text: root.track-title;
+                                    color: Theme.text;
+                                    font-size: 15px;
+                                    overflow: elide;
+                                }
+
+                                sub-lbl := Text {
+                                    width: 100%;
+                                    text: root.track-subtitle;
+                                    color: Theme.muted;
+                                    font-size: 13px;
+                                    overflow: elide;
+                                }
                             }
                         }
                     }
                 }
 
-                if root.has-track && root.song-id != "": VerticalLayout {
+                if root.song-id != "": VerticalLayout {
                     alignment: center;
                     IconButton {
                         icon: root.starred ? Icons.heart-filled : Icons.heart;
@@ -148,110 +138,80 @@ export component PlayerBar inherits Rectangle {
             }
         }
 
-        // Center: transport controls + seek bar
+        // Center: 5 transport controls + seek bar (matching original PlaybackControls)
         VerticalLayout {
             horizontal-stretch: 2;
             max-width: 560px;
             alignment: center;
-            spacing: 4px;
+            spacing: 2px;
 
             HorizontalLayout {
                 alignment: center;
-                spacing: 8px;
+                spacing: 6px;
 
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: Icons.shuffle;
-                        flat: true;
-                        toggle: true;
-                        pressed: root.shuffle;
-                        use-active-color: root.shuffle;
-                        active-color: Theme.accent;
-                        clicked => {
-                            root.toggle-shuffle();
-                        }
+                IconButton {
+                    icon: Icons.shuffle;
+                    flat: true;
+                    toggle: true;
+                    pressed: root.shuffle;
+                    use-active-color: root.shuffle;
+                    active-color: Theme.accent;
+                    clicked => {
+                        root.toggle-shuffle();
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: Icons.skip-back;
-                        flat: true;
+                IconButton {
+                    icon: Icons.skip-back;
+                    enabled: root.has-track;
+                    clicked => {
+                        root.prev-track();
+                    }
+                }
+
+                // Play/Pause primary square button (31x31, 2px radius, accent)
+                Rectangle {
+                    width: Theme.control-h;
+                    height: Theme.control-h;
+                    border-radius: Theme.r-control;
+                    background: root.has-track ? (pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent) : Theme.accent;
+                    opacity: root.has-track ? 1.0 : 0.45;
+
+                    pp-ta := TouchArea {
                         enabled: root.has-track;
+                        mouse-cursor: root.has-track ? pointer : default;
                         clicked => {
-                            root.prev-track();
+                            root.toggle-pause();
                         }
+                    }
+
+                    Image {
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: root.playing ? Icons.pause : Icons.play-filled;
+                        colorize: Theme.on-accent;
                     }
                 }
 
-                // Play/Pause primary circle
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 34px;
-                        height: 34px;
-                        border-radius: 17px;
-                        background: root.has-track ? (pp-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent) : Theme.button;
-                        opacity: root.has-track ? 1.0 : 0.45;
-
-                        pp-ta := TouchArea {
-                            enabled: root.has-track;
-                            mouse-cursor: root.has-track ? pointer : default;
-                            clicked => {
-                                root.toggle-pause();
-                            }
-                        }
-
-                        Image {
-                            width: 16px;
-                            height: 16px;
-                            x: root.playing ? 9px : 10px;
-                            y: 9px;
-                            source: root.playing ? Icons.pause : Icons.play-filled;
-                            colorize: root.has-track ? Theme.on-accent : Theme.button-text;
-                        }
+                IconButton {
+                    icon: Icons.skip-forward;
+                    enabled: root.has-track;
+                    clicked => {
+                        root.next-track();
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: Icons.stop-filled;
-                        flat: true;
-                        icon-size: 13px;
-                        enabled: root.has-track || root.playing;
-                        clicked => {
-                            root.stop-playback();
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: Icons.skip-forward;
-                        flat: true;
-                        enabled: root.has-next;
-                        clicked => {
-                            root.next-track();
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
-                        flat: true;
-                        toggle: true;
-                        pressed: root.repeat-mode != "off";
-                        use-active-color: root.repeat-mode != "off";
-                        active-color: Theme.accent;
-                        clicked => {
-                            root.cycle-repeat();
-                        }
+                IconButton {
+                    icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                    flat: true;
+                    toggle: true;
+                    pressed: root.repeat-mode != "off";
+                    use-active-color: root.repeat-mode != "off";
+                    active-color: Theme.accent;
+                    clicked => {
+                        root.cycle-repeat();
                     }
                 }
             }
@@ -299,12 +259,25 @@ export component PlayerBar inherits Rectangle {
             }
         }
 
-        // Right: volume + queue drawer toggle
+        // Right: Queue toggle first, then mute + volume slider
         HorizontalLayout {
             horizontal-stretch: 1;
             min-width: 160px;
             alignment: end;
             spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.queue;
+                    flat: true;
+                    toggle: true;
+                    pressed: root.queue-open;
+                    clicked => {
+                        root.toggle-queue();
+                    }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;
@@ -334,19 +307,6 @@ export component PlayerBar inherits Rectangle {
                     }
                     scrolled(dy) => {
                         root.volume-scrolled(dy);
-                    }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                IconButton {
-                    icon: Icons.queue;
-                    flat: true;
-                    toggle: true;
-                    pressed: root.queue-open;
-                    clicked => {
-                        root.toggle-queue();
                     }
                 }
             }
