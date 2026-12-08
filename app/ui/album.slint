@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton } from "widgets.slint";
+import { CoverImage, NytraButton, IconButton, RowAction } from "widgets.slint";
 
 export component CreditRun inherits HorizontalLayout {
     in property <[CreditPartData]> parts;
@@ -223,6 +223,16 @@ component AlbumTrackRow inherits Rectangle {
                 }
             }
 
+            // Hover-only actions sit left of the persistent indicators, so a saved or
+            // favourited row keeps those against the duration with no gap.
+            enq-btn := RowAction {
+                icon: Icons.add-to-queue;
+                shown: body.hovered;
+                clicked => {
+                    root.enqueue-track(root.item.index);
+                }
+            }
+
             // Saved indicator
             Rectangle {
                 width: 18px;
@@ -238,69 +248,13 @@ component AlbumTrackRow inherits Rectangle {
                 }
             }
 
-            // Star button (always shown when starred or hovered)
-            Rectangle {
-                width: 28px;
-                horizontal-stretch: 0;
-
-                Rectangle {
-                    visible: root.item.starred || body.hovered;
-                    width: 26px;
-                    height: 26px;
-                    x: 1px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 13px;
-                    background: fav-btn.has-hover ? Theme.control : transparent;
-
-                    fav-btn := TouchArea {
-                        enabled: parent.visible;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle-fav(root.item.song-id, root.item.album-id);
-                        }
-                    }
-
-                    Image {
-                        width: 15px;
-                        height: 15px;
-                        x: 5.5px;
-                        y: 5.5px;
-                        source: root.item.starred ? Icons.heart-filled : Icons.heart;
-                        colorize: root.item.starred ? Theme.accent : Theme.muted;
-                    }
-                }
-            }
-
-            // Enqueue button (on hover)
-            Rectangle {
-                width: 28px;
-                horizontal-stretch: 0;
-
-                Rectangle {
-                    visible: body.hovered;
-                    width: 26px;
-                    height: 26px;
-                    x: 1px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 13px;
-                    background: enq-btn.has-hover ? Theme.control : transparent;
-
-                    enq-btn := TouchArea {
-                        enabled: parent.visible;
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.enqueue-track(root.item.index);
-                        }
-                    }
-
-                    Image {
-                        width: 15px;
-                        height: 15px;
-                        x: 5.5px;
-                        y: 5.5px;
-                        source: Icons.add-to-queue;
-                        colorize: Theme.muted;
-                    }
+            // Favourite (shown when starred or hovered)
+            fav-btn := RowAction {
+                icon: root.item.starred ? Icons.heart-filled : Icons.heart;
+                tint: root.item.starred ? Theme.accent : Theme.muted;
+                shown: root.item.starred || body.hovered;
+                clicked => {
+                    root.toggle-fav(root.item.song-id, root.item.album-id);
                 }
             }
 

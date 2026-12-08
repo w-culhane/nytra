@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PlaylistCardData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton, LinkLabel } from "widgets.slint";
+import { CoverImage, NytraButton, IconButton, LinkLabel, RowAction } from "widgets.slint";
 import { CreditRun } from "album.slint";
 
 component PlaylistListRow inherits Rectangle {
@@ -475,81 +475,13 @@ component PlaylistTrackRow inherits Rectangle {
             }
         }
 
-        Rectangle {
-            width: 16px;
-            horizontal-stretch: 0;
-
-            if root.item.saved: Image {
-                width: 13px;
-                height: 13px;
-                x: 1px;
-                y: (parent.height - self.height) / 2;
-                source: Icons.saved;
-                colorize: root.offline-mode ? Theme.accent : Theme.muted;
-            }
-        }
-
-        Rectangle {
-            width: 26px;
-            horizontal-stretch: 0;
-
-            Rectangle {
-                visible: root.item.starred || root.hovered;
-                width: 24px;
-                height: 24px;
-                x: 1px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 12px;
-                background: fav-btn.has-hover ? Theme.control : transparent;
-
-                fav-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.toggle-fav(root.item.song-id, root.item.album-id);
-                    }
-                }
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    x: 5px;
-                    y: 5px;
-                    source: root.item.starred ? Icons.heart-filled : Icons.heart;
-                    colorize: root.item.starred ? Theme.accent : Theme.muted;
-                }
-            }
-        }
-
-        Rectangle {
-            width: 26px;
-            horizontal-stretch: 0;
-
-            Rectangle {
-                visible: root.hovered;
-                width: 24px;
-                height: 24px;
-                x: 1px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 12px;
-                background: enq-btn.has-hover ? Theme.control : transparent;
-
-                enq-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.enqueue-track(root.item.index);
-                    }
-                }
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.add-to-queue;
-                    colorize: Theme.muted;
-                }
+        // Hover-only actions sit left of the persistent indicators, so a saved or
+        // favourited row keeps those against the duration with no gap.
+        enq-btn := RowAction {
+            icon: Icons.add-to-queue;
+            shown: root.hovered;
+            clicked => {
+                root.enqueue-track(root.item.index);
             }
         }
 
@@ -633,6 +565,31 @@ component PlaylistTrackRow inherits Rectangle {
                     source: Icons.close;
                     colorize: rm-btn.has-hover ? #ffffff : Theme.muted;
                 }
+            }
+        }
+
+        // Saved indicator
+        Rectangle {
+            width: 18px;
+            horizontal-stretch: 0;
+
+            if root.item.saved: Image {
+                width: 14px;
+                height: 14px;
+                x: 2px;
+                y: (parent.height - self.height) / 2;
+                source: Icons.saved;
+                colorize: root.offline-mode ? Theme.accent : Theme.muted;
+            }
+        }
+
+        // Favourite (shown when starred or hovered)
+        fav-btn := RowAction {
+            icon: root.item.starred ? Icons.heart-filled : Icons.heart;
+            tint: root.item.starred ? Theme.accent : Theme.muted;
+            shown: root.item.starred || root.hovered;
+            clicked => {
+                root.toggle-fav(root.item.song-id, root.item.album-id);
             }
         }
 

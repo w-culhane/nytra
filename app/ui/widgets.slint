@@ -7,6 +7,8 @@ export component NytraButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <image> icon;
     in property <bool> has-icon: false;
+    // A default button used as a filter: tinted while the filter is on.
+    in property <bool> checked: false;
     callback clicked();
 
     height: Theme.control-h;
@@ -15,9 +17,9 @@ export component NytraButton inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.45;
     property <bool> plain: root.kind != "primary" && root.kind != "danger";
     property <bool> lit: ta.has-hover && root.enabled;
-    background: root.kind == "primary" ? (root.lit ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (root.lit ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : (root.lit ? Theme.surface-hover : Theme.surface);
+    background: root.kind == "primary" ? (root.lit ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (root.lit ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : root.checked ? Theme.on : (root.lit ? Theme.surface-hover : Theme.surface);
     border-width: root.plain ? 1px : 0px;
-    border-color: root.lit ? Theme.border-hover : Theme.border;
+    border-color: root.checked ? Theme.on-border : root.lit ? Theme.border-hover : Theme.border;
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -38,7 +40,7 @@ export component NytraButton inherits Rectangle {
                 source: root.icon;
                 width: 16px;
                 height: 16px;
-                colorize: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : Theme.text;
+                colorize: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : root.checked ? Theme.accent : Theme.text;
             }
         }
         Text {
@@ -90,6 +92,46 @@ export component IconButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         source: root.icon;
         colorize: root.use-active-color ? root.active-color : (root.danger-hover && root.lit) ? #ffffff : (root.is-on || !root.flat || root.lit) ? Theme.text : Theme.muted;
+    }
+}
+
+// A round icon button in a track row's trailing columns. Its slot keeps its
+// width while the button is hidden, so the columns beside it never move.
+export component RowAction inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint: Theme.muted;
+    in property <bool> shown: true;
+    out property <bool> has-hover: ta.has-hover;
+    callback clicked();
+
+    width: 28px;
+    horizontal-stretch: 0;
+
+    Rectangle {
+        visible: root.shown;
+        width: 26px;
+        height: 26px;
+        x: 1px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 13px;
+        background: ta.has-hover ? Theme.control : transparent;
+
+        ta := TouchArea {
+            enabled: root.shown;
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+
+        Image {
+            width: 15px;
+            height: 15px;
+            x: 5.5px;
+            y: 5.5px;
+            source: root.icon;
+            colorize: root.tint;
+        }
     }
 }
 

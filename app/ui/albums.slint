@@ -61,6 +61,25 @@ export component AlbumCard inherits Rectangle {
                 source: root.card.cover;
             }
 
+            // Favourite badge, riding the cover's corner as it grows
+            if root.card.starred: Rectangle {
+                x: parent.width - 6px - self.width + root.grow;
+                y: 6px - root.grow;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: #0000008c;
+
+                Image {
+                    width: 13px;
+                    height: 13px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    source: Icons.heart-filled;
+                    colorize: Theme.accent;
+                }
+            }
+
             // Enqueue button (visible on card hover)
             Rectangle {
                 visible: root.hovered;
@@ -138,7 +157,7 @@ export component AlbumCard inherits Rectangle {
                 spacing: 5px;
 
                 if !root.show-kind && root.card.artist != "": LinkLabel {
-                    width: Math.min(self.text-width, root.width - 2 * Theme.card-pad - (root.card.starred ? 18px : 0px) - (root.card.saved ? 18px : 0px));
+                    width: Math.min(self.text-width, root.width - 2 * Theme.card-pad - (root.card.saved ? 18px : 0px));
                     height: 18px;
                     text: root.card.artist;
                     active: root.card.artist-id != "";
@@ -167,16 +186,6 @@ export component AlbumCard inherits Rectangle {
                         font-size: 13px;
                         vertical-alignment: center;
                         color: root.card.release-kind == "ep" ? Theme.type-ep : root.card.release-kind == "single" ? Theme.type-single : root.card.release-kind == "remix" ? Theme.type-remix : root.card.release-kind == "compilation" ? Theme.type-compilation : root.card.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
-                    }
-                }
-
-                if root.card.starred: VerticalLayout {
-                    alignment: center;
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        source: Icons.heart-filled;
-                        colorize: Theme.accent;
                     }
                 }
 
