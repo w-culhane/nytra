@@ -473,9 +473,15 @@ export component ArtistView inherits Rectangle {
         if !root.remixed-active: ListView {
             vertical-stretch: 1;
 
-            for sec in root.sections: VerticalLayout {
+            for sec in root.sections: sec-box := VerticalLayout {
                 spacing: 8px;
                 padding-bottom: 16px;
+
+                // A raised card draws over what is around it, so its row and
+                // section stack above theirs (see `AlbumCard.stacking`).
+                property <int> raised: 0;
+                property <int> lifted: 0;
+                z: self.raised > 0 ? 2 : (self.lifted > 0 ? 1 : 0);
 
                 if sec.heading != "": HorizontalLayout {
                     spacing: 6px;
@@ -497,10 +503,14 @@ export component ArtistView inherits Rectangle {
                     }
                 }
 
-                for row in sec.rows: HorizontalLayout {
+                for row in sec.rows: row-box := HorizontalLayout {
                     spacing: Theme.card-gap;
                     padding-bottom: 6px;
                     padding-right: 4px;
+
+                    property <int> raised: 0;
+                    property <int> lifted: 0;
+                    z: self.raised > 0 ? 2 : (self.lifted > 0 ? 1 : 0);
 
                     property <length> card-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns);
 
@@ -526,6 +536,12 @@ export component ArtistView inherits Rectangle {
                         }
                         context-menu(id, x, y) => {
                             root.album-context-menu(id, x, y);
+                        }
+                        stacking(raised, lifted) => {
+                            row-box.raised += raised;
+                            row-box.lifted += lifted;
+                            sec-box.raised += raised;
+                            sec-box.lifted += lifted;
                         }
                     }
                 }

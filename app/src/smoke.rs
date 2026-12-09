@@ -269,6 +269,7 @@ pub fn run(
         return run_perf_benchmarks(app, shared, ctrl, &mut session);
     }
 
+    check_card_raises(shared, &mut session)?;
     check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
     check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
 
@@ -356,6 +357,45 @@ pub fn run(
     session.wait_until(shared, "sign out", Duration::from_secs(10), || {
         !app.get_signed_in()
     })?;
+    Ok(())
+}
+
+/// A card under the pointer is raised onto its own surface and shadow, and
+/// settles again when the pointer leaves. Points at the second card of the
+/// second row (see `02-albums.png`) and saves `02-albums-raised.png` to judge
+/// the shadow and stacking by eye. The software renderer draws no
+/// `transform-scale`, so the card's growth shows only in the real app.
+fn check_card_raises(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result<(), String> {
+    use slint::LogicalPosition as Pos;
+    use slint::platform::WindowEvent;
+
+    // Inside the card's padding, right of its cover: bare until it is raised.
+    const PAD: (usize, usize) = (398, 400);
+    let pixel = |session: &SmokeSession| {
+        let px = session.pixels[PAD.1 * session.width as usize + PAD.0];
+        (px.r, px.g, px.b)
+    };
+    let window = Rc::clone(&session.window);
+    let point = |session: &mut SmokeSession, x: f32, y: f32| {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: Pos::new(x, y),
+        });
+        session.settle(shared, Duration::from_millis(250));
+    };
+
+    let idle = pixel(session);
+    point(session, 300.0, 400.0);
+    let raised = pixel(session);
+    session.snapshot(shared, "02-albums-raised")?;
+    // Over the player bar, so later snapshots show no raised card.
+    point(session, 300.0, 760.0);
+    if raised == idle {
+        return Err("a hovered card is not raised onto its surface".into());
+    }
+    if pixel(session) != idle {
+        return Err("a card stays raised after the pointer leaves it".into());
+    }
+    println!("smoke: a hovered card is raised, and settles again");
     Ok(())
 }
 

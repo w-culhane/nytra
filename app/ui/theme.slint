@@ -45,7 +45,7 @@ export global Theme {
     // Hover feedback: one rule per kind of clickable, the same in every view.
     //  - rows, cards, tabs and segments: a `hover` wash over what is beneath
     //    (the chosen tab or segment is `tile`, or `accent` in a pill group);
-    //    a hovered card also grows its cover, as the cursor's does
+    //    a hovered card is raised instead, as the cursor's is: see `raised`
     //  - flat buttons: `control` fill, content `muted` -> `text`
     //  - surfaced buttons: `surface` -> `surface-hover`, `hairline` ->
     //    `hairline-hover`; accent buttons: `accent-hover`
@@ -63,6 +63,14 @@ export global Theme {
 
     // The keyboard's cursor: an accent-tinted surface, never an outline.
     out property <color> cursor: root.accent.with-alpha(root.dark ? 0.32 : 0.24);
+
+    // A raised card grows by `card-lift` over its neighbours, on a solid
+    // `raised` surface (`raised-cursor` under the keyboard's cursor: `cursor`
+    // laid over it) above a `lift-shadow`, as Soltra raises its cards.
+    out property <float> card-lift: 1.06;
+    out property <color> raised: root.dark ? root.tile : root.bg;
+    out property <color> raised-cursor: root.accent.mix(root.raised, root.dark ? 0.32 : 0.24);
+    out property <color> lift-shadow: root.dark ? #00000099 : #0000004d;
 
     // Release type colors
     out property <color> type-album: root.dark ? #74a8ff : #1f5fd1;

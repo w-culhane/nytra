@@ -15,198 +15,224 @@ export component AlbumCard inherits Rectangle {
     callback toggle-fav(string);
     callback open-artist(string);
     callback context-menu(string, length, length);
+    // A card reports when it starts or stops being raised (`raised`) and
+    // being drawn above its resting place (`lifted`, still true as it
+    // settles), as +1 or -1, so each container it sits in can stack the
+    // child holding it above its siblings.
+    callback stacking(int, int);
 
-    border-radius: Theme.r-panel;
-    background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
+    background: transparent;
 
     // The keyboard's cursor and the pointer's hover are never drawn together.
-    // Either one raises the card: its surface shows and the cover grows into
-    // the card's own padding, so nothing overlaps a neighbour.
+    // Either one raises the card: it grows about its centre over its
+    // neighbours, on a surface and shadow that fade in as it rises. Layout
+    // stays where it was.
     property <bool> cursor: root.card.selected && Steer.keys;
     property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover || fav-ta.has-hover);
-    property <length> grow: (root.cursor || root.hovered) ? Theme.card-pad - 2px : 0px;
-    animate grow {
+    property <bool> raised: root.cursor || root.hovered;
+    property <float> lift: root.raised ? 1 : 0;
+    animate lift {
         duration: 180ms;
-        easing: ease-out;
+        // Ease-out cubic.
+        easing: cubic-bezier(0.215, 0.61, 0.355, 1);
+    }
+    property <bool> lifted: root.raised || root.lift > 0;
+    property <float> scale: 1 + (Theme.card-lift - 1) * root.lift;
+    z: root.raised ? 2 : (root.lifted ? 1 : 0);
+
+    changed raised => {
+        root.stacking(root.raised ? 1 : -1, 0);
+    }
+    changed lifted => {
+        root.stacking(0, root.lifted ? 1 : -1);
     }
 
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                Steer.keys = false;
-            }
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                root.context-menu(root.card.id, self.mouse-x + root.absolute-position.x, self.mouse-y + root.absolute-position.y);
-            }
-        }
-        clicked => {
-            root.open-album(root.card.id);
-        }
-    }
+    body := Rectangle {
+        width: 100%;
+        height: 100%;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-scale: root.scale;
+        border-radius: Theme.r-panel;
+        background: (root.cursor ? Theme.raised-cursor : Theme.raised).transparentize(1 - root.lift);
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.lift-shadow.transparentize(1 - root.lift);
 
-    VerticalLayout {
-        padding: Theme.card-pad;
-        spacing: 6px;
-
-        // Square cover with hover play + enqueue overlays
-        Rectangle {
-            width: parent.width - 2 * Theme.card-pad;
-            height: self.width;
-
-            CoverImage {
-                x: -root.grow;
-                y: -root.grow;
-                width: parent.width + 2 * root.grow;
-                height: parent.height + 2 * root.grow;
-                source: root.card.cover;
-            }
-
-            // Favourite button: stays on a favourited card, otherwise shown on
-            // hover. It rides the cover's corner as the cover grows.
-            Rectangle {
-                visible: root.card.starred || root.hovered;
-                x: parent.width - 8px - self.width + root.grow;
-                y: 8px - root.grow;
-                width: 32px;
-                height: 32px;
-                border-radius: 16px;
-                background: fav-ta.has-hover ? #000000bf : #0000008c;
-
-                fav-ta := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.toggle-fav(root.card.id);
-                    }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.move {
+                    Steer.keys = false;
                 }
-
-                Image {
-                    width: 16px;
-                    height: 16px;
-                    x: 8px;
-                    y: 8px;
-                    source: root.card.starred ? Icons.heart-filled : Icons.heart;
-                    colorize: root.card.starred ? Theme.accent : #ffffff;
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                    // The pointer's place on the card as drawn, grown about its centre.
+                    root.context-menu(root.card.id, root.absolute-position.x + root.width / 2 + (self.mouse-x - root.width / 2) * root.scale, root.absolute-position.y + root.height / 2 + (self.mouse-y - root.height / 2) * root.scale);
                 }
             }
-
-            // Enqueue button (visible on card hover)
-            Rectangle {
-                visible: root.hovered;
-                x: parent.width - 8px - 38px - 8px - 32px;
-                y: parent.height - 11px - 32px;
-                width: 32px;
-                height: 32px;
-                border-radius: 16px;
-                background: enqueue-ta.has-hover ? #000000bf : #0000008c;
-
-                enqueue-ta := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.enqueue-album(root.card.id);
-                    }
-                }
-
-                Image {
-                    width: 16px;
-                    height: 16px;
-                    x: 8px;
-                    y: 8px;
-                    source: Icons.add-to-queue;
-                    colorize: #ffffff;
-                }
-            }
-
-            // Play button (visible on card hover)
-            Rectangle {
-                visible: root.hovered;
-                x: parent.width - 8px - 38px;
-                y: parent.height - 8px - 38px;
-                width: 38px;
-                height: 38px;
-                border-radius: 19px;
-                background: play-ta.has-hover ? Theme.accent-hover : Theme.accent;
-
-                play-ta := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.play-album(root.card.id);
-                    }
-                }
-
-                Image {
-                    width: 16px;
-                    height: 16px;
-                    x: 12px;
-                    y: 11px;
-                    source: Icons.play-filled;
-                    colorize: Theme.on-accent;
-                }
+            clicked => {
+                root.open-album(root.card.id);
             }
         }
 
-        // Caption (fixed line heights matching main.css)
         VerticalLayout {
-            spacing: 0px;
+            padding: Theme.card-pad;
+            spacing: 6px;
 
-            Text {
-                height: 21px;
-                text: root.card.title;
-                color: Theme.text;
-                font-size: 15px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
+            // Square cover with hover play + enqueue overlays
+            Rectangle {
+                width: parent.width - 2 * Theme.card-pad;
+                height: self.width;
+
+                CoverImage {
+                    source: root.card.cover;
+                }
+
+                // Favourite button: stays on a favourited card, otherwise shown on
+                // hover.
+                Rectangle {
+                    visible: root.card.starred || root.hovered;
+                    x: parent.width - 8px - self.width;
+                    y: 8px;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 16px;
+                    background: fav-ta.has-hover ? #000000bf : #0000008c;
+
+                    fav-ta := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle-fav(root.card.id);
+                        }
+                    }
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: 8px;
+                        y: 8px;
+                        source: root.card.starred ? Icons.heart-filled : Icons.heart;
+                        colorize: root.card.starred ? Theme.accent : #ffffff;
+                    }
+                }
+
+                // Enqueue button (visible on card hover)
+                Rectangle {
+                    visible: root.hovered;
+                    x: parent.width - 8px - 38px - 8px - 32px;
+                    y: parent.height - 11px - 32px;
+                    width: 32px;
+                    height: 32px;
+                    border-radius: 16px;
+                    background: enqueue-ta.has-hover ? #000000bf : #0000008c;
+
+                    enqueue-ta := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.enqueue-album(root.card.id);
+                        }
+                    }
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: 8px;
+                        y: 8px;
+                        source: Icons.add-to-queue;
+                        colorize: #ffffff;
+                    }
+                }
+
+                // Play button (visible on card hover)
+                Rectangle {
+                    visible: root.hovered;
+                    x: parent.width - 8px - 38px;
+                    y: parent.height - 8px - 38px;
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 19px;
+                    background: play-ta.has-hover ? Theme.accent-hover : Theme.accent;
+
+                    play-ta := TouchArea {
+                        enabled: parent.visible;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.play-album(root.card.id);
+                        }
+                    }
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: 12px;
+                        y: 11px;
+                        source: Icons.play-filled;
+                        colorize: Theme.on-accent;
+                    }
+                }
             }
 
-            HorizontalLayout {
-                height: 18px;
-                alignment: center;
-                spacing: 5px;
+            // Caption (fixed line heights matching main.css)
+            VerticalLayout {
+                spacing: 0px;
 
-                if !root.show-kind && root.card.artist != "": LinkLabel {
-                    width: Math.min(self.text-width, root.width - 2 * Theme.card-pad - (root.card.saved ? 18px : 0px));
-                    height: 18px;
-                    text: root.card.artist;
-                    active: root.card.artist-id != "";
+                Text {
+                    height: 21px;
+                    text: root.card.title;
+                    color: Theme.text;
+                    font-size: 15px;
                     horizontal-alignment: center;
-                    clicked => {
-                        root.open-artist(root.card.artist-id);
-                    }
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
 
-                if root.show-kind && (root.card.year-label != "" || root.card.release-label != ""): HorizontalLayout {
-                    spacing: 4px;
-                    if root.card.year-label != "": Text {
-                        text: root.card.year-label;
-                        color: Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                    if root.card.year-label != "" && root.card.release-label != "": Text {
-                        text: "·";
-                        color: Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                    if root.card.release-label != "": Text {
-                        text: root.card.release-label;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        color: root.card.release-kind == "ep" ? Theme.type-ep : root.card.release-kind == "single" ? Theme.type-single : root.card.release-kind == "remix" ? Theme.type-remix : root.card.release-kind == "compilation" ? Theme.type-compilation : root.card.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
-                    }
-                }
-
-                if root.card.saved: VerticalLayout {
+                HorizontalLayout {
+                    height: 18px;
                     alignment: center;
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        source: Icons.saved;
-                        colorize: root.offline-mode ? Theme.accent : Theme.muted;
+                    spacing: 5px;
+
+                    if !root.show-kind && root.card.artist != "": LinkLabel {
+                        width: Math.min(self.text-width, root.width - 2 * Theme.card-pad - (root.card.saved ? 18px : 0px));
+                        height: 18px;
+                        text: root.card.artist;
+                        active: root.card.artist-id != "";
+                        horizontal-alignment: center;
+                        clicked => {
+                            root.open-artist(root.card.artist-id);
+                        }
+                    }
+
+                    if root.show-kind && (root.card.year-label != "" || root.card.release-label != ""): HorizontalLayout {
+                        spacing: 4px;
+                        if root.card.year-label != "": Text {
+                            text: root.card.year-label;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        if root.card.year-label != "" && root.card.release-label != "": Text {
+                            text: "·";
+                            color: Theme.muted;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+                        if root.card.release-label != "": Text {
+                            text: root.card.release-label;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            color: root.card.release-kind == "ep" ? Theme.type-ep : root.card.release-kind == "single" ? Theme.type-single : root.card.release-kind == "remix" ? Theme.type-remix : root.card.release-kind == "compilation" ? Theme.type-compilation : root.card.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
+                        }
+                    }
+
+                    if root.card.saved: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: Icons.saved;
+                            colorize: root.offline-mode ? Theme.accent : Theme.muted;
+                        }
                     }
                 }
             }
@@ -344,10 +370,15 @@ export component AlbumsView inherits Rectangle {
                 }
             }
 
-        for row in root.rows: HorizontalLayout {
+        for row in root.rows: row-box := HorizontalLayout {
             spacing: Theme.card-gap;
             padding-bottom: 6px;
             padding-right: 4px;
+
+            // A raised card draws over the rows around it (see `AlbumCard.stacking`).
+            property <int> raised: 0;
+            property <int> lifted: 0;
+            z: self.raised > 0 ? 2 : (self.lifted > 0 ? 1 : 0);
 
             property <length> card-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns);
 
@@ -372,6 +403,10 @@ export component AlbumsView inherits Rectangle {
                 }
                 context-menu(id, x, y) => {
                     root.context-menu(id, x, y);
+                }
+                stacking(raised, lifted) => {
+                    row-box.raised += raised;
+                    row-box.lifted += lifted;
                 }
             }
         }
