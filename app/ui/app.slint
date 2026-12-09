@@ -155,6 +155,8 @@ export component MainWindow inherits Window {
     in property <bool> context-menu-show-go-artist: false;
     in property <bool> context-menu-show-fav: false;
     in property <bool> context-menu-is-fav: false;
+    in property <bool> context-menu-picker-only: false;
+    in property <length> context-menu-anchor-h: 0px;
     in property <string> context-menu-submenu: "";
     in property <[MenuDestItem]> context-menu-queues;
     in property <[MenuDestItem]> context-menu-playlists;
@@ -297,6 +299,8 @@ export component MainWindow inherits Window {
     // Player & Queue callbacks
     callback player-open-now-playing();
     callback player-toggle-fav();
+    // The playing song's playlist picker, under a button: centre x, top y, height.
+    callback player-add-to-playlist(length, length, length);
     callback player-toggle-pause();
     callback player-prev();
     callback player-next();
@@ -972,6 +976,9 @@ export component MainWindow inherits Window {
                 toggle-fav => {
                     root.player-toggle-fav();
                 }
+                add-to-playlist(x, y, h) => {
+                    root.player-add-to-playlist(x, y, h);
+                }
                 toggle-pause => {
                     root.player-toggle-pause();
                 }
@@ -1060,6 +1067,9 @@ export component MainWindow inherits Window {
         }
         toggle-fav => {
             root.player-toggle-fav();
+        }
+        add-to-playlist(x, y, h) => {
+            root.player-add-to-playlist(x, y, h);
         }
         toggle-pause => {
             root.player-toggle-pause();
@@ -1156,6 +1166,8 @@ export component MainWindow inherits Window {
         show-go-artist: root.context-menu-show-go-artist;
         show-fav: root.context-menu-show-fav;
         is-fav: root.context-menu-is-fav;
+        picker-only: root.context-menu-picker-only;
+        anchor-h: root.context-menu-anchor-h;
         open-submenu: root.context-menu-submenu;
         queue-dests: root.context-menu-queues;
         playlist-dests: root.context-menu-playlists;

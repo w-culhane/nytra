@@ -306,14 +306,24 @@ pub fn dispatch(ctrl: &mut Controller, stroke: keys::Stroke, app: &MainWindow) -
         }
         keys::Action::MoveInMenu(_) | keys::Action::JumpInMenu(_) => true,
         keys::Action::MenuBack => {
-            if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() {
+            // The picker alone has no menu behind it to go back to.
+            if ctrl
+                .playback_ui
+                .context_menu
+                .as_ref()
+                .is_some_and(|ctx| ctx.picker.is_some())
+            {
+                ctrl.dismiss_context_menu();
+            } else if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() {
                 ctx.menu.submenu = None;
                 ctrl.sync_context_menu_ui();
             }
             true
         }
         keys::Action::MenuForward => {
-            if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() {
+            if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut()
+                && ctx.picker.is_none()
+            {
                 ctx.menu.submenu = Some(MenuSubmenu::Queues);
                 ctrl.sync_context_menu_ui();
             }

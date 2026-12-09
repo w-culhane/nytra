@@ -137,6 +137,10 @@ export component ContextMenu inherits Rectangle {
     in property <bool> show-go-artist: false;
     in property <bool> show-fav: false;
     in property <bool> is-fav: false;
+    // Only the playlist picker, hung from a button: menu-x is the button's
+    // centre, menu-y its top, and anchor-h its height.
+    in property <bool> picker-only: false;
+    in property <length> anchor-h: 0px;
     in property <string> open-submenu: ""; // "" | "queues" | "playlists"
     in property <[MenuDestItem]> queue-dests;
     in property <[MenuDestItem]> playlist-dests;
@@ -173,6 +177,7 @@ export component ContextMenu inherits Rectangle {
         y: root.base-y;
         width: 228px;
         height: menu-layout.preferred-height;
+        visible: !root.picker-only;
         background: Theme.panel;
         border-width: 1px;
         border-color: Theme.border;
@@ -305,8 +310,11 @@ export component ContextMenu inherits Rectangle {
     }
 
     if root.open-submenu == "playlists": Rectangle {
-        x: root.sub-x;
-        y: Math.clamp(root.base-y, 8px, Math.max(8px, root.height - self.height - 8px));
+        // The picker alone sits centred under its button, or above it when
+        // there is no room below (the player bar).
+        property <length> below-y: root.menu-y + root.anchor-h + 6px;
+        x: root.picker-only ? Math.clamp(root.menu-x - self.width / 2, 8px, Math.max(8px, root.width - self.width - 8px)) : root.sub-x;
+        y: !root.picker-only ? Math.clamp(root.base-y, 8px, Math.max(8px, root.height - self.height - 8px)) : self.below-y + self.height <= root.height - 8px ? self.below-y : Math.max(8px, root.menu-y - self.height - 6px);
         width: 214px;
         height: Math.min(280px, (root.playlist-dests.length + 1) * 34px + 12px);
         background: Theme.panel;

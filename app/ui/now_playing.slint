@@ -496,6 +496,7 @@ export component NowPlayingOverlay inherits Rectangle {
     callback open-album(string);
     callback open-artist(string);
     callback toggle-fav();
+    callback add-to-playlist(length, length, length);
     callback toggle-pause();
     callback prev-track();
     callback next-track();
@@ -780,15 +781,23 @@ export component NowPlayingOverlay inherits Rectangle {
                                     }
                                 }
 
-                                // Circular transport controls, then the favourite
+                                // Circular transport controls, between add to
+                                // playlist and the favourite
                                 HorizontalLayout {
                                     vertical-stretch: 0;
                                     alignment: center;
                                     spacing: 10px;
 
-                                    // Balances the heart at the far end, so play stays centred.
-                                    Rectangle {
-                                        width: 44px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        add-btn := RoundTransportButton {
+                                            icon: Icons.plus;
+                                            flat: true;
+                                            enabled: root.song-id != "";
+                                            clicked => {
+                                                root.add-to-playlist(self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                                            }
+                                        }
                                     }
 
                                     VerticalLayout {

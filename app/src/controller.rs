@@ -718,6 +718,11 @@ impl Controller {
         });
 
         let c = Rc::clone(ctrl);
+        app.on_player_add_to_playlist(move |x, y, h| {
+            c.borrow_mut().open_playing_playlist_picker(x, y, h);
+        });
+
+        let c = Rc::clone(ctrl);
         app.on_player_toggle_pause(move || {
             playback_ui::send_queue_command(&c.borrow().shared, Command::TogglePause);
         });
@@ -2336,6 +2341,7 @@ impl Controller {
             album_id: go_album,
             artist_id,
             fav: Some((StarKind::Album, id, None)),
+            picker: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2375,6 +2381,7 @@ impl Controller {
             album_id: None,
             artist_id,
             fav: Some((StarKind::Song, song.id.clone(), Some(aid))),
+            picker: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2417,6 +2424,7 @@ impl Controller {
                 item.song.id.clone(),
                 Some(item.album.id.clone()),
             )),
+            picker: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2457,6 +2465,33 @@ impl Controller {
             album_id: album_id.clone(),
             artist_id,
             fav: Some((StarKind::Song, sid, album_id)),
+            picker: None,
+        });
+        self.sync_context_menu_ui();
+    }
+
+    /// Opens the playlist picker alone for the playing song, hung from the
+    /// button whose top centre is at `x`, `y` and which is `h` tall.
+    pub(crate) fn open_playing_playlist_picker(&mut self, x: f32, y: f32, h: f32) {
+        let Some(track) = self.shared.with_now_playing(|np| np.track.clone()) else {
+            return;
+        };
+        let name = track.song.title.clone();
+        self.playback_ui.context_menu = Some(ContextMenuState {
+            menu: Menu {
+                x: x as f64,
+                y: y as f64,
+                target: Target::Tracks {
+                    tracks: vec![track],
+                    name,
+                    from: None,
+                },
+                submenu: Some(MenuSubmenu::Playlists),
+            },
+            album_id: None,
+            artist_id: None,
+            fav: None,
+            picker: Some(h),
         });
         self.sync_context_menu_ui();
     }
@@ -2650,6 +2685,7 @@ impl Controller {
             album_id: None,
             artist_id: None,
             fav: None,
+            picker: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2793,6 +2829,7 @@ impl Controller {
             album_id: album_id.clone(),
             artist_id,
             fav: Some((StarKind::Song, song.id.clone(), album_id)),
+            picker: None,
         });
         self.sync_context_menu_ui();
     }

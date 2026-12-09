@@ -30,6 +30,7 @@ export component PlayerBar inherits Rectangle {
     callback open-album(string);
     callback open-artist(string);
     callback toggle-fav();
+    callback add-to-playlist(length, length, length);
     callback toggle-pause();
     callback prev-track();
     callback next-track();
@@ -145,9 +146,15 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 spacing: 6px;
 
-                // Balances the heart at the far end, so play stays centred.
-                Rectangle {
-                    width: Theme.control-h;
+                // Add to playlist and the heart, the two ways to keep the
+                // song, sit at either end with play centred between them.
+                add-btn := IconButton {
+                    icon: Icons.plus;
+                    flat: true;
+                    enabled: root.song-id != "";
+                    clicked => {
+                        root.add-to-playlist(self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height);
+                    }
                 }
 
                 IconButton {

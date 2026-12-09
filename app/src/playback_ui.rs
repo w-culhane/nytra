@@ -138,6 +138,9 @@ pub struct ContextMenuState {
     pub album_id: Option<String>,
     pub artist_id: Option<String>,
     pub fav: Option<(StarKind, String, Option<String>)>,
+    /// `Some(h)`: only the playlist picker shows, hung from a button `h` tall
+    /// whose top centre is at the menu's position.
+    pub picker: Option<f32>,
 }
 
 #[derive(Default)]
@@ -390,6 +393,8 @@ pub fn sync_context_menu(
         None => "",
     };
     app.set_context_menu_submenu(sub.into());
+    app.set_context_menu_picker_only(ctx.picker.is_some());
+    app.set_context_menu_anchor_h(ctx.picker.unwrap_or(0.0));
 
     let queue_dests: Vec<MenuDestItem> = shared.with_queues(|q| {
         let active = q.active();
