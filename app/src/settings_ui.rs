@@ -82,7 +82,10 @@ pub fn sync_settings_view(
             progress: t.percent().map(|p| (p / 100.0) as f32).unwrap_or(0.0),
         })
         .collect();
-    app.set_settings_active_downloads(ModelRc::new(VecModel::from(dl_rows)));
+    app.set_settings_active_downloads(crate::rows::sync(
+        app.get_settings_active_downloads(),
+        dl_rows,
+    ));
 
     // Quality bitrates & estimated sizes
     let kbps_idx = KBPS_CHOICES

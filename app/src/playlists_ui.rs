@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use library::StarKind;
 use player::Track;
-use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, SharedString};
 use subsonic::{Client, PlaylistUpdate, PlaylistWithSongs, Song};
 
 use crate::artist;
@@ -64,6 +64,7 @@ impl PlaylistTrackModel {
         selected_track: Option<usize>,
     ) {
         let mut snap = self.snapshot.borrow_mut();
+        let old_len = snap.songs.len();
         snap.songs.clear();
         snap.songs.extend_from_slice(songs);
         snap.files.clear();
@@ -73,7 +74,7 @@ impl PlaylistTrackModel {
         snap.selected_track = selected_track;
         drop(snap);
         self.pending_cover_rows.borrow_mut().clear();
-        self.notify.reset();
+        crate::rows::notify_replaced(&self.notify, old_len, songs.len());
     }
 
     pub fn notify_loaded_covers(&self) {
@@ -273,7 +274,7 @@ pub fn sync_playlists_view(
         ""
     };
     app.set_playlists_empty_text(empty_text.into());
-    app.set_playlist_cards(ModelRc::new(VecModel::from(cards)));
+    app.set_playlist_cards(crate::rows::sync(app.get_playlist_cards(), cards));
 }
 
 pub fn sync_playlist_detail_view(

@@ -59,11 +59,12 @@ impl UpNextModel {
         if same_ids && snap.selected_entry == selected_entry {
             return;
         }
+        let (old_len, new_len) = (snap.entries.len(), entries.len());
         snap.entries = entries;
         snap.selected_entry = selected_entry;
         drop(snap);
         self.pending_cover_rows.borrow_mut().clear();
-        self.notify.reset();
+        crate::rows::notify_replaced(&self.notify, old_len, new_len);
     }
 
     pub fn notify_loaded_covers(&self) {

@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use library::StarKind;
@@ -126,6 +126,10 @@ pub struct AlbumGridModel {
     covers: Arc<CoverCache>,
     snapshot: RefCell<GridSnapshot>,
     pending_cover_rows: RefCell<HashSet<usize>>,
+    /// Each row's cards as last handed out, held weakly: alive only while a
+    /// row on screen shows them. A change that keeps the grid's shape updates
+    /// these in place, so the cards keep their instances (see `rows`).
+    shown_cards: RefCell<HashMap<usize, Vec<Weak<VecModel<AlbumCardData>>>>>,
     notify: ModelNotify,
 }
 
@@ -139,6 +143,7 @@ impl AlbumGridModel {
                 ..Default::default()
             }),
             pending_cover_rows: RefCell::new(HashSet::new()),
+            shown_cards: RefCell::new(HashMap::new()),
             notify: ModelNotify::default(),
         })
     }
@@ -171,35 +176,49 @@ impl AlbumGridModel {
         }
         if structural_change {
             self.pending_cover_rows.borrow_mut().clear();
+            self.shown_cards.borrow_mut().clear();
             self.notify.reset();
         } else {
-            let rows = self.row_count();
-            for r in 0..rows {
-                self.notify.row_changed(r);
-            }
+            let rows: Vec<usize> = self.shown_cards.borrow().keys().copied().collect();
+            self.refresh_shown(rows);
         }
     }
 
     pub fn notify_loaded_covers(&self) {
         let rows: Vec<usize> = self.pending_cover_rows.borrow_mut().drain().collect();
-        let count = self.row_count();
-        for r in rows {
-            if r < count {
-                self.notify.row_changed(r);
+        self.refresh_shown(rows);
+    }
+
+    /// Bring the cards of those `rows` still on screen up to date in place.
+    fn refresh_shown(&self, rows: Vec<usize>) {
+        for row in rows {
+            let models: Vec<_> = {
+                let mut shown = self.shown_cards.borrow_mut();
+                let Some(weak) = shown.get_mut(&row) else {
+                    continue;
+                };
+                weak.retain(|w| w.strong_count() > 0);
+                let models = weak.iter().filter_map(Weak::upgrade).collect();
+                if weak.is_empty() {
+                    shown.remove(&row);
+                }
+                models
+            };
+            if models.is_empty() {
+                continue;
+            }
+            let Some(cards) = self.cards(row) else {
+                continue;
+            };
+            for model in models {
+                crate::rows::sync(ModelRc::from(model), cards.clone());
             }
         }
     }
-}
 
-impl Model for AlbumGridModel {
-    type Data = AlbumRowData;
-
-    fn row_count(&self) -> usize {
-        let snap = self.snapshot.borrow();
-        snap.order.len().div_ceil(snap.columns.max(1))
-    }
-
-    fn row_data(&self, row: usize) -> Option<Self::Data> {
+    /// The cards of grid row `row`, noting it as waiting on covers if any are
+    /// still loading.
+    fn cards(&self, row: usize) -> Option<Vec<AlbumCardData>> {
         let snap = self.snapshot.borrow();
         let cols = snap.columns.max(1);
         let start = row * cols;
@@ -238,8 +257,27 @@ impl Model for AlbumGridModel {
         if any_missing {
             self.pending_cover_rows.borrow_mut().insert(row);
         }
+        Some(cards)
+    }
+}
+
+impl Model for AlbumGridModel {
+    type Data = AlbumRowData;
+
+    fn row_count(&self) -> usize {
+        let snap = self.snapshot.borrow();
+        snap.order.len().div_ceil(snap.columns.max(1))
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let model = Rc::new(VecModel::from(self.cards(row)?));
+        let mut shown = self.shown_cards.borrow_mut();
+        let weak = shown.entry(row).or_default();
+        weak.retain(|w| w.strong_count() > 0);
+        weak.push(Rc::downgrade(&model));
+        drop(shown);
         Some(AlbumRowData {
-            items: ModelRc::new(VecModel::from(cards)),
+            items: ModelRc::from(model),
         })
     }
 
@@ -617,7 +655,7 @@ pub fn sync_album_view(
                     });
                 }
             }
-            app.set_album_tracks(ModelRc::new(VecModel::from(rows)));
+            app.set_album_tracks(crate::rows::sync(app.get_album_tracks(), rows));
         }
     }
 }
@@ -784,13 +822,16 @@ pub fn sync_artist_view(
                         }
                     })
                     .collect();
-                app.set_artist_remix_tracks(ModelRc::new(VecModel::from(remix_rows)));
+                app.set_artist_remix_tracks(crate::rows::sync(
+                    app.get_artist_remix_tracks(),
+                    remix_rows,
+                ));
                 app.set_artist_sections(ModelRc::default());
             } else {
                 app.set_artist_remix_tracks(ModelRc::default());
                 let build_rows =
-                    |albums_slice: &[&Album], with_kind: bool| -> ModelRc<AlbumRowData> {
-                        let rows: Vec<AlbumRowData> = albums_slice
+                    |albums_slice: &[&Album], with_kind: bool| -> Vec<Vec<AlbumCardData>> {
+                        albums_slice
                             .chunks(columns)
                             .map(|chunk| {
                                 let items: Vec<AlbumCardData> = chunk
@@ -821,49 +862,61 @@ pub fn sync_artist_view(
                                         card
                                     })
                                     .collect();
-                                AlbumRowData {
-                                    items: ModelRc::new(VecModel::from(items)),
-                                }
+                                items
                             })
-                            .collect();
-                        ModelRc::new(VecModel::from(rows))
+                            .collect()
                     };
 
                 let mut out_sections = Vec::new();
                 match active {
                     Some(Filter::All) => {
                         let newest = artist::all_newest_first(&data.artist.album);
-                        out_sections.push(ArtistSectionData {
-                            heading: SharedString::new(),
-                            count: newest.len() as i32,
-                            rows: build_rows(&newest, true),
-                        });
+                        out_sections.push((
+                            SharedString::new(),
+                            newest.len() as i32,
+                            build_rows(&newest, true),
+                        ));
                     }
                     Some(Filter::Group(g)) => {
                         if let Some(sec) = sections.iter().find(|s| s.group == g) {
                             let hide_heading = tabs.len() <= 1;
-                            out_sections.push(ArtistSectionData {
-                                heading: if hide_heading {
+                            out_sections.push((
+                                if hide_heading {
                                     SharedString::new()
                                 } else {
                                     sec.heading.into()
                                 },
-                                count: sec.albums.len() as i32,
-                                rows: build_rows(&sec.albums, false),
-                            });
+                                sec.albums.len() as i32,
+                                build_rows(&sec.albums, false),
+                            ));
                         }
                     }
                     Some(Filter::AppearsOn) => {
                         let sorted = artist::sort_appearances(&data.appears_on);
-                        out_sections.push(ArtistSectionData {
-                            heading: "Appears on".into(),
-                            count: sorted.len() as i32,
-                            rows: build_rows(&sorted, true),
-                        });
+                        out_sections.push((
+                            "Appears on".into(),
+                            sorted.len() as i32,
+                            build_rows(&sorted, true),
+                        ));
                     }
                     Some(Filter::Remixed) | None => {}
                 }
-                app.set_artist_sections(ModelRc::new(VecModel::from(out_sections)));
+                // Each section's grid goes into the one shown at its place, so
+                // its cards keep their instances (see `rows`).
+                let shown = app.get_artist_sections();
+                let out_sections = out_sections
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (heading, count, cards))| ArtistSectionData {
+                        heading,
+                        count,
+                        rows: crate::rows::sync_grid(
+                            shown.row_data(i).map(|s| s.rows).unwrap_or_default(),
+                            cards,
+                        ),
+                    })
+                    .collect();
+                app.set_artist_sections(crate::rows::sync(shown, out_sections));
             }
         }
     }

@@ -309,6 +309,7 @@ pub fn run(
         }
 
         if app.get_album_status() == "ready" {
+            check_hover_survives_enqueue(app, shared, &mut session)?;
             app.invoke_album_play();
             session.wait_until(shared, "playback start", Duration::from_secs(15), || {
                 app.get_player_has_track()
@@ -355,6 +356,52 @@ pub fn run(
     session.wait_until(shared, "sign out", Duration::from_secs(10), || {
         !app.get_signed_in()
     })?;
+    Ok(())
+}
+
+/// Regression check for a click dropping the hover under a still pointer: a
+/// track row's add-to-queue button changes the queue, and the list update that
+/// follows must keep the row (and its hover) rather than rebuild it. Points at
+/// the album page's first track row, adds it to the queue, and expects the row
+/// to look hovered still.
+fn check_hover_survives_enqueue(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use slint::LogicalPosition as Pos;
+    use slint::platform::WindowEvent;
+
+    // Right of the first row's title, clear of its text and buttons (see
+    // `03-album.png`): the tracks panel starts at the top bar's foot.
+    const ROW: (f32, f32) = (800.0, 83.0);
+    let pixel = |session: &SmokeSession| {
+        let px = session.pixels[ROW.1 as usize * session.width as usize + ROW.0 as usize];
+        (px.r, px.g, px.b)
+    };
+    let window = Rc::clone(&session.window);
+    let point = |session: &mut SmokeSession, (x, y): (f32, f32)| {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: Pos::new(x, y),
+        });
+        session.settle(shared, Duration::from_millis(120));
+    };
+
+    let idle = pixel(session);
+    point(session, ROW);
+    let hovered = pixel(session);
+    if hovered == idle {
+        return Err("hover check: the pointer is not over the first track row".into());
+    }
+    app.invoke_album_enqueue_track(0);
+    session.settle(shared, Duration::from_millis(250));
+    let after = pixel(session);
+    // Off the list again, so later snapshots show no hover.
+    point(session, (800.0, 500.0));
+    if after != hovered {
+        return Err("adding a track to the queue dropped its row's hover".into());
+    }
+    println!("smoke: a row keeps its hover through a click on it");
     Ok(())
 }
 

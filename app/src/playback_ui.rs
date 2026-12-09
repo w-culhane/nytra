@@ -60,12 +60,14 @@ impl QueueTrackModel {
         if same_queue && snap.is_playing == is_playing && snap.selected_entry == selected_entry {
             return;
         }
+        let old_len = snap.queue.len();
+        let new_len = queue.len();
         snap.queue = queue;
         snap.is_playing = is_playing;
         snap.selected_entry = selected_entry;
         drop(snap);
         self.pending_cover_rows.borrow_mut().clear();
-        self.notify.reset();
+        crate::rows::notify_replaced(&self.notify, old_len, new_len);
     }
 
     pub fn notify_loaded_covers(&self) {
@@ -353,7 +355,7 @@ pub fn sync_queue_panel(
     app.set_queue_active_name(active_name.into());
     app.set_queue_summary(summary.into());
     app.set_queue_clearable(clearable);
-    app.set_queue_slots(ModelRc::new(VecModel::from(slot_rows)));
+    app.set_queue_slots(crate::rows::sync(app.get_queue_slots(), slot_rows));
 
     let is_playing = np.state == PlaybackState::Playing;
     queue_model.update(np.queue, is_playing, pb.selected_entry);

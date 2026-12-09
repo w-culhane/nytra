@@ -22,6 +22,7 @@ mod playlists_ui;
 mod queue;
 mod queue_store;
 mod queues;
+mod rows;
 mod runtime;
 mod settings;
 mod settings_ui;
