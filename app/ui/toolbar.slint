@@ -315,26 +315,26 @@ export component Toolbar inherits Rectangle {
                 }
 
                 if root.show-album-tools: HorizontalLayout {
-                    spacing: 2px;
-                    Dropdown {
-                        width: 150px;
-                        options: root.sort-options;
-                        selected <=> root.sort-index;
-                        selected-changed(idx) => {
-                            root.sort-selected(idx);
+                    spacing: 6px;
+                    // The order and its direction, joined as one control.
+                    HorizontalLayout {
+                        Dropdown {
+                            width: 150px;
+                            joined-right: true;
+                            options: root.sort-options;
+                            selected <=> root.sort-index;
+                            selected-changed(idx) => {
+                                root.sort-selected(idx);
+                            }
                         }
-                    }
 
-                    IconButton {
-                        icon: root.sort-reversed ? Icons.sort-descending : Icons.sort-ascending;
-                        clicked => {
-                            root.toggle-sort-dir();
+                        IconButton {
+                            joined-left: true;
+                            icon: root.sort-reversed ? Icons.sort-descending : Icons.sort-ascending;
+                            clicked => {
+                                root.toggle-sort-dir();
+                            }
                         }
-                    }
-
-                    Rectangle {
-                        width: 2px;
-                        background: transparent;
                     }
 
                     // Boxed like the sort button beside it, so it reads as a

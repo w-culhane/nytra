@@ -63,11 +63,16 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> active-color: Theme.text;
     in property <bool> use-active-color: false;
+    // Joined to a control on its left, as one control (see `Dropdown`).
+    in property <bool> joined-left: false;
     callback clicked();
 
     width: Theme.control-h;
     height: Theme.control-h;
-    border-radius: Theme.r-control;
+    border-top-left-radius: root.joined-left ? 0px : Theme.r-control;
+    border-bottom-left-radius: root.joined-left ? 0px : Theme.r-control;
+    border-top-right-radius: Theme.r-control;
+    border-bottom-right-radius: Theme.r-control;
     opacity: root.enabled ? 1.0 : 0.45;
 
     // A toggle that is on is tinted with the accent, hovered or not.
@@ -365,10 +370,16 @@ export component Dropdown inherits Rectangle {
     in-out property <int> selected: 0;
     in property <bool> enabled: true;
     in property <bool> bold: false;
+    // Joined to a control on its right, as one control: the corners there are
+    // squared, and the two hairlines meet as the divider.
+    in property <bool> joined-right: false;
     callback selected-changed(int);
 
     height: Theme.control-h;
-    border-radius: Theme.r-control;
+    border-top-left-radius: Theme.r-control;
+    border-bottom-left-radius: Theme.r-control;
+    border-top-right-radius: root.joined-right ? 0px : Theme.r-control;
+    border-bottom-right-radius: root.joined-right ? 0px : Theme.r-control;
     background: (ta.has-hover && root.enabled) ? Theme.surface-hover : Theme.surface;
     border-width: 1px;
     border-color: (ta.has-hover && root.enabled) ? Theme.hairline-hover : Theme.hairline;
