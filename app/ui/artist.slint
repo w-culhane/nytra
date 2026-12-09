@@ -470,7 +470,7 @@ export component ArtistView inherits Rectangle {
         }
 
         // Discography sections grid
-        if !root.remixed-active: ListView {
+        if !root.remixed-active: grid := ListView {
             vertical-stretch: 1;
 
             for sec in root.sections: sec-box := VerticalLayout {
@@ -517,6 +517,9 @@ export component ArtistView inherits Rectangle {
                     for card in row.items: AlbumCard {
                         width: card-w;
                         card: card;
+                        view-origin: grid.absolute-position;
+                        view-width: grid.visible-width;
+                        view-height: grid.visible-height;
                         offline-mode: root.offline-mode;
                         show-kind: root.show-card-kind;
                         open-album(id) => {

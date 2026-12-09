@@ -364,7 +364,8 @@ pub fn run(
 /// settles again when the pointer leaves. Points at the second card of the
 /// second row (see `02-albums.png`) and saves `02-albums-raised.png` to judge
 /// the shadow and stacking by eye. The software renderer draws no
-/// `transform-scale`, so the card's growth shows only in the real app.
+/// `transform-scale`, so the card's growth, and the nudge that keeps it inside
+/// its list, show only in the real app.
 fn check_card_raises(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result<(), String> {
     use slint::LogicalPosition as Pos;
     use slint::platform::WindowEvent;

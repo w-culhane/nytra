@@ -8,6 +8,11 @@ export component AlbumCard inherits Rectangle {
     in property <AlbumCardData> card;
     in property <bool> offline-mode: false;
     in property <bool> show-kind: false;
+    // The part of the window the card's list shows, so a raised card can stay
+    // inside it (see `nudge`). Unset, the card grows about its centre alone.
+    in property <Point> view-origin;
+    in property <length> view-width;
+    in property <length> view-height;
 
     callback open-album(string);
     callback play-album(string);
@@ -38,6 +43,15 @@ export component AlbumCard inherits Rectangle {
     }
     property <bool> lifted: root.raised || root.lift > 0;
     property <float> scale: 1 + (Theme.card-lift - 1) * root.lift;
+    // How far a raised card moves so that an edge of its list does not cut
+    // it off. It grows by `growth` on each side, and rests `near` and `far`
+    // inside the two edges; the push fades out as the card scrolls past an
+    // edge, where it is cut off anyway, so it never jumps (as Soltra's).
+    pure function nudge(growth: length, near: length, far: length) -> length {
+        return Math.clamp(growth - Math.abs(near), 0px, growth) - Math.clamp(growth - Math.abs(far), 0px, growth);
+    }
+    property <length> shift-x: root.view-width > 0 ? root.nudge(root.width * (root.scale - 1) / 2, root.absolute-position.x - root.view-origin.x, root.view-origin.x + root.view-width - root.absolute-position.x - root.width) : 0px;
+    property <length> shift-y: root.view-height > 0 ? root.nudge(root.height * (root.scale - 1) / 2, root.absolute-position.y - root.view-origin.y, root.view-origin.y + root.view-height - root.absolute-position.y - root.height) : 0px;
     z: root.raised ? 2 : (root.lifted ? 1 : 0);
 
     changed raised => {
@@ -47,10 +61,17 @@ export component AlbumCard inherits Rectangle {
         root.stacking(0, root.lifted ? 1 : -1);
     }
 
+    // Growing about this point moves the card by its shift: about the
+    // centre when it has none, about an edge it is pushed off in full.
+    property <Point> origin: {
+        x: root.width / 2 - (root.scale > 1 ? root.shift-x / (root.scale - 1) : 0px),
+        y: root.height / 2 - (root.scale > 1 ? root.shift-y / (root.scale - 1) : 0px),
+    };
+
     body := Rectangle {
         width: 100%;
         height: 100%;
-        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        transform-origin: root.origin;
         transform-scale: root.scale;
         border-radius: Theme.r-panel;
         background: (root.cursor ? Theme.raised-cursor : Theme.raised).transparentize(1 - root.lift);
@@ -65,8 +86,8 @@ export component AlbumCard inherits Rectangle {
                     Steer.keys = false;
                 }
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    // The pointer's place on the card as drawn, grown about its centre.
-                    root.context-menu(root.card.id, root.absolute-position.x + root.width / 2 + (self.mouse-x - root.width / 2) * root.scale, root.absolute-position.y + root.height / 2 + (self.mouse-y - root.height / 2) * root.scale);
+                    // The pointer's place on the card as drawn, grown about `origin`.
+                    root.context-menu(root.card.id, root.absolute-position.x + root.origin.x + (self.mouse-x - root.origin.x) * root.scale, root.absolute-position.y + root.origin.y + (self.mouse-y - root.origin.y) * root.scale);
                 }
             }
             clicked => {
@@ -354,7 +375,7 @@ export component AlbumsView inherits Rectangle {
         }
     }
 
-    if root.status == "ready" && root.rows.length > 0: ListView {
+    if root.status == "ready" && root.rows.length > 0: grid := ListView {
         width: 100%;
         height: 100%;
 
@@ -385,6 +406,9 @@ export component AlbumsView inherits Rectangle {
             for card in row.items: AlbumCard {
                 width: card-w;
                 card: card;
+                view-origin: grid.absolute-position;
+                view-width: grid.visible-width;
+                view-height: grid.visible-height;
                 offline-mode: root.offline-mode;
                 open-album(id) => {
                     root.open-album(id);
