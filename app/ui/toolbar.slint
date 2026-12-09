@@ -337,14 +337,12 @@ export component Toolbar inherits Rectangle {
                         background: transparent;
                     }
 
-                    // A labelled filter, so it doesn't read as the favourite
-                    // toggle the album and artist pages draw with the same heart.
-                    NytraButton {
-                        width: self.min-width;
-                        text: "Favourites";
+                    // Boxed like the sort button beside it, so it reads as a
+                    // filter rather than the bare heart that favourites an item.
+                    IconButton {
                         icon: root.favourites-only ? Icons.heart-filled : Icons.heart;
-                        has-icon: true;
-                        checked: root.favourites-only;
+                        toggle: true;
+                        pressed: root.favourites-only;
                         clicked => {
                             root.toggle-favourites-only();
                         }
