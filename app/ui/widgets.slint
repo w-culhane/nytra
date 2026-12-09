@@ -19,7 +19,7 @@ export component NytraButton inherits Rectangle {
     property <bool> lit: ta.has-hover && root.enabled;
     background: root.kind == "primary" ? (root.lit ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (root.lit ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : root.checked ? Theme.on : (root.lit ? Theme.surface-hover : Theme.surface);
     border-width: root.plain ? 1px : 0px;
-    border-color: root.checked ? Theme.on-border : root.lit ? Theme.border-hover : Theme.border;
+    border-color: root.checked ? Theme.on-border : root.lit ? Theme.hairline-hover : Theme.hairline;
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -75,7 +75,7 @@ export component IconButton inherits Rectangle {
     property <bool> lit: ta.has-hover && root.enabled;
     background: root.is-on ? Theme.on : (root.danger-hover && root.lit) ? Theme.danger : root.lit ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
     border-width: root.flat && !root.is-on ? 0px : 1px;
-    border-color: root.is-on ? Theme.on-border : (root.danger-hover && root.lit) ? transparent : root.lit ? Theme.border-hover : Theme.border;
+    border-color: root.is-on ? Theme.on-border : (root.danger-hover && root.lit) ? transparent : root.lit ? Theme.hairline-hover : Theme.hairline;
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -226,7 +226,7 @@ export component NytraInput inherits Rectangle {
     // Dimmer than a button, so a field reads as somewhere to type.
     background: Theme.text.with-alpha(0.05);
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.border-hover : Theme.border);
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.field-hairline-hover : Theme.field-hairline);
 
     hover := TouchArea {
         enabled: root.enabled;
@@ -289,7 +289,7 @@ export component SearchField inherits Rectangle {
     // Dimmer than a button, so a field reads as somewhere to type.
     background: Theme.text.with-alpha(0.05);
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.border-hover : Theme.border);
+    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.field-hairline-hover : Theme.field-hairline);
 
     hover := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -371,7 +371,7 @@ export component Dropdown inherits Rectangle {
     border-radius: Theme.r-control;
     background: (ta.has-hover && root.enabled) ? Theme.surface-hover : Theme.surface;
     border-width: 1px;
-    border-color: (ta.has-hover && root.enabled) ? Theme.border-hover : Theme.border;
+    border-color: (ta.has-hover && root.enabled) ? Theme.hairline-hover : Theme.hairline;
     opacity: root.enabled ? 1.0 : 0.45;
 
     property <int> highlighted: root.selected;

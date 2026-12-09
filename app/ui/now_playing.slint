@@ -135,7 +135,7 @@ component RoundTransportButton inherits Rectangle {
     property <bool> is-on: root.toggle && root.pressed;
     background: root.is-on ? Theme.on : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
     border-width: root.flat && !root.is-on ? 0px : 1px;
-    border-color: root.is-on ? Theme.on-border : Theme.border;
+    border-color: root.is-on ? Theme.on-border : Theme.hairline;
 
     ta := TouchArea {
         enabled: root.enabled;

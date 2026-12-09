@@ -390,7 +390,7 @@ export component SettingsView inherits Rectangle {
                             border-radius: Theme.r-control;
                             background: root.kbps-index == idx ? Theme.on : (q-ta.has-hover && !root.config-read-only ? Theme.surface-hover : Theme.surface);
                             border-width: root.kbps-index == idx ? 1.5px : 1px;
-                            border-color: root.kbps-index == idx ? Theme.on-border : Theme.border;
+                            border-color: root.kbps-index == idx ? Theme.on-border : Theme.hairline;
                             opacity: root.config-read-only ? 0.65 : 1.0;
 
                             q-ta := TouchArea {

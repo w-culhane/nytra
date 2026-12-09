@@ -19,27 +19,40 @@ export global Theme {
     // a shape. Both firm up under the pointer.
     out property <color> surface: root.text.with-alpha(0.10);
     out property <color> surface-hover: root.text.with-alpha(0.17);
+    // The hairline of a solid panel, menu or dialog, and a divider.
     out property <color> border: root.text.with-alpha(0.12);
-    out property <color> border-hover: root.text.with-alpha(0.26);
+    // A control's own hairline. Slint paints a border over the control's
+    // fill, where Soltra's takes the fill's place, so `border` there would
+    // stack into a visible outline. These are what is left of Soltra's
+    // hairline once the fill beneath counts: over `surface`, `hairline`
+    // makes the 0.11 edge Soltra draws, and `hairline-hover` over
+    // `surface-hover` makes its 0.187; `field-hairline` and
+    // `field-hairline-hover` do the same over a text field's 0.05 fill
+    // (Soltra's 0.11 and 0.165).
+    out property <color> hairline: root.text.with-alpha(0.011);
+    out property <color> hairline-hover: root.text.with-alpha(0.02);
+    out property <color> field-hairline: root.text.with-alpha(0.063);
+    out property <color> field-hairline-hover: root.text.with-alpha(0.12);
     // A flat control has no surface until it is pointed at.
     out property <color> control: root.text.with-alpha(0.13);
     out property <color> control-hover: root.text.with-alpha(0.22);
 
     // A toggle that is on, or the page being shown: tinted with the accent.
+    // `on-border` is drawn over `on`, together making Soltra's 0.7 ring.
     out property <color> on: root.accent.with-alpha(0.28);
-    out property <color> on-border: root.accent.with-alpha(0.7);
+    out property <color> on-border: root.accent.with-alpha(0.58);
 
     // Hover feedback: one rule per kind of clickable, the same in every view.
     //  - rows, cards, tabs and segments: a `hover` wash over what is beneath
     //    (the chosen tab or segment is `tile`, or `accent` in a pill group);
     //    a hovered card also grows its cover, as the cursor's does
     //  - flat buttons: `control` fill, content `muted` -> `text`
-    //  - surfaced buttons: `surface` -> `surface-hover`; accent buttons:
-    //    `accent-hover`
+    //  - surfaced buttons: `surface` -> `surface-hover`, `hairline` ->
+    //    `hairline-hover`; accent buttons: `accent-hover`
     //  - destructive buttons: `danger` fill, white content
     //  - tinted chips: `chip` -> `chip-hover`; switch tracks: `control` ->
     //    `control-hover`
-    //  - bordered fields: `border` -> `border-hover` (accent means focus)
+    //  - fields: `field-hairline` -> `field-hairline-hover` (accent means focus)
     //  - toggles that are on keep their `on` tint under the pointer
     //  - popup menu items: `accent` fill, `on-accent` content
     //  - text links: `text` plus an underline (`LinkLabel`, `CreditRun`)
