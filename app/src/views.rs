@@ -1,4 +1,4 @@
-//! View formatting helpers (Slint UI views live under `app/ui/`).
+//! View formatting helpers (Slint UI views live under `crates/ui/ui/`).
 
 pub(crate) fn count(n: usize) -> String {
     let digits = n.to_string();

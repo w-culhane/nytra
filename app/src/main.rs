@@ -39,7 +39,7 @@ use slint::ComponentHandle;
 
 use crate::state::{LoginForm, Popup, Shared, View};
 
-slint::include_modules!();
+pub use ui::*;
 
 /// Desktop application ID. GNOME on Wayland finds the window's icon and
 /// launcher through it; it must equal the installed `.desktop` file's name

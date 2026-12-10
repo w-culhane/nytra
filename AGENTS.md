@@ -3,7 +3,7 @@
 ## Project Overview
 
 Nytra is a desktop [Navidrome](https://www.navidrome.org/) (Subsonic/OpenSubsonic)
-music client built as a 4-crate Rust workspace (Rust edition 2024):
+music client built as a 5-crate Rust workspace (Rust edition 2024):
 
 - **`crates/subsonic` (`subsonic`)** — Async Subsonic/OpenSubsonic API client
   (`reqwest` + `serde`). Handles salted-token authentication, typed library /
@@ -14,7 +14,10 @@ music client built as a 4-crate Rust workspace (Rust edition 2024):
 - **`crates/player` (`player`)** — UI-agnostic playback queue and GStreamer
   (`playbin3`) audio engine on its own thread (`nytra-player`). Driven by
   `Command` messages via `PlayerHandle` and emitting `Event`s.
-- **`app/` (`nytra`)** — Slint desktop UI (`com.nytra.desktop`, `app/ui/*.slint`).
+- **`crates/ui` (`ui`)** — The Slint UI (`crates/ui/ui/*.slint`), compiled to
+  Rust by its `build.rs`. Its own crate so the large generated code rebuilds
+  only when the `.slint` files change; `app/src/main.rs` re-exports it.
+- **`app/` (`nytra`)** — Slint desktop app (`com.nytra.desktop`).
   Handles views via [`app/src/state.rs`](app/src/state.rs) and
   [`app/src/controller.rs`](app/src/controller.rs), keyboard shortcuts &
   command palette (`app/src/keys.rs` + `app/src/keys_ui.rs`), Linux MPRIS
@@ -60,7 +63,7 @@ nix flake check
   offline storage/sync/cover caching in `crates/library`, and queue/GStreamer
   playback in `crates/player` (`Command` in via `PlayerHandle`, `Event` out to
   `app/src/controller.rs` / Slint properties and `app/src/mpris.rs`). `app/`
-  owns the Slint UI (`app/ui/*.slint`), desktop integration, config, keyring,
+  drives the Slint UI (`crates/ui/ui/*.slint`), desktop integration, config, keyring,
   and smoke tests.
 - **Configuration, state & XDG paths:**
   - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional

@@ -1,0 +1,13 @@
+[package]
+name = "ui"
+description = "Nytra's Slint UI, compiled to Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

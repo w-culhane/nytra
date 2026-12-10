@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/subsonic", "crates/player", "crates/library", "app"]
+members = ["crates/subsonic", "crates/player", "crates/library", "crates/ui", "app"]
 default-members = ["app"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ license = "MIT"
 subsonic = { path = "crates/subsonic" }
 player = { path = "crates/player" }
 library = { path = "crates/library" }
+ui = { path = "crates/ui" }
 # Slint UI toolkit + image decoding for cover art & smoke PNGs.
 slint = { version = "1.19", default-features = false, features = [
   "std",

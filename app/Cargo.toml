@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 slint.workspace = true
+# The compiled .slint UI, kept apart so app changes do not recompile it.
+ui.workspace = true
 image.workspace = true
 subsonic.workspace = true
 player.workspace = true
@@ -28,9 +30,6 @@ url.workspace = true
 # Accent-insensitive search (catalog::fold). Already in the tree through url,
 # with these features, so it adds no crate.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
-
-[build-dependencies]
-slint-build.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = "2.6"
