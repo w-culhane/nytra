@@ -456,7 +456,6 @@ export component MainWindow inherits Window {
             sync-label: root.sync-label;
             sync-progress: root.sync-progress;
             can-refresh: root.can-refresh;
-            queue-open: root.queue-open;
             settings-open: root.active-view == "settings";
             help-open: root.help-open;
 
@@ -494,9 +493,6 @@ export component MainWindow inherits Window {
             }
             toggle-help => {
                 root.toggle-help();
-            }
-            toggle-queue => {
-                root.toggle-queue();
             }
             toggle-settings => {
                 root.toggle-settings();

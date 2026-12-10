@@ -147,7 +147,6 @@ export component Toolbar inherits Rectangle {
     in property <string> sync-label: "";
     in property <float> sync-progress: -1.0; // < 0 => indeterminate
     in property <bool> can-refresh: false;
-    in property <bool> queue-open: false;
     in property <bool> settings-open: false;
     in property <bool> help-open: false;
     out property <bool> search-has-focus: search-box.has-focus;
@@ -164,7 +163,6 @@ export component Toolbar inherits Rectangle {
     callback open-sync-settings();
     callback refresh();
     callback toggle-help();
-    callback toggle-queue();
     callback toggle-settings();
 
     public function focus-search() {
@@ -493,15 +491,6 @@ export component Toolbar inherits Rectangle {
                 pressed: root.help-open;
                 clicked => {
                     root.toggle-help();
-                }
-            }
-
-            IconButton {
-                icon: Icons.queue;
-                toggle: true;
-                pressed: root.queue-open;
-                clicked => {
-                    root.toggle-queue();
                 }
             }
 
