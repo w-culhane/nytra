@@ -33,7 +33,16 @@ export component AlbumCard inherits Rectangle {
     // neighbours, on a surface and shadow that fade in as it rises. Layout
     // stays where it was.
     property <bool> cursor: root.card.selected && Steer.keys;
-    property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover || fav-ta.has-hover);
+    // Every touch area on the card counts: losing the hover over one would
+    // let the card settle from under the pointer, then rise again under it.
+    property <bool> hovered: !Steer.keys && (ta.has-hover || enqueue-ta.has-hover || play-ta.has-hover || fav-ta.has-hover || root.link-hover);
+    // The artist link's hover, which it reports (it sits behind an `if`). A
+    // card shown for another album starts without it.
+    property <bool> link-hover: false;
+    property <string> card-id: root.card.id;
+    changed card-id => {
+        root.link-hover = false;
+    }
     property <bool> raised: root.cursor || root.hovered;
     property <float> lift: root.raised ? 1 : 0;
     animate lift {
@@ -219,6 +228,9 @@ export component AlbumCard inherits Rectangle {
                         text: root.card.artist;
                         active: root.card.artist-id != "";
                         horizontal-alignment: center;
+                        changed has-hover => {
+                            root.link-hover = self.has-hover;
+                        }
                         clicked => {
                             root.open-artist(root.card.artist-id);
                         }

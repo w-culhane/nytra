@@ -360,8 +360,8 @@ pub fn run(
     Ok(())
 }
 
-/// A card under the pointer is raised onto its own surface and shadow, and
-/// settles again when the pointer leaves. Points at the second card of the
+/// A card under the pointer is raised onto its own surface and shadow, stays
+/// raised over its artist link, and settles again when the pointer leaves. Points at the second card of the
 /// second row (see `02-albums.png`) and saves `02-albums-raised.png` to judge
 /// the shadow and stacking by eye. The software renderer draws no
 /// `transform-scale`, so the card's growth, and the nudge that keeps it inside
@@ -388,15 +388,22 @@ fn check_card_raises(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result
     point(session, 300.0, 400.0);
     let raised = pixel(session);
     session.snapshot(shared, "02-albums-raised")?;
+    // Onto its artist link, which must keep the card raised: a card that
+    // settled would slide the link from under the pointer, and rise again.
+    point(session, 304.0, 521.0);
+    let on_link = pixel(session);
     // Over the player bar, so later snapshots show no raised card.
     point(session, 300.0, 760.0);
     if raised == idle {
         return Err("a hovered card is not raised onto its surface".into());
     }
+    if on_link != raised {
+        return Err("a card settles while the pointer is on its artist link".into());
+    }
     if pixel(session) != idle {
         return Err("a card stays raised after the pointer leaves it".into());
     }
-    println!("smoke: a hovered card is raised, and settles again");
+    println!("smoke: a hovered card is raised, over its link too, and settles again");
     Ok(())
 }
 
