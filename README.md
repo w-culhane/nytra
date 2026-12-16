@@ -63,7 +63,7 @@ server = "https://music.example.com"
 username = "me"
 
 [offline]
-kbps = 128           # bitrate of downloaded Opus files: 96, 128 or 192
+kbps = 128           # bitrate of downloaded Opus files: 96, 128, 160 or 192
 auto_sync = true     # keep the offline library in step with the server
 
 [playback]

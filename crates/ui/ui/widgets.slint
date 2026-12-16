@@ -213,11 +213,13 @@ export component ToggleSwitch inherits Rectangle {
 // One choice out of a few, side by side in a shared track.
 export component SegmentedControl inherits Rectangle {
     in property <[string]> options;
+    // A second, smaller line for each option, if it has any.
+    in property <[string]> details;
     in property <int> selected;
     in property <bool> enabled: true;
     callback chosen(int);
 
-    height: Theme.control-h;
+    height: root.details.length > 0 ? 46px : Theme.control-h;
     border-radius: Theme.r-control;
     background: Theme.surface;
     opacity: root.enabled ? 1.0 : 0.45;
@@ -238,14 +240,20 @@ export component SegmentedControl inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            VerticalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
+                alignment: center;
                 Text {
                     text: option;
                     color: root.selected == i ? Theme.on-accent : Theme.text;
                     font-size: 14px;
-                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                if i < root.details.length && root.details[i] != "": Text {
+                    text: root.details[i];
+                    color: root.selected == i ? Theme.on-accent : Theme.muted;
+                    font-size: 12px;
                     horizontal-alignment: center;
                 }
             }

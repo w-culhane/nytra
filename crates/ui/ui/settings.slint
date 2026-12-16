@@ -123,8 +123,11 @@ export component SettingsView inherits Rectangle {
     in property <[ActiveDownloadData]> active-downloads;
 
     // Quality
-    in property <int> kbps-index: 1; // 0: 96, 1: 128, 2: 192
+    in property <int> kbps-index: 1; // in `quality-names`
     in property <string> quality-note: "";
+    in property <[string]> quality-names;
+    in property <[string]> quality-sizes;
+    in property <string> outdated-label: ""; // empty: every download is at the chosen quality
 
     // Storage
     in property <string> storage-label: "…";
@@ -143,6 +146,7 @@ export component SettingsView inherits Rectangle {
     callback set-preamp-db(float);
     callback set-prevent-clipping(bool);
     callback start-sync();
+    callback convert-downloads();
     callback stop-sync();
     callback refresh-metadata();
     callback set-auto-sync(bool);
@@ -354,11 +358,26 @@ export component SettingsView inherits Rectangle {
                     note: root.quality-note;
 
                     SegmentedControl {
-                        options: ["96 kbps", "128 kbps", "192 kbps"];
+                        options: root.quality-names;
+                        details: root.quality-sizes;
                         selected: root.kbps-index;
                         enabled: !root.config-read-only;
                         chosen(i) => {
                             root.set-kbps(i);
+                        }
+                    }
+                }
+
+                if root.outdated-label != "" && !root.sync-running: SettingRow {
+                    label: root.outdated-label;
+                    note: "Convert downloads them again. Otherwise only new songs use this quality";
+
+                    NytraButton {
+                        text: "Convert";
+                        font-size: 14px;
+                        enabled: root.has-offline-store && root.can-sync;
+                        clicked => {
+                            root.convert-downloads();
                         }
                     }
                 }

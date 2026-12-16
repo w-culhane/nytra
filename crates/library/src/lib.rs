@@ -36,8 +36,8 @@ mod sync;
 pub use stars::{PendingStar, StarReport, Starred};
 pub use subsonic::StarKind;
 pub use sync::{
-    Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions, SyncProgress,
-    TrackDownload, Usage,
+    AtQuality, Changes, DownloadProgress, DownloadSize, FileReport, MetadataReport, SyncOptions,
+    SyncProgress, TrackDownload, Usage,
 };
 
 const APP: &str = "nytra";
@@ -67,6 +67,10 @@ pub enum Error {
     /// dead (one that a suspend cut may never say so).
     #[error("no data from the server for {} s", STALL_LIMIT.as_secs_f32())]
     Stalled,
+    /// A download that would replace a file is far smaller than that file
+    /// makes likely: the server's transcode probably broke off.
+    #[error("the server sent only {got} bytes")]
+    CutShort { got: u64 },
 }
 
 impl Error {
@@ -83,6 +87,9 @@ impl Error {
                 "The server listed only {got} of its {expected} songs, so nothing was changed."
             ),
             Self::Stalled => "The server stopped sending data.".into(),
+            Self::CutShort { .. } => {
+                "The server sent an incomplete file, so the old one was kept.".into()
+            }
         }
     }
 
@@ -104,7 +111,7 @@ impl Error {
     fn stops_downloads(&self) -> bool {
         match self {
             Self::Server(e) => e.is_auth(),
-            Self::Stalled => false,
+            Self::Stalled | Self::CutShort { .. } => false,
             Self::Io(_)
             | Self::Db(_)
             | Self::Json(_)
@@ -157,6 +164,10 @@ pub struct Encoding {
     pub ext: String,
 }
 
+/// The bitrates a download can be encoded at ([`Usage::qualities`] measures
+/// the library at each).
+pub const BITRATES: [u32; 4] = [96, 128, 160, 192];
+
 const LOSSLESS: &[&str] = &[
     "flac", "wav", "aif", "aiff", "ape", "wv", "alac", "tta", "dsf", "dff",
 ];
@@ -180,6 +191,39 @@ pub fn encoding(song: &Song, kbps: u32) -> Encoding {
         _ if song.bit_rate.is_some_and(|b| b <= kbps) => raw(suffix),
         _ => opus,
     }
+}
+
+/// What [`Store::download_song`] saved, and the size of the file it replaced.
+struct Downloaded {
+    bytes: u64,
+    replaced: Option<u64>,
+}
+
+/// A song's file about to be replaced.
+struct OldFile {
+    name: String,
+    format: String,
+    kbps: u32,
+    bytes: u64,
+}
+
+impl OldFile {
+    /// The least a complete replacement can plausibly take: going by the old
+    /// file, as a quiet song takes far less than its bitrate says.
+    fn least_bytes(&self, enc: &Encoding, kbps: u32) -> u64 {
+        if self.format == "opus" && enc.format == "opus" {
+            (self.bytes * u64::from(kbps) / u64::from(self.kbps.max(1)) / 2).max(1)
+        } else {
+            1
+        }
+    }
+}
+
+/// Whether a file downloaded as `format` at `file_kbps` is what `song` gets
+/// at `kbps`.
+fn is_at_quality(song: &Song, format: &str, file_kbps: u32, kbps: u32) -> bool {
+    let enc = encoding(song, kbps);
+    format == enc.format && (format == "raw" || file_kbps == kbps)
 }
 
 fn estimated_media_bytes(song: &Song, encoding: &Encoding, kbps: u32) -> Option<u64> {
@@ -464,9 +508,12 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// Streams a media response into `path`, via a temporary file that is renamed
 /// once complete. Returns the size.
+/// Saves a response at `path`, replacing what's there only once it's complete
+/// and at least `min_bytes` long.
 async fn save_media(
     mut resp: subsonic::Response,
     path: &Path,
+    min_bytes: u64,
     on_bytes: impl Fn(u64),
 ) -> Result<u64> {
     let part = part_path(path);
@@ -480,6 +527,9 @@ async fn save_media(
             on_bytes(len);
             file.write_all(&chunk).await?;
             bytes += len;
+        }
+        if bytes < min_bytes {
+            return Err(Error::CutShort { got: bytes });
         }
         file.sync_all().await?;
         Ok::<_, Error>(())
@@ -1271,7 +1321,7 @@ impl Store {
             let fetched = {
                 let _turn = self.cover_fetches.acquire().await;
                 match unless_stalled(client.media(url.as_str())).await {
-                    Ok(resp) => save_media(resp, path, &on_bytes).await,
+                    Ok(resp) => save_media(resp, path, 0, &on_bytes).await,
                     Err(e) => Err(e),
                 }
             };
@@ -1408,6 +1458,7 @@ impl Store {
         Ok(())
     }
 
+    /// Downloads `song`, in place of the file it has, if any.
     async fn download_song(
         &self,
         client: &Client,
@@ -1415,8 +1466,24 @@ impl Store {
         song: &Song,
         kbps: u32,
         on_progress: impl Fn(Option<DownloadSize>, u64),
-    ) -> Result<u64> {
+    ) -> Result<Downloaded> {
         let enc = encoding(song, kbps);
+        let old = self
+            .db()
+            .query_row(
+                "SELECT name, format, kbps, bytes FROM file WHERE song_id = ?1",
+                [&song.id],
+                |r| {
+                    Ok(OldFile {
+                        name: r.get(0)?,
+                        format: r.get(1)?,
+                        kbps: r.get(2)?,
+                        bytes: r.get::<_, i64>(3)?.max(0) as u64,
+                    })
+                },
+            )
+            .optional()?;
+        let min_bytes = old.as_ref().map_or(0, |old| old.least_bytes(&enc, kbps));
         let name = format!("{}.{}", file_stem(&song.id), enc.ext);
         let url = client.transcoded_url(&song.id, enc.format, kbps);
         let resp = unless_stalled(client.media(url.as_str())).await?;
@@ -1426,7 +1493,10 @@ impl Store {
             .map(DownloadSize::Known)
             .or_else(|| estimated_media_bytes(song, &enc, kbps).map(DownloadSize::Estimated));
         on_progress(size, 0);
-        let bytes = save_media(resp, &self.tracks.join(&name), |n| on_progress(size, n)).await?;
+        let bytes = save_media(resp, &self.tracks.join(&name), min_bytes, |n| {
+            on_progress(size, n)
+        })
+        .await?;
         let kept = self.db().execute(
             "INSERT INTO file (song_id, name, format, kbps, bytes, added, audio)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?8
@@ -1449,7 +1519,15 @@ impl Store {
             // The album changed while this song downloaded and no longer has it.
             self.remove_file(&name);
         }
-        Ok(bytes)
+        if let Some(old) = &old
+            && old.name != name
+        {
+            self.remove_file(&old.name);
+        }
+        Ok(Downloaded {
+            bytes,
+            replaced: old.map(|old| old.bytes),
+        })
     }
 }
 

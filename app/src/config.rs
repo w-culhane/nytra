@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 const APP: &str = "nytra";
 
-/// The bitrates offered for downloaded Opus files.
-pub const KBPS_CHOICES: [u32; 3] = [96, 128, 192];
+/// The bitrates offered for downloaded Opus files. `config.toml` can also ask
+/// for the others in [`library::BITRATES`].
+pub const KBPS_CHOICES: [u32; 3] = [96, 128, 160];
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -111,7 +112,7 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OfflineConfig {
-    /// Bitrate of downloaded Opus files: one of [`KBPS_CHOICES`].
+    /// Bitrate of downloaded Opus files: one of [`library::BITRATES`].
     pub kbps: u32,
     /// Once something is downloaded, sync on its own (at start, every few
     /// hours, and when the server is back) so the offline library mirrors
@@ -129,9 +130,9 @@ impl Default for OfflineConfig {
 }
 
 impl OfflineConfig {
-    /// A hand-edited value that isn't offered falls back to the default.
+    /// A hand-edited value that isn't supported falls back to the default.
     fn checked(self) -> Self {
-        if KBPS_CHOICES.contains(&self.kbps) {
+        if library::BITRATES.contains(&self.kbps) {
             self
         } else {
             tracing::warn!(

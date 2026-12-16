@@ -273,7 +273,7 @@ pub async fn refresh_usage_now(shared: &Arc<Shared>) {
     }
 }
 
-fn sync_options() -> library::SyncOptions {
+fn sync_options(trigger: SyncTrigger) -> library::SyncOptions {
     library::SyncOptions {
         kbps: crate::config::offline().kbps,
         // Smoke runs check the mechanism; a whole library is far too big.
@@ -285,6 +285,7 @@ fn sync_options() -> library::SyncOptions {
                 .unwrap_or(3)
         }),
         parallel: SYNC_PARALLEL,
+        convert: trigger == SyncTrigger::Convert,
     }
 }
 
@@ -526,6 +527,9 @@ fn cache_album_covers(
 pub enum SyncTrigger {
     /// Sync in Settings.
     Manual,
+    /// Convert in Settings: replaces the songs kept at another quality, and
+    /// downloads no others.
+    Convert,
     /// [`auto_sync`]: quiet about failures that only need waiting out, and
     /// downloads only when there's room and the connection isn't metered.
     Automatic,
@@ -727,7 +731,7 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
             let (store, client) = (store.clone(), client.clone());
             move |tx| async move {
                 store
-                    .sync_files(&client, &sync_options(), |p| {
+                    .sync_files(&client, &sync_options(trigger), |p| {
                         let _ = tx.send(p);
                     })
                     .await
@@ -740,8 +744,8 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
                 let next = SyncState::Downloading {
                     done: p.downloaded + p.skipped,
                     total: p.total,
-                    bytes: before + p.saved_bytes,
-                    songs: songs_before + p.downloaded,
+                    bytes: (before + p.saved_bytes).saturating_sub(p.replaced_bytes),
+                    songs: songs_before + p.downloaded - p.replaced,
                 };
                 let activity = meter
                     .get_or_insert_with(|| DownloadMeter::new(now))

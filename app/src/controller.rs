@@ -1383,6 +1383,15 @@ impl Controller {
         });
 
         let c = Rc::clone(ctrl);
+        app.on_settings_convert_downloads(move || {
+            let ctrl = c.borrow();
+            if let Some(client) = ctrl.shared.client() {
+                let shared = Arc::clone(&ctrl.shared);
+                crate::runtime::spawn(offline::run_sync(shared, client, SyncTrigger::Convert));
+            }
+        });
+
+        let c = Rc::clone(ctrl);
         app.on_settings_set_auto_sync(move |on| {
             let ctrl = c.borrow();
             let mut cfg = config::offline();
@@ -1402,6 +1411,9 @@ impl Controller {
             let ctrl = c.borrow();
             if let Some(&kbps) = KBPS_CHOICES.get(idx as usize) {
                 let mut cfg = config::offline();
+                if cfg.kbps == kbps {
+                    return;
+                }
                 cfg.kbps = kbps;
                 if let Err(e) = config::set_offline(cfg) {
                     ctrl.shared.show_popup(Popup {
@@ -1411,6 +1423,8 @@ impl Controller {
                     });
                 }
                 ctrl.sync_current_library_view();
+                // What's left to download is measured at the chosen quality.
+                offline::refresh_usage(Arc::clone(&ctrl.shared));
             }
         });
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use slint::SharedString;
 
 use crate::catalog::Catalog;
-use crate::config::{self, KBPS_CHOICES, REPLAY_GAIN_MODES};
+use crate::config::{self, REPLAY_GAIN_MODES};
 use crate::offline;
 use crate::settings::{self, SyncPhase};
 use crate::state::Shared;
@@ -88,11 +88,28 @@ pub fn sync_settings_view(
     ));
 
     // Download quality
-    let kbps_idx = KBPS_CHOICES
-        .iter()
-        .position(|&k| k == offline_cfg.kbps)
-        .unwrap_or(1) as i32;
+    let kbps = offline_cfg.kbps;
+    let choices = settings::quality_choices(kbps);
+    let kbps_idx = choices.iter().position(|&k| k == kbps).unwrap_or(1) as i32;
     app.set_settings_kbps_index(kbps_idx);
+    app.set_settings_quality_note(format!("Opus at about {kbps} kbps").into());
+    app.set_settings_quality_names(crate::rows::sync(
+        app.get_settings_quality_names(),
+        choices
+            .iter()
+            .map(|&k| settings::quality_name(k).into())
+            .collect(),
+    ));
+    let outdated = settings::outdated(usage.as_ref(), kbps);
+    app.set_settings_outdated_label(if outdated == 0 {
+        SharedString::new()
+    } else {
+        format!(
+            "{} downloaded at another quality",
+            settings::songs_count(outdated)
+        )
+        .into()
+    });
 
     let album_seconds = match shared.catalog() {
         Catalog::Ready(albums) => {
@@ -101,16 +118,36 @@ pub fn sync_settings_view(
         }
         _ => None,
     };
-    let whole_size = settings::library_size(usage.as_ref(), album_seconds, offline_cfg.kbps);
-    app.set_settings_quality_note(settings::quality_note(offline_cfg.kbps, whole_size).into());
+    let whole_size = settings::size_at(usage.as_ref(), album_seconds, kbps);
+    let sizes = choices.iter().map(|&k| {
+        settings::size_at(usage.as_ref(), album_seconds, k)
+            .map(|b| SharedString::from(format!("~{}", settings::fmt_bytes(b))))
+            .unwrap_or_default()
+    });
+    app.set_settings_quality_sizes(crate::rows::sync(
+        app.get_settings_quality_sizes(),
+        sizes.collect(),
+    ));
 
     // Storage
     let local = settings::local_bytes(&sync_state, usage.as_ref());
     let free = offline_handle
         .store()
         .and_then(|s| offline::free_space(s.media_dir()));
-    app.set_settings_storage_label(settings::storage_label(local, whole_size, free).into());
-    app.set_settings_storage_fill_ratio((settings::fill_percent(local, whole_size) / 100.0) as f32);
+    // A whole library changing quality shrinks or grows: no size to reach.
+    let missing = usage.as_ref().is_none_or(|u| u.remaining > 0);
+    let goal = whole_size.filter(|_| missing);
+    app.set_settings_storage_label(settings::storage_label(local, goal, free).into());
+    // A sync's progress is by song, as in the toolbar; else what's here.
+    let progress = match &phase {
+        Some(SyncPhase::Downloading { .. }) => phase.as_ref().and_then(SyncPhase::progress),
+        _ => None,
+    };
+    let fill = progress.unwrap_or_else(|| match missing {
+        true => settings::fill_percent(local, goal) / 100.0,
+        false => 1.0,
+    });
+    app.set_settings_storage_fill_ratio(fill as f32);
     app.set_settings_has_downloads(
         usage.as_ref().is_some_and(|u| u.offline > 0) || !shared.saved().is_empty(),
     );

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use library::{DownloadSize, TrackDownload, Usage};
 
+use crate::config::KBPS_CHOICES;
 use crate::offline::{self, DownloadActivity, Held, MetadataStep, SyncState};
 use crate::views::count;
 
@@ -34,7 +35,6 @@ pub(crate) fn auto_sync_note(on: bool, started: Option<bool>, held: Option<&Held
 }
 
 /// "1 song", "4,919 songs".
-#[cfg(test)]
 pub(crate) fn songs_count(n: usize) -> String {
     match n {
         1 => "1 song".into(),
@@ -42,18 +42,40 @@ pub(crate) fn songs_count(n: usize) -> String {
     }
 }
 
-/// Under the download quality: what sets the chosen bitrate apart, and the
-/// size of the `whole` library at it, once known.
-pub(crate) fn quality_note(kbps: u32, whole: Option<u64>) -> String {
-    let note = match kbps {
-        0..=96 => "Opus, smallest files",
-        97..=128 => "Opus, the default",
-        _ => "Opus, closest to the original",
-    };
-    match whole {
-        Some(bytes) => format!("{note} · about {} for everything", fmt_bytes(bytes)),
-        None => note.into(),
+/// The bitrates to choose from: those offered, and `current` if
+/// `config.toml` asks for another.
+pub(crate) fn quality_choices(current: u32) -> Vec<u32> {
+    let mut choices = KBPS_CHOICES.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
     }
+    choices
+}
+
+pub(crate) fn quality_name(kbps: u32) -> &'static str {
+    match kbps {
+        0..=96 => "Small",
+        97..=128 => "Balanced",
+        129..=160 => "High",
+        _ => "Highest",
+    }
+}
+
+/// The downloaded songs kept at another quality than `kbps`.
+pub(crate) fn outdated(usage: Option<&Usage>, kbps: u32) -> usize {
+    usage
+        .and_then(|u| u.qualities.iter().find(|q| q.kbps == kbps))
+        .map_or(0, |q| q.outdated)
+}
+
+/// The whole library's size with every song at `kbps`: measured once every
+/// song is known, else estimated from the albums' total length.
+pub(crate) fn size_at(usage: Option<&Usage>, album_seconds: Option<u64>, kbps: u32) -> Option<u64> {
+    usage
+        .filter(|u| u.metadata_synced)
+        .and_then(|u| u.qualities.iter().find(|q| q.kbps == kbps))
+        .map(|q| q.bytes)
+        .or_else(|| album_seconds.map(|s| s * u64::from(kbps) * 125))
 }
 
 // ---- What's syncing --------------------------------------------------------
@@ -230,20 +252,6 @@ pub(crate) fn fmt_eta(eta: Duration) -> String {
         1..60 => format!("About {minutes} min left"),
         n if n % 60 == 0 => format!("About {} h left", n / 60),
         _ => format!("About {} h {} min left", minutes / 60, minutes % 60),
-    }
-}
-
-/// The whole library's size once synced: what's here plus what's left once
-/// every song is known (after a metadata sync), else estimated from the
-/// albums' total length at `kbps`.
-pub(crate) fn library_size(
-    usage: Option<&Usage>,
-    album_seconds: Option<u64>,
-    kbps: u32,
-) -> Option<u64> {
-    match usage {
-        Some(u) if u.metadata_synced => Some(u.bytes + u.remaining),
-        _ => album_seconds.map(|s| s * u64::from(kbps) * 125),
     }
 }
 

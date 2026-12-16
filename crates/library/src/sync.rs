@@ -28,7 +28,10 @@ use rusqlite::{OptionalExtension, params};
 use subsonic::{Album, Artist, Client, Song, StarKind};
 
 use crate::stars::{overlaid, pending_overlay};
-use crate::{Error, PINNED_COVER_SIZES, Result, Store, encoding, estimated_media_bytes, now};
+use crate::{
+    BITRATES, Downloaded, Error, PINNED_COVER_SIZES, Result, Store, encoding,
+    estimated_media_bytes, is_at_quality, now,
+};
 
 /// What a downloaded file was made from: when the server's song no longer
 /// matches, the audio itself changed (re-encoded, replaced) and the file is
@@ -56,6 +59,9 @@ pub struct SyncOptions {
     pub limit: Option<usize>,
     /// Songs downloaded at once (each one is a transcode on the server).
     pub parallel: usize,
+    /// Instead of downloading what's missing, replace the files kept at
+    /// another quality than `kbps`.
+    pub convert: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +92,10 @@ pub struct DownloadProgress {
     pub covers_remaining: usize,
     /// Bytes added to the offline library by this run.
     pub saved_bytes: u64,
+    /// Of `downloaded`, the songs that replaced a file (see
+    /// [`SyncOptions::convert`]), and the bytes those files took.
+    pub replaced: usize,
+    pub replaced_bytes: u64,
     /// Response body bytes received this run, including unfinished transfers.
     pub received_bytes: u64,
     /// Each active song keeps its slot until its job finishes.
@@ -211,6 +221,18 @@ pub struct Usage {
     /// Album covers not saved yet at every one of [`PINNED_COVER_SIZES`]: the
     /// library isn't fully offline until they are.
     pub covers_missing: usize,
+    /// The library at each of [`BITRATES`], for choosing one.
+    pub qualities: Vec<AtQuality>,
+}
+
+/// What choosing a quality means for the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtQuality {
+    pub kbps: u32,
+    /// Roughly what all of it takes with every song at this quality.
+    pub bytes: u64,
+    /// Downloaded songs kept at another quality.
+    pub outdated: usize,
 }
 
 /// After a download's connection fails: the first wait before asking whether
@@ -436,7 +458,8 @@ impl Store {
     }
 
     /// Downloads every saved song that has no file yet, and each album's
-    /// cover. Run [`Self::sync_metadata`] first so the songs are current.
+    /// cover; with [`SyncOptions::convert`], instead the songs kept at another
+    /// quality, whose old file stays until the new one is complete. Run [`Self::sync_metadata`] first so the songs are current.
     ///
     /// A song the server won't serve is skipped (and reported); failures that
     /// would hit every song (disk, login refused) stop it. When a connection
@@ -451,7 +474,7 @@ impl Store {
         mut progress: impl FnMut(SyncProgress),
     ) -> Result<FileReport> {
         self.forget_all_missing()?;
-        let jobs = self.jobs(options.limit)?;
+        let jobs = self.jobs(options)?;
         let total = jobs
             .iter()
             .filter(|j| matches!(j, Job::Song { .. }))
@@ -545,10 +568,14 @@ impl Store {
             match (song, result) {
                 (_, Err(e)) if e.stops_downloads() => return Err(e),
                 (None, Err(e)) => tracing::warn!("couldn't save a cover: {e}"),
-                (None, Ok(n)) => status.saved_bytes += n,
-                (Some(_), Ok(n)) => {
+                (None, Ok(done)) => status.saved_bytes += done.bytes,
+                (Some(_), Ok(done)) => {
                     status.downloaded += 1;
-                    status.saved_bytes += n;
+                    status.saved_bytes += done.bytes;
+                    if let Some(bytes) = done.replaced {
+                        status.replaced += 1;
+                        status.replaced_bytes += bytes;
+                    }
                 }
                 (Some(song), Err(e)) => {
                     tracing::warn!(song = %song.title, "download skipped: {e}");
@@ -557,7 +584,9 @@ impl Store {
                 }
             }
         }
-        self.set_meta("last_file_sync", &now().to_string())?;
+        if !options.convert {
+            self.set_meta("last_file_sync", &now().to_string())?;
+        }
         status.received_bytes = received.load(Ordering::Relaxed);
         let downloaded = status.downloaded;
         progress(SyncProgress::Downloading(status));
@@ -575,9 +604,15 @@ impl Store {
         tracks: &Mutex<Vec<Option<TrackDownload>>>,
         calibration: &SizeCalibration,
         on_bytes: impl Fn(u64),
-    ) -> Result<u64> {
+    ) -> Result<Downloaded> {
         match job {
-            Job::Cover(id, size) => self.pin_cover(client, id, *size, on_bytes).await,
+            Job::Cover(id, size) => {
+                let bytes = self.pin_cover(client, id, *size, on_bytes).await?;
+                Ok(Downloaded {
+                    bytes,
+                    replaced: None,
+                })
+            }
             Job::Song { album_id, song } => {
                 let slot = {
                     let mut tracks = tracks.lock().unwrap();
@@ -610,8 +645,8 @@ impl Store {
                     .await;
                 tracks.lock().unwrap()[slot] = None;
                 let estimate = opus_estimate.load(Ordering::Relaxed);
-                if let (Ok(n), true) = (&result, estimate > 0) {
-                    calibration.record(*n, estimate);
+                if let (Ok(done), true) = (&result, estimate > 0) {
+                    calibration.record(done.bytes, estimate);
                 }
                 result
             }
@@ -831,18 +866,51 @@ impl Store {
 
     /// What's left to download, newest albums first: each album's cover (at
     /// each of [`PINNED_COVER_SIZES`] not kept yet) and its songs without a
-    /// file. At most `limit` songs.
-    fn jobs(&self, limit: Option<usize>) -> Result<Vec<Job>> {
+    /// file; or, to convert, the songs kept at another quality. At most
+    /// `limit` songs.
+    fn jobs(&self, options: &SyncOptions) -> Result<Vec<Job>> {
+        let limit = options.limit;
         let mut albums = self.albums()?;
         albums.sort_by(|a, b| b.created.cmp(&a.created));
         let db = self.db();
+        let mut kept = db.prepare(
+            "SELECT song.json, file.format, file.kbps FROM song
+             JOIN file ON file.song_id = song.id
+             WHERE song.album_id = ?1 ORDER BY song.pos",
+        )?;
         let mut missing = db.prepare(
             "SELECT song.json FROM song LEFT JOIN file ON file.song_id = song.id
              WHERE song.album_id = ?1 AND file.song_id IS NULL ORDER BY song.pos",
         )?;
         let (mut jobs, mut songs) = (Vec::new(), 0);
+        if options.convert {
+            for a in &albums {
+                let rows = kept.query_map([&a.id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, u32>(2)?,
+                    ))
+                })?;
+                for row in rows {
+                    if limit.is_some_and(|l| songs >= l) {
+                        return Ok(jobs);
+                    }
+                    let (json, format, kbps) = row?;
+                    let song: Song = serde_json::from_str(&json)?;
+                    if !is_at_quality(&song, &format, kbps, options.kbps) {
+                        jobs.push(Job::Song {
+                            album_id: a.id.clone(),
+                            song: Box::new(song),
+                        });
+                        songs += 1;
+                    }
+                }
+            }
+            return Ok(jobs);
+        }
         let mut queued_covers = HashSet::new();
-        for a in albums {
+        for a in &albums {
             if limit.is_some_and(|l| songs >= l) {
                 break;
             }
@@ -884,8 +952,6 @@ impl Store {
         Ok(ids)
     }
 
-    /// The offline library's size and state. Reads every song and lists the
-    /// covers: call off the UI thread.
     /// Starts from the Opus files at `kbps` already downloaded.
     fn size_calibration(&self, kbps: u32) -> Result<SizeCalibration> {
         let (actual, seconds): (i64, i64) = self.db().query_row(
@@ -901,6 +967,35 @@ impl Store {
         Ok(SizeCalibration::new(actual.max(0) as u64, estimated))
     }
 
+    /// Every saved song with its file, if it's downloaded. The rows are parsed
+    /// after the database is let go, so as not to hold up the UI's reads.
+    fn songs_and_files(&self) -> Result<Vec<(Song, Option<KeptFile>)>> {
+        let rows = {
+            let db = self.db();
+            let mut stmt = db.prepare(
+                "SELECT song.json, file.format, file.kbps, file.bytes
+                 FROM song LEFT JOIN file ON file.song_id = song.id",
+            )?;
+            stmt.query_map([], |r| {
+                let file = match r.get::<_, Option<String>>(1)? {
+                    Some(format) => Some(KeptFile {
+                        format,
+                        kbps: r.get(2)?,
+                        bytes: r.get::<_, i64>(3)?.max(0) as u64,
+                    }),
+                    None => None,
+                };
+                Ok((r.get::<_, String>(0)?, file))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        rows.into_iter()
+            .map(|(json, file)| Ok((serde_json::from_str(&json)?, file)))
+            .collect()
+    }
+
+    /// The offline library's size and state. Reads every song and lists the
+    /// covers: call off the UI thread.
     pub fn usage(&self, kbps: u32) -> Result<Usage> {
         // A restored database can still list media excluded from the backup.
         self.forget_all_missing()?;
@@ -920,20 +1015,23 @@ impl Store {
             usage.songs = songs as usize;
             usage.offline = offline as usize;
             usage.bytes = bytes as u64;
-            let mut stmt = db.prepare(
-                "SELECT song.json FROM song LEFT JOIN file ON file.song_id = song.id
-                 WHERE file.song_id IS NULL",
-            )?;
-            for json in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                let song: Song = serde_json::from_str(&json?)?;
+        }
+        let songs = self.songs_and_files()?;
+        for (song, file) in &songs {
+            if file.is_none() {
                 usage.remaining +=
-                    estimated_media_bytes(&song, &encoding(&song, kbps), kbps).unwrap_or_default();
+                    estimated_media_bytes(song, &encoding(song, kbps), kbps).unwrap_or_default();
             }
         }
+        usage.qualities = at_qualities(&songs);
         let mut saved = HashSet::new();
         for entry in std::fs::read_dir(&self.covers)?.flatten() {
             if entry.file_name() != crate::CACHE_TAG_NAME {
-                usage.bytes += entry.metadata().map_or(0, |m| m.len());
+                let bytes = entry.metadata().map_or(0, |m| m.len());
+                usage.bytes += bytes;
+                for q in &mut usage.qualities {
+                    q.bytes += bytes;
+                }
                 saved.insert(entry.file_name().to_string_lossy().into_owned());
             }
         }
@@ -952,6 +1050,56 @@ impl Store {
             .count();
         Ok(usage)
     }
+}
+
+struct KeptFile {
+    format: String,
+    kbps: u32,
+    bytes: u64,
+}
+
+/// The songs at each of [`BITRATES`]: files already at it count as they are,
+/// the rest as estimated, corrected by how the Opus files here turned out.
+fn at_qualities(songs: &[(Song, Option<KeptFile>)]) -> Vec<AtQuality> {
+    let (mut actual, mut estimated) = (0, 0);
+    for (song, file) in songs {
+        if let (Some(file), Some(secs)) = (file, song.duration)
+            && file.format == "opus"
+            && secs > 0
+        {
+            actual += file.bytes;
+            estimated += u64::from(secs) * 125 * u64::from(file.kbps);
+        }
+    }
+    let calibration = SizeCalibration::new(actual, estimated);
+    BITRATES
+        .iter()
+        .map(|&kbps| {
+            let (mut bytes, mut outdated) = (0, 0);
+            for (song, file) in songs {
+                match file {
+                    Some(f) if is_at_quality(song, &f.format, f.kbps, kbps) => {
+                        bytes += f.bytes;
+                        continue;
+                    }
+                    Some(_) => outdated += 1,
+                    None => {}
+                }
+                let enc = encoding(song, kbps);
+                let estimate = estimated_media_bytes(song, &enc, kbps).unwrap_or_default();
+                bytes += if enc.format == "opus" {
+                    calibration.scale(estimate)
+                } else {
+                    estimate
+                };
+            }
+            AtQuality {
+                kbps,
+                bytes,
+                outdated,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1247,11 +1395,19 @@ mod tests {
         .unwrap()
     }
 
+    fn limited(limit: Option<usize>) -> SyncOptions {
+        SyncOptions {
+            limit,
+            ..sync_options()
+        }
+    }
+
     fn sync_options() -> SyncOptions {
         SyncOptions {
             kbps: 128,
             limit: None,
             parallel: 2,
+            convert: false,
         }
     }
 
@@ -1306,6 +1462,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn converts_songs_kept_at_another_quality() {
+        let (url, seen) = flaky_server(|id| (id == "cut").then_some(Flake::Always)).await;
+        let (store, dir) = temp_store("sync-convert");
+        let mut mp3 = song("mp3", "a", 4, "Mp3", 60);
+        mp3.suffix = Some("mp3".into());
+        mp3.bit_rate = Some(160);
+        let songs = vec![
+            song("old", "a", 1, "Old", 60),
+            song("cut", "a", 2, "Cut", 60),
+            song("short", "a", 3, "Short", 60),
+            mp3.clone(),
+            song("new", "a", 5, "New", 60),
+        ];
+        store
+            .apply_listing(&[], &[album("a", "2024", 5)], songs.clone())
+            .unwrap();
+        // The server sends 1,000 bytes a song: likely for `old`, not `short`.
+        for (song, bytes) in [(&songs[0], 1200), (&songs[1], 1200), (&songs[2], 90_000)] {
+            fake_file(&store, song);
+            let set = "UPDATE file SET bytes = ?2 WHERE song_id = ?1";
+            store.db().execute(set, params![song.id, bytes]).unwrap();
+        }
+        std::fs::write(store.tracks.join("mp3.mp3"), b"ID3").unwrap();
+        store
+            .db()
+            .execute(
+                "INSERT INTO file VALUES ('mp3', 'mp3.mp3', 'raw', 160, 2000, 0, ?1)",
+                [audio_key(&mp3)],
+            )
+            .unwrap();
+        let outdated = |kbps| {
+            let usage = store.usage(128).unwrap();
+            let at = usage.qualities.iter().find(|q| q.kbps == kbps);
+            at.unwrap().outdated
+        };
+        // The MP3 is kept as it is from 160 kbps up.
+        assert_eq!([96, 128, 160, 192].map(outdated), [4, 1, 3, 3]);
+
+        // A plain sync leaves them be, whatever the quality.
+        let client = flaky_client(url);
+        let mut options = SyncOptions {
+            kbps: 96,
+            ..sync_options()
+        };
+        let report = store.sync_files(&client, &options, |_| {}).await.unwrap();
+        assert_eq!(report.downloaded, 1);
+        assert_eq!(outdated(96), 4);
+
+        // Converting leaves what's missing to a sync.
+        store
+            .db()
+            .execute("DELETE FROM file WHERE song_id = 'new'", [])
+            .unwrap();
+        options.convert = true;
+        let mut last = DownloadProgress::default();
+        let report = store
+            .sync_files(&client, &options, |p| {
+                if let SyncProgress::Downloading(p) = p {
+                    last = p;
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!((report.downloaded, report.skipped.len()), (2, 2));
+        assert_eq!((last.replaced, last.replaced_bytes), (2, 3200));
+        assert_eq!(outdated(96), 2);
+        let len = |name: &str| std::fs::metadata(store.tracks.join(name)).map(|m| m.len());
+        assert_eq!(len("old.opus").unwrap(), 1000);
+        // A song whose format changed leaves no second file behind.
+        assert_eq!(len("mp3.opus").unwrap(), 1000);
+        assert!(len("mp3.mp3").is_err());
+        // Replacements that failed or came out far too small change nothing.
+        assert_eq!(len("cut.opus").unwrap(), 4);
+        assert_eq!(len("short.opus").unwrap(), 4);
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen["old"], seen["new"]), (1, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sizes_the_library_at_each_quality() {
+        let (store, dir) = temp_store("sync-qualities");
+        let songs = vec![
+            song("a1", "a", 1, "One", 100),
+            song("a2", "a", 2, "Two", 100),
+        ];
+        store
+            .apply_listing(&[], &[album("a", "2024", 2)], songs)
+            .unwrap();
+        // 10% bigger than estimated, as the other song is then expected to be.
+        store
+            .db()
+            .execute(
+                "INSERT INTO file VALUES ('a1', 'a1.opus', 'opus', 128, 1760000, 0, '')",
+                [],
+            )
+            .unwrap();
+        std::fs::write(store.tracks.join("a1.opus"), b"OggS").unwrap();
+        let usage = store.usage(128).unwrap();
+        let sizes: Vec<_> = usage.qualities.iter().map(|q| (q.kbps, q.bytes)).collect();
+        assert_eq!(
+            sizes,
+            [
+                (96, 2_640_000),
+                (128, 3_520_000),
+                (160, 4_400_000),
+                (192, 5_280_000)
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_sync_stops_if_the_server_never_answers_again() {
         let (url, seen) = flaky_server(|id| (id == "s1").then_some(Flake::Vanish)).await;
         let (store, dir) = temp_store("sync-vanish");
@@ -1349,7 +1618,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            names(store.jobs(None).unwrap()),
+            names(store.jobs(&limited(None)).unwrap()),
             [
                 "al-new@600",
                 "al-new@1200",
@@ -1361,7 +1630,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(store.jobs(Some(2)).unwrap()),
+            names(store.jobs(&limited(Some(2))).unwrap()),
             [
                 "al-new@600",
                 "al-new@1200",
@@ -1373,7 +1642,10 @@ mod tests {
         );
         // A library synced before the large cover was kept gets only that one.
         std::fs::write(store.covers.join("al-new-600"), b"x").unwrap();
-        assert_eq!(names(store.jobs(Some(1)).unwrap()), ["al-new@1200", "n2"]);
+        assert_eq!(
+            names(store.jobs(&limited(Some(1))).unwrap()),
+            ["al-new@1200", "n2"]
+        );
         std::fs::remove_file(store.covers.join("al-new-600")).unwrap();
 
         assert!(store.saved_albums().unwrap().is_empty());
@@ -1480,7 +1752,7 @@ mod tests {
         let usage = store.usage(128).unwrap();
         assert_eq!((usage.songs, usage.offline, usage.bytes), (2, 0, 0));
         let jobs: Vec<_> = store
-            .jobs(None)
+            .jobs(&sync_options())
             .unwrap()
             .into_iter()
             .filter_map(|j| match j {
@@ -1508,6 +1780,7 @@ mod tests {
             kbps: 128,
             limit: Some(2),
             parallel: 2,
+            convert: false,
         };
         let (mut listed, mut songs, mut saving) = (None, None, false);
         let meta = store

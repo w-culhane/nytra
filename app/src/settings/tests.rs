@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use library::{DownloadSize, TrackDownload, Usage};
+use library::{AtQuality, DownloadSize, TrackDownload, Usage};
 
 use super::*;
 
@@ -13,6 +13,7 @@ fn usage(songs: usize, offline: usize) -> Usage {
         last_file_sync: Some(1_000),
         metadata_synced: true,
         covers_missing: 0,
+        qualities: Vec::new(),
     }
 }
 
@@ -288,23 +289,7 @@ fn transfer_line_while_downloading() {
 }
 
 #[test]
-fn sizes_the_library() {
-    // Known once every song is.
-    assert_eq!(
-        library_size(Some(&usage(1, 1)), Some(1), 128),
-        Some(8_000_000_000)
-    );
-    // Else estimated from the albums' length: an hour at 128 kbps.
-    let unsynced = Usage {
-        metadata_synced: false,
-        ..usage(1, 1)
-    };
-    assert_eq!(
-        library_size(Some(&unsynced), Some(3600), 128),
-        Some(57_600_000)
-    );
-    assert_eq!(library_size(None, None, 128), None);
-
+fn measures_what_is_on_disk() {
     assert_eq!(local_bytes(&downloading(1, 2), Some(&usage(1, 1))), Some(1));
     assert_eq!(
         local_bytes(&SyncState::Idle, Some(&usage(1, 1))),
@@ -341,12 +326,43 @@ fn describes_a_track_download() {
 }
 
 #[test]
-fn describes_the_download_quality() {
-    assert_eq!(quality_note(96, None), "Opus, smallest files");
-    assert_eq!(
-        quality_note(128, Some(24_467_888_000)),
-        "Opus, the default · about 24 GB for everything"
-    );
+fn offers_download_qualities() {
+    assert_eq!(quality_choices(128), [96, 128, 160]);
+    // One set in config.toml shows too.
+    assert_eq!(quality_choices(192), [96, 128, 160, 192]);
+    let names = quality_choices(192).into_iter().map(quality_name);
+    assert!(names.eq(["Small", "Balanced", "High", "Highest"]));
+}
+
+#[test]
+fn says_what_a_quality_means_for_the_library() {
+    let full = Usage {
+        qualities: vec![
+            AtQuality {
+                kbps: 96,
+                bytes: 20,
+                outdated: 10,
+            },
+            AtQuality {
+                kbps: 128,
+                bytes: 26,
+                outdated: 0,
+            },
+        ],
+        ..usage(10, 10)
+    };
+    assert_eq!(size_at(Some(&full), Some(3600), 96), Some(20));
+    assert_eq!(size_at(Some(&full), Some(3600), 128), Some(26));
+    assert_eq!(outdated(Some(&full), 96), 10);
+    assert_eq!(outdated(Some(&full), 128), 0);
+    assert_eq!(outdated(None, 96), 0);
+    // Until every song is known, an estimate from the albums' length.
+    let unsynced = Usage {
+        metadata_synced: false,
+        ..full
+    };
+    assert_eq!(size_at(Some(&unsynced), Some(3600), 96), Some(43_200_000));
+    assert_eq!(size_at(None, None, 96), None);
 }
 
 #[test]
