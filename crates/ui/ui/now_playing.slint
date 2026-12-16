@@ -958,8 +958,11 @@ export component NowPlayingOverlay inherits Rectangle {
                 }
             }
 
+                                    // Always clear of the scrollbar: Up next shrinks as the
+                                    // queue plays, and rows that widened when the bar went
+                                    // away would shift every duration over.
                                     for item in root.up-next: UpNextRow {
-                                        width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
+                                        width: scroll-list.visible-width - Theme.scrollbar;
                                         item: item;
                                         jump(id) => {
                                             root.jump-entry(id);
