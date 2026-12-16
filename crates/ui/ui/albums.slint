@@ -281,6 +281,8 @@ export component AlbumsView inherits Rectangle {
     in property <int> columns: 5;
     in property <[AlbumRowData]> rows;
     in property <bool> offline-mode: false;
+    // The grid's content-y, kept by the window while another page is shown.
+    in-out property <length> scroll-y;
 
     callback viewport-width-changed(length);
     callback retry();
@@ -397,6 +399,7 @@ export component AlbumsView inherits Rectangle {
     if root.status == "ready" && root.rows.length > 0: grid := ListView {
         width: 100%;
         height: 100%;
+        content-y <=> root.scroll-y;
 
             // Follow the keyboard's cursor (see `Steer`).
             property <int> reveal: Steer.reveal-tick;

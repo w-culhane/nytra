@@ -267,6 +267,9 @@ export component MainWindow inherits Window {
     // Keyboard shortcuts help & command palette
     in property <[HelpRowData]> help-rows;
     in-out property <length> help-scroll-y: 0px;
+    // Outlives the album grid, which is rebuilt on each return to it, so that
+    // going back finds it where it was left. Rust resets it for a new session.
+    in-out property <length> albums-scroll-y: 0px;
     in property <bool> palette-open: false;
     in-out property <string> palette-query: "";
     in property <[PaletteItemData]> palette-items;
@@ -560,6 +563,7 @@ export component MainWindow inherits Window {
                         empty-text: root.albums-empty-text;
                         columns: root.albums-columns;
                         rows: root.album-rows;
+                        scroll-y <=> root.albums-scroll-y;
                         offline-mode: root.offline-mode;
                         viewport-width-changed(w) => {
                             root.grid-viewport-width-changed(w);

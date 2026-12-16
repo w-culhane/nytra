@@ -274,6 +274,7 @@ pub fn run(
     check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
     check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
     check_covers_follow_scale(app, shared, &mut session)?;
+    check_back_keeps_scroll(app, shared, ctrl, &mut session)?;
 
     // Open first album if catalog is non-empty
     let (first_album, second_album) = match shared.catalog() {
@@ -406,6 +407,92 @@ fn check_card_raises(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result
         return Err("a card stays raised after the pointer leaves it".into());
     }
     println!("smoke: a hovered card is raised, over its link too, and settles again");
+    Ok(())
+}
+
+/// Going back from an album finds the grid scrolled where it was left, and a
+/// search that leaves fewer rows than that still shows them.
+fn check_back_keeps_scroll(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    let Catalog::Ready(albums) = shared.catalog() else {
+        return Ok(());
+    };
+    let rows = slint::Model::row_count(&app.get_album_rows()) as i32;
+    if rows < 8 {
+        return Ok(());
+    }
+    let grid = Rc::clone(&ctrl.borrow().album_grid);
+    let covers_in = |session: &mut SmokeSession| {
+        session.settle(shared, Duration::from_millis(250));
+        session.wait_until(shared, "grid covers", Duration::from_secs(30), || {
+            !grid.waiting_on_covers()
+        })?;
+        session.settle(shared, Duration::from_millis(250));
+        Ok::<_, String>(())
+    };
+
+    let steer = app.global::<crate::Steer>();
+    steer.set_reveal_list("main".into());
+    steer.set_reveal_row(rows / 2);
+    steer.set_anchor(false);
+    steer.set_reveal_tick(steer.get_reveal_tick().wrapping_add(1));
+    covers_in(session)?;
+    let left_at = app.get_albums_scroll_y();
+    if left_at >= 0.0 {
+        return Err("back check: the album grid did not scroll".into());
+    }
+    session.snapshot(shared, "02-albums-scrolled")?;
+    let before = session.pixels.clone();
+
+    app.invoke_open_album(albums[0].id.clone().into());
+    session.wait_until(
+        shared,
+        "album to go back from",
+        Duration::from_secs(20),
+        || app.get_album_status() != "loading",
+    )?;
+    session.settle(shared, Duration::from_millis(200));
+    app.invoke_go_back();
+    covers_in(session)?;
+    session.snapshot(shared, "02-albums-back")?;
+    let back_at = app.get_albums_scroll_y();
+    if (back_at - left_at).abs() > 0.5 {
+        return Err(format!(
+            "back to the album grid scrolled it from {left_at} to {back_at}"
+        ));
+    }
+    let changed = before
+        .iter()
+        .zip(&session.pixels)
+        .filter(|(a, b)| a != b)
+        .count();
+    if changed > before.len() / 100 {
+        return Err(format!(
+            "back to the album grid shows something else ({changed} pixels differ)"
+        ));
+    }
+
+    // Through no rows at all, which drops the grid, to a few.
+    for query in ["no album is called this", albums[0].name.as_str()] {
+        shared.update_library(|lib| lib.query = query.into());
+        session.settle(shared, Duration::from_millis(250));
+    }
+    session.snapshot(shared, "02-albums-searched")?;
+    let found = slint::Model::row_count(&app.get_album_rows());
+    let searched_at = app.get_albums_scroll_y();
+    shared.update_library(|lib| lib.query.clear());
+    app.set_albums_scroll_y(0.0);
+    session.settle(shared, Duration::from_millis(250));
+    if found == 1 && searched_at < 0.0 {
+        return Err(format!(
+            "one row of search results is scrolled out of view ({searched_at})"
+        ));
+    }
+    println!("smoke: back to the album grid keeps its scroll position");
     Ok(())
 }
 

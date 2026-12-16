@@ -1791,6 +1791,7 @@ impl Controller {
         self.remixers_gen = None;
         self.sync_view_props();
         if let Some(app) = self.window.upgrade() {
+            app.set_albums_scroll_y(0.0);
             app.invoke_focus_root();
         }
 
