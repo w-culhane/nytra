@@ -1,0 +1,187 @@
+// The app's scroll views. Slint's std `ScrollView` / `ListView` draw a
+// scrollbar that only moves by dragging its thumb: a click in its track does
+// nothing. These do the same job with a bar whose track pages toward the
+// pointer, repeating while held, as desktop scrollbars do.
+//
+// `ListView` keeps Slint's row virtualization: the compiler instantiates only
+// the visible rows of the `for` inside any component named `ListView` that
+// has `content-y`, `content-height`, `content-width`, `visible-height` and
+// `visible-width`.
+
+import { Theme } from "theme.slint";
+
+export component ScrollBar {
+    in property <bool> horizontal;
+    // The content's offset, as the Flickable's `content-y` (0 at the start,
+    // down to `-maximum` at the end).
+    in-out property <length> value;
+    in property <length> maximum;
+    in property <length> page-size;
+
+    callback scrolled();
+
+    property <length> track: root.horizontal ? root.width : root.height;
+    property <length> min-thumb: 24px;
+    property <length> thumb-len: root.maximum <= 0px ? 0px : Math.max(Math.min(root.min-thumb, root.track), root.track * root.page-size / (root.maximum + root.page-size));
+    property <length> thumb-pos: root.maximum <= 0px ? 0px : (root.track - root.thumb-len) * (-root.value / root.maximum);
+    property <bool> lit: ta.has-hover || ta.pressed;
+    property <length> size: root.lit ? 6px : 2px;
+    // Where the pointer sits along the bar.
+    property <length> pointer: root.horizontal ? ta.mouse-x : ta.mouse-y;
+    // While the track is held: -1 pages toward the start, 1 toward the end;
+    // 0 when the press was on the thumb (a drag) or nothing is held.
+    property <int> paging: 0;
+    property <length> drag-from;
+    property <length> drag-value;
+
+    visible: root.maximum > 0px;
+
+    function set-value(v: length) {
+        root.value = Math.clamp(v, -root.maximum, 0px);
+        root.scrolled();
+    }
+
+    // One page toward the pointer, until the thumb reaches it.
+    function page() {
+        if root.paging < 0 && root.pointer < root.thumb-pos {
+            root.set-value(root.value + root.page-size);
+        } else if root.paging > 0 && root.pointer > root.thumb-pos + root.thumb-len {
+            root.set-value(root.value - root.page-size);
+        }
+    }
+
+    track-fill := Rectangle {
+        background: root.lit ? Theme.surface : transparent;
+        border-radius: 7px;
+        animate background { duration: 150ms; }
+    }
+
+    thumb := Rectangle {
+        width: root.horizontal ? root.thumb-len : root.size;
+        height: root.horizontal ? root.size : root.thumb-len;
+        x: root.horizontal ? root.thumb-pos : parent.width - 4px - self.width;
+        y: root.horizontal ? parent.height - 4px - self.height : root.thumb-pos;
+        border-radius: (root.horizontal ? self.height : self.width) / 2;
+        background: root.lit ? Theme.text.with-alpha(0.45) : Theme.text.with-alpha(0.25);
+        animate width, height { duration: 150ms; easing: ease-out; }
+        animate background { duration: 150ms; }
+    }
+
+    ta := TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                if root.pointer < root.thumb-pos {
+                    root.paging = -1;
+                    root.page();
+                } else if root.pointer > root.thumb-pos + root.thumb-len {
+                    root.paging = 1;
+                    root.page();
+                } else {
+                    root.paging = 0;
+                    root.drag-from = root.pointer;
+                    root.drag-value = root.value;
+                }
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                root.paging = 0;
+            }
+        }
+
+        moved => {
+            if self.pressed && root.paging == 0 && root.track > root.thumb-len {
+                root.set-value(root.drag-value - (root.pointer - root.drag-from) * root.maximum / (root.track - root.thumb-len));
+            }
+        }
+
+        scroll-event(event) => {
+            let d = root.horizontal ? event.delta-x : event.delta-y;
+            if d == 0 {
+                return reject;
+            }
+            root.set-value(root.value + d);
+            accept
+        }
+    }
+
+    // Holding the track keeps paging, after a pause, as desktop bars do.
+    Timer {
+        interval: 60ms;
+        running: root.paging != 0 && ta.pressed && hold.elapsed;
+        triggered => {
+            root.page();
+        }
+    }
+
+    hold := Timer {
+        out property <bool> elapsed;
+        interval: 350ms;
+        running: root.paging != 0 && ta.pressed && !self.elapsed;
+        triggered => {
+            self.elapsed = true;
+        }
+    }
+
+    changed paging => {
+        hold.elapsed = false;
+    }
+}
+
+export component ScrollView {
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> content-width <=> flickable.content-width;
+    in-out property <length> content-height <=> flickable.content-height;
+    in-out property <length> content-x <=> flickable.content-x;
+    in-out property <length> content-y <=> flickable.content-y;
+
+    callback scrolled <=> flickable.flicked;
+
+    min-height: 50px;
+    min-width: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    flickable := Flickable {
+        mouse-drag-pan-enabled: false;
+        content-y <=> vertical-bar.value;
+        content-x <=> horizontal-bar.value;
+        width: parent.width;
+        height: parent.height;
+
+        @children
+    }
+
+    vertical-bar := ScrollBar {
+        width: Theme.scrollbar;
+        x: flickable.x + flickable.width - self.width;
+        y: flickable.y;
+        height: horizontal-bar.visible ? parent.height - horizontal-bar.height : parent.height;
+        horizontal: false;
+        maximum: flickable.content-height - flickable.height;
+        page-size: flickable.height;
+        scrolled => {
+            root.scrolled();
+        }
+    }
+
+    horizontal-bar := ScrollBar {
+        width: vertical-bar.visible ? parent.width - vertical-bar.width : parent.width;
+        height: Theme.scrollbar;
+        x: flickable.x;
+        y: flickable.y + flickable.height - self.height;
+        horizontal: true;
+        maximum: flickable.content-width - flickable.width;
+        page-size: flickable.width;
+        scrolled => {
+            root.scrolled();
+        }
+    }
+}
+
+export component ListView inherits ScrollView {
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+
+    @children
+}
