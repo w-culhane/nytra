@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::SharedString;
 
 use crate::catalog::Catalog;
 use crate::config::{self, KBPS_CHOICES, REPLAY_GAIN_MODES};
@@ -87,7 +87,7 @@ pub fn sync_settings_view(
         dl_rows,
     ));
 
-    // Quality bitrates & estimated sizes
+    // Download quality
     let kbps_idx = KBPS_CHOICES
         .iter()
         .position(|&k| k == offline_cfg.kbps)
@@ -102,35 +102,22 @@ pub fn sync_settings_view(
         _ => None,
     };
     let whole_size = settings::library_size(usage.as_ref(), album_seconds, offline_cfg.kbps);
-    let size_labels: Vec<SharedString> = KBPS_CHOICES
-        .iter()
-        .map(|&k| {
-            settings::size_at(whole_size, offline_cfg.kbps, k)
-                .map(|b| SharedString::from(format!("~{}", settings::fmt_bytes(b))))
-                .unwrap_or_default()
-        })
-        .collect();
-    app.set_settings_kbps_sizes(ModelRc::new(VecModel::from(size_labels)));
+    app.set_settings_quality_note(settings::quality_note(offline_cfg.kbps, whole_size).into());
 
     // Storage
     let local = settings::local_bytes(&sync_state, usage.as_ref());
-    app.set_settings_downloaded_label(settings::downloaded_label(local).into());
-    app.set_settings_library_label(settings::library_label(whole_size, offline_cfg.kbps).into());
+    let free = offline_handle
+        .store()
+        .and_then(|s| offline::free_space(s.media_dir()));
+    app.set_settings_storage_label(settings::storage_label(local, whole_size, free).into());
     app.set_settings_storage_fill_ratio((settings::fill_percent(local, whole_size) / 100.0) as f32);
     app.set_settings_has_downloads(
         usage.as_ref().is_some_and(|u| u.offline > 0) || !shared.saved().is_empty(),
     );
     app.set_settings_confirm_remove_downloads(confirm_remove_downloads);
 
-    let free_label = offline_handle
-        .store()
-        .and_then(|s| offline::free_space(s.media_dir()))
-        .map(|b| format!("{} free on disk", settings::fmt_bytes(b)))
-        .unwrap_or_default();
-    app.set_settings_disk_free_label(free_label.into());
-
     let cover_label = cover_cache_bytes
-        .map(|b| format!("Cover cache: {}", settings::fmt_bytes(b)))
+        .map(|b| format!("{} on disk", settings::fmt_bytes(b)))
         .unwrap_or_default();
     app.set_settings_cover_cache_label(cover_label.into());
 

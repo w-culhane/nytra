@@ -2,58 +2,103 @@ import { ScrollView } from "scroll.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ActiveDownloadData } from "models.slint";
-import { NytraButton, NytraSlider, ToggleSwitch } from "widgets.slint";
+import { NytraButton, NytraSlider, SegmentedControl, ToggleSwitch } from "widgets.slint";
 
-component SettingsCard inherits Rectangle {
+// The page uses three text sizes: 22px for its title, 14px for headings,
+// labels and controls, and 12px for what explains them.
+
+// A heading over a card of `SettingRow`s.
+component SettingsSection inherits VerticalLayout {
     in property <string> heading;
-    in property <bool> locked: false;
 
-    border-radius: Theme.r-panel;
-    background: Theme.panel;
-    border-width: 1px;
-    border-color: Theme.border;
-    height: layout.preferred-height;
+    spacing: 8px;
 
-    layout := VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
+    Text {
+        text: root.heading;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+    }
 
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
+    Rectangle {
+        border-radius: Theme.r-panel;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+
+            @children
+        }
+    }
+}
+
+// One setting: what it is on the left, its control on the right, and a
+// hairline above it unless it's the card's first.
+component SettingRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <color> note-color: Theme.muted;
+    in property <bool> first: false;
+
+    if !root.first: Rectangle {
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        min-height: 56px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
 
             Text {
-                text: root.heading;
+                text: root.label;
                 color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
+                font-size: 14px;
+                wrap: word-wrap;
             }
 
-            if root.locked: HorizontalLayout {
-                spacing: 4px;
-                alignment: start;
-
-                VerticalLayout {
-                    alignment: center;
-                    Image {
-                        width: 13px;
-                        height: 13px;
-                        source: Icons.lock;
-                        colorize: Theme.muted;
-                    }
-                }
-
-                Text {
-                    text: "Managed by config.toml (read-only)";
-                    color: Theme.muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
+            if root.note != "": Text {
+                text: root.note;
+                color: root.note-color;
+                font-size: 12px;
+                wrap: word-wrap;
             }
         }
 
-        @children
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                @children
+            }
+        }
+    }
+}
+
+component ProgressLine inherits Rectangle {
+    in property <float> progress;
+
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.control;
+
+    Rectangle {
+        x: 0px;
+        width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
+        border-radius: 2px;
+        background: Theme.accent;
     }
 }
 
@@ -79,13 +124,11 @@ export component SettingsView inherits Rectangle {
 
     // Quality
     in property <int> kbps-index: 1; // 0: 96, 1: 128, 2: 192
-    in property <[string]> kbps-sizes; // e.g. ["~1.2 GB", "~1.6 GB", "~2.4 GB"]
+    in property <string> quality-note: "";
 
     // Storage
-    in property <string> downloaded-label: "…";
-    in property <string> library-label: "";
+    in property <string> storage-label: "…";
     in property <float> storage-fill-ratio: 0.0;
-    in property <string> disk-free-label: "";
     in property <string> cover-cache-label: "";
     in property <bool> confirm-remove-downloads: false;
     in property <bool> has-downloads: false;
@@ -119,11 +162,16 @@ export component SettingsView inherits Rectangle {
         content-width: root.width;
 
         VerticalLayout {
+            // A window taller than the page leaves its room at the bottom.
+            alignment: start;
             padding-top: 12px;
             padding-bottom: 24px;
             padding-left: Math.max(Theme.edge, (root.width - 680px) / 2);
             padding-right: Math.max(Theme.edge, (root.width - 680px) / 2);
-            spacing: 16px;
+            spacing: 24px;
+
+            VerticalLayout {
+                spacing: 6px;
 
                 Text {
                     text: "Settings";
@@ -132,158 +180,131 @@ export component SettingsView inherits Rectangle {
                     font-weight: 600;
                 }
 
-                // ReplayGain Card
-                SettingsCard {
-                    heading: "ReplayGain";
-                    locked: root.config-read-only;
+                if root.config-read-only: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
 
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-
-                        for mode-label[idx] in ["Auto", "Album", "Track", "Off"]: Rectangle {
-                            height: 30px;
-                            border-radius: Theme.r-control;
-                            background: root.replay-gain-index == idx ? Theme.accent : (rg-ta.has-hover && !root.config-read-only ? Theme.surface-hover : Theme.surface);
-                            opacity: root.config-read-only ? 0.55 : 1.0;
-
-                            rg-ta := TouchArea {
-                                enabled: !root.config-read-only;
-                                mouse-cursor: !root.config-read-only ? pointer : default;
-                                clicked => {
-                                    root.set-replay-gain-mode(idx);
-                                }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                Text {
-                                    text: mode-label;
-                                    color: root.replay-gain-index == idx ? Theme.on-accent : Theme.text;
-                                    font-size: 13px;
-                                    font-weight: root.replay-gain-index == idx ? 600 : 400;
-                                    vertical-alignment: center;
-                                }
-                            }
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            source: Icons.lock;
+                            colorize: Theme.muted;
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: stretch;
+                    Text {
+                        text: "Some settings are managed by config.toml, which is read-only";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
 
-                        Text {
-                            text: "Pre-amp";
-                            color: Theme.text;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
+            SettingsSection {
+                heading: "Playback";
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
+                SettingRow {
+                    first: true;
+                    label: "Volume levelling";
+                    note: root.replay-gain-index == 0 ? "ReplayGain by album when playing one in order, else by track" : root.replay-gain-index == 1 ? "ReplayGain by album, keeping its quiet and loud tracks apart" : root.replay-gain-index == 2 ? "ReplayGain by track, so every track is about as loud" : "Tracks play as loud as they were mastered";
 
-                            NytraSlider {
-                                width: 100%;
-                                minimum: -12.0;
-                                maximum: 12.0;
-                                value <=> root.preamp-db;
-                                enabled: !root.config-read-only && root.replay-gain-index != 3;
-                                moved(v) => {
-                                    root.set-preamp-db(v);
-                                }
-                                committed(v) => {
-                                    root.set-preamp-db(v);
-                                }
-                            }
-                        }
-
-                        Text {
-                            width: 64px;
-                            text: root.preamp-label;
-                            color: Theme.muted;
-                            font-size: 13px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
+                    SegmentedControl {
+                        options: ["Auto", "Album", "Track", "Off"];
+                        selected: root.replay-gain-index;
+                        enabled: !root.config-read-only;
+                        chosen(i) => {
+                            root.set-replay-gain-mode(i);
                         }
                     }
+                }
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: stretch;
+                SettingRow {
+                    label: "Pre-amp";
+                    note: "Added to the levelled volume";
 
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "Prevent clipping";
-                            color: Theme.text;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
+                    Text {
+                        width: 60px;
+                        text: root.preamp-label;
+                        color: Theme.muted;
+                        font-size: 14px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        opacity: preamp.enabled ? 1.0 : 0.45;
+                    }
 
-                        ToggleSwitch {
-                            checked <=> root.prevent-clipping;
+                    VerticalLayout {
+                        alignment: center;
+
+                        preamp := NytraSlider {
+                            width: 200px;
+                            minimum: -12.0;
+                            maximum: 12.0;
+                            origin: 0.0;
+                            value <=> root.preamp-db;
                             enabled: !root.config-read-only && root.replay-gain-index != 3;
-                            toggled(on) => {
-                                root.set-prevent-clipping(on);
+                            opacity: self.enabled ? 1.0 : 0.45;
+                            moved(v) => {
+                                root.set-preamp-db(v);
+                            }
+                            committed(v) => {
+                                root.set-preamp-db(v);
                             }
                         }
                     }
                 }
 
-                // Offline Library & Quality Card
-                SettingsCard {
-                    heading: "Offline library";
-                    locked: root.config-read-only;
+                SettingRow {
+                    label: "Prevent clipping";
+                    note: "Turns a track down when levelling would distort its peaks";
 
-                    if !root.has-offline-store: Text {
-                        text: root.offline-problem != "" ? root.offline-problem : "Offline library unavailable.";
-                        color: Theme.danger;
+                    ToggleSwitch {
+                        checked <=> root.prevent-clipping;
+                        enabled: !root.config-read-only && root.replay-gain-index != 3;
+                        toggled(on) => {
+                            root.set-prevent-clipping(on);
+                        }
+                    }
+                }
+            }
+
+            SettingsSection {
+                heading: "Offline library";
+
+                SettingRow {
+                    first: true;
+                    label: !root.has-offline-store ? "Offline library unavailable" : root.sync-status-line != "" ? root.sync-status-line : "Downloaded music";
+                    note: root.has-offline-store ? root.sync-transfer-line : root.offline-problem;
+                    note-color: root.has-offline-store ? Theme.muted : Theme.danger;
+
+                    if !root.sync-running: NytraButton {
+                        text: "Sync";
                         font-size: 14px;
-                        wrap: word-wrap;
+                        kind: "primary";
+                        enabled: root.has-offline-store && root.can-sync;
+                        clicked => {
+                            root.start-sync();
+                        }
                     }
 
-                    if root.sync-status-line != "": Text {
-                        text: root.sync-status-line;
-                        color: Theme.text;
+                    if root.sync-running: NytraButton {
+                        text: "Stop";
                         font-size: 14px;
-                        wrap: word-wrap;
+                        clicked => {
+                            root.stop-sync();
+                        }
                     }
+                }
 
-                    if root.sync-transfer-line != "": Text {
-                        text: root.sync-transfer-line;
-                        color: Theme.muted;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
+                // Belongs to the row above, so no hairline between them.
+                if root.sync-running || (root.has-downloads && root.storage-fill-ratio < 1.0): VerticalLayout {
+                    padding-bottom: 14px;
+                    spacing: 12px;
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-
-                        if !root.sync-running: NytraButton {
-                            text: "Sync";
-                            kind: "primary";
-                            enabled: root.has-offline-store && root.can-sync;
-                            clicked => {
-                                root.start-sync();
-                            }
-                        }
-
-                        if root.sync-running: NytraButton {
-                            text: "Stop sync";
-                            clicked => {
-                                root.stop-sync();
-                            }
-                        }
-
-                        NytraButton {
-                            text: root.metadata-refreshing ? "Refreshing…" : "Refresh metadata";
-                            enabled: !root.metadata-refreshing && !root.sync-running;
-                            clicked => {
-                                root.refresh-metadata();
-                            }
-                        }
+                    ProgressLine {
+                        progress: root.storage-fill-ratio;
                     }
 
                     for dl in root.active-downloads: VerticalLayout {
@@ -291,13 +312,12 @@ export component SettingsView inherits Rectangle {
 
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: stretch;
 
                             Text {
                                 horizontal-stretch: 1;
                                 text: dl.title;
-                                color: Theme.text;
-                                font-size: 13px;
+                                color: Theme.muted;
+                                font-size: 12px;
                                 overflow: elide;
                             }
 
@@ -309,281 +329,129 @@ export component SettingsView inherits Rectangle {
                             }
                         }
 
-                        Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.control;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * Math.clamp(dl.progress, 0.0, 1.0);
-                                height: parent.height;
-                                background: Theme.accent;
-                            }
+                        ProgressLine {
+                            height: 2px;
+                            progress: dl.progress;
                         }
                     }
+                }
 
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.border;
-                    }
+                SettingRow {
+                    label: "Sync automatically";
+                    note: root.auto-sync-note;
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: stretch;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 2px;
-
-                            Text {
-                                text: "Sync automatically";
-                                color: Theme.text;
-                                font-size: 14px;
-                            }
-
-                            if root.auto-sync-note != "": Text {
-                                text: root.auto-sync-note;
-                                color: Theme.muted;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            ToggleSwitch {
-                                checked <=> root.auto-sync;
-                                enabled: !root.config-read-only;
-                                toggled(on) => {
-                                    root.set-auto-sync(on);
-                                }
-                            }
+                    ToggleSwitch {
+                        checked <=> root.auto-sync;
+                        enabled: !root.config-read-only;
+                        toggled(on) => {
+                            root.set-auto-sync(on);
                         }
                     }
+                }
 
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.border;
+                SettingRow {
+                    label: "Download quality";
+                    note: root.quality-note;
+
+                    SegmentedControl {
+                        options: ["96 kbps", "128 kbps", "192 kbps"];
+                        selected: root.kbps-index;
+                        enabled: !root.config-read-only;
+                        chosen(i) => {
+                            root.set-kbps(i);
+                        }
                     }
+                }
 
-                    Text {
-                        text: "Download quality (Opus)";
-                        color: Theme.text;
+                SettingRow {
+                    label: "Library details";
+                    note: "Checks the server for new and changed music";
+
+                    NytraButton {
+                        text: root.metadata-refreshing ? "Refreshing…" : "Refresh";
                         font-size: 14px;
-                        font-weight: 500;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: stretch;
-
-                        for q[idx] in [
-                            { rate: "96 kbps", note: "Smallest" },
-                            { rate: "128 kbps", note: "Default" },
-                            { rate: "192 kbps", note: "Closest to the original" },
-                        ]: Rectangle {
-                            horizontal-stretch: 1;
-                            height: 68px;
-                            border-radius: Theme.r-control;
-                            background: root.kbps-index == idx ? Theme.on : (q-ta.has-hover && !root.config-read-only ? Theme.surface-hover : Theme.surface);
-                            border-width: root.kbps-index == idx ? 1.5px : 1px;
-                            border-color: root.kbps-index == idx ? Theme.on-border : Theme.hairline;
-                            opacity: root.config-read-only ? 0.65 : 1.0;
-
-                            q-ta := TouchArea {
-                                enabled: !root.config-read-only;
-                                mouse-cursor: !root.config-read-only ? pointer : default;
-                                clicked => {
-                                    root.set-kbps(idx);
-                                }
-                            }
-
-                            VerticalLayout {
-                                padding: 10px;
-                                alignment: center;
-                                spacing: 2px;
-
-                                Text {
-                                    text: q.rate;
-                                    color: Theme.text;
-                                    font-size: 14px;
-                                    font-weight: 600;
-                                }
-
-                                if idx < root.kbps-sizes.length && root.kbps-sizes[idx] != "": Text {
-                                    text: root.kbps-sizes[idx];
-                                    color: Theme.text;
-                                    font-size: 12px;
-                                }
-
-                                Text {
-                                    text: q.note;
-                                    color: Theme.muted;
-                                    font-size: 11px;
-                                }
-                            }
+                        enabled: !root.metadata-refreshing && !root.sync-running;
+                        clicked => {
+                            root.refresh-metadata();
                         }
                     }
                 }
 
-                // Storage Card
-                SettingsCard {
-                    heading: "Storage";
+                SettingRow {
+                    label: root.confirm-remove-downloads ? "Remove all downloads?" : "Downloads";
+                    note: root.storage-label;
 
-                    HorizontalLayout {
-                        alignment: stretch;
-                        spacing: 8px;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.downloaded-label;
-                            color: Theme.text;
-                            font-size: 13px;
-                        }
-
-                        if root.library-label != "": Text {
-                            horizontal-stretch: 0;
-                            text: root.library-label;
-                            color: Theme.muted;
-                            font-size: 13px;
+                    if !root.confirm-remove-downloads: NytraButton {
+                        text: "Remove…";
+                        font-size: 14px;
+                        enabled: root.has-downloads && !root.sync-running;
+                        clicked => {
+                            root.request-remove-downloads();
                         }
                     }
 
-                    Rectangle {
-                        height: 8px;
-                        border-radius: 4px;
-                        background: Theme.control;
-                        clip: true;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width * Math.clamp(root.storage-fill-ratio, 0.0, 1.0);
-                            height: parent.height;
-                            background: Theme.accent;
+                    if root.confirm-remove-downloads: NytraButton {
+                        text: "Cancel";
+                        font-size: 14px;
+                        clicked => {
+                            root.cancel-remove-downloads();
                         }
                     }
 
-                    if root.disk-free-label != "" || root.cover-cache-label != "": HorizontalLayout {
-                        spacing: 12px;
-                        alignment: stretch;
-
-                        if root.disk-free-label != "": Text {
-                            horizontal-stretch: 1;
-                            text: root.disk-free-label;
-                            color: Theme.muted;
-                            font-size: 12px;
-                        }
-
-                        if root.cover-cache-label != "": Text {
-                            horizontal-stretch: 0;
-                            text: root.cover-cache-label;
-                            color: Theme.muted;
-                            font-size: 12px;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-
-                        if !root.confirm-remove-downloads: NytraButton {
-                            text: "Remove downloads";
-                            enabled: root.has-downloads && !root.sync-running;
-                            clicked => {
-                                root.request-remove-downloads();
-                            }
-                        }
-
-                        if root.confirm-remove-downloads: HorizontalLayout {
-                            spacing: 8px;
-
-                            NytraButton {
-                                text: "Confirm remove downloads";
-                                kind: "danger";
-                                clicked => {
-                                    root.confirm-remove-downloads-now();
-                                }
-                            }
-
-                            NytraButton {
-                                text: "Cancel";
-                                clicked => {
-                                    root.cancel-remove-downloads();
-                                }
-                            }
-                        }
-
-                        NytraButton {
-                            text: "Clear cover cache";
-                            clicked => {
-                                root.clear-cover-cache();
-                            }
+                    if root.confirm-remove-downloads: NytraButton {
+                        text: "Remove";
+                        font-size: 14px;
+                        kind: "danger";
+                        clicked => {
+                            root.confirm-remove-downloads-now();
                         }
                     }
                 }
 
-                // Account Card
-                SettingsCard {
-                    heading: "Account";
+                SettingRow {
+                    label: "Cover cache";
+                    note: root.cover-cache-label;
 
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: stretch;
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 2px;
-
-                            Text {
-                                text: root.username != "" ? root.username : "Signed in";
-                                color: Theme.text;
-                                font-size: 15px;
-                                font-weight: 500;
-                            }
-
-                            if root.server-url != "": Text {
-                                text: root.server-url;
-                                color: Theme.muted;
-                                font-size: 13px;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            NytraButton {
-                                text: "Sign out";
-                                kind: "danger";
-                                clicked => {
-                                    root.sign-out();
-                                }
-                            }
-                        }
-                    }
-
-                    if root.favourites-waiting > 0: HorizontalLayout {
-                        spacing: 10px;
-                        alignment: stretch;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.favourites-waiting + " favourite changes waiting to send.";
-                            color: Theme.muted;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                        }
-
-                        NytraButton {
-                            text: "Retry now";
-                            clicked => {
-                                root.retry-favourites-sync();
-                            }
+                    NytraButton {
+                        text: "Clear";
+                        font-size: 14px;
+                        clicked => {
+                            root.clear-cover-cache();
                         }
                     }
                 }
+            }
+
+            SettingsSection {
+                heading: "Account";
+
+                SettingRow {
+                    first: true;
+                    label: root.username != "" ? root.username : "Signed in";
+                    note: root.server-url;
+
+                    NytraButton {
+                        text: "Sign out";
+                        font-size: 14px;
+                        clicked => {
+                            root.sign-out();
+                        }
+                    }
+                }
+
+                if root.favourites-waiting > 0: SettingRow {
+                    label: "Favourites not sent yet";
+                    note: root.favourites-waiting == 1 ? "1 change waiting for the server" : root.favourites-waiting + " changes waiting for the server";
+
+                    NytraButton {
+                        text: "Retry";
+                        font-size: 14px;
+                        clicked => {
+                            root.retry-favourites-sync();
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -45,14 +45,24 @@ fn formats_sizes() {
 }
 
 #[test]
-fn labels_the_storage_meter() {
-    assert_eq!(downloaded_label(None), "…");
-    assert_eq!(downloaded_label(Some(0)), "Nothing downloaded yet");
-    assert_eq!(downloaded_label(Some(15_000_000)), "15 MB downloaded");
-    assert_eq!(library_label(None, 128), "");
+fn labels_the_storage_used() {
+    const GB: u64 = 1_000_000_000;
+    let free = Some(600 * GB);
+    assert_eq!(storage_label(None, None, None), "…");
     assert_eq!(
-        library_label(Some(24_467_888_000), 128),
-        "About 24 GB at 128 kbps"
+        storage_label(Some(0), Some(25 * GB), free),
+        "600 GB free on disk"
+    );
+    assert_eq!(storage_label(Some(0), None, None), "Nothing downloaded yet");
+    assert_eq!(
+        storage_label(Some(15 * GB), Some(25 * GB), free),
+        "15 GB of about 25 GB · 600 GB free on disk"
+    );
+    // All of it is here, or the whole size is unknown.
+    assert_eq!(storage_label(Some(25 * GB), Some(25 * GB), None), "25 GB");
+    assert_eq!(
+        storage_label(Some(15 * GB), None, free),
+        "15 GB · 600 GB free on disk"
     );
 }
 
@@ -331,13 +341,16 @@ fn describes_a_track_download() {
 }
 
 #[test]
-fn sizes_the_library_at_each_bitrate() {
-    let whole = Some(24_000_000_000);
-    assert_eq!(size_at(whole, 128, 128), whole);
-    assert_eq!(size_at(whole, 128, 96), Some(18_000_000_000));
-    assert_eq!(size_at(whole, 128, 192), Some(36_000_000_000));
-    assert_eq!(size_at(None, 128, 96), None);
-    assert_eq!(quality_note(128), "Default");
+fn describes_the_download_quality() {
+    assert_eq!(quality_note(96, None), "Opus, smallest files");
+    assert_eq!(
+        quality_note(128, Some(24_467_888_000)),
+        "Opus, the default · about 24 GB for everything"
+    );
+}
+
+#[test]
+fn counts_songs() {
     assert_eq!(songs_count(1), "1 song");
     assert_eq!(songs_count(4919), "4,919 songs");
 }
@@ -349,7 +362,7 @@ fn says_what_automatic_sync_does_or_awaits() {
     assert!(note(true, Some(false), None).starts_with("Starts after your first Sync"));
     assert_eq!(
         note(true, Some(true), None),
-        "Downloads new music every 6 hours and when the server is back, while Nytra is open."
+        "Downloads new music every 6 hours and when the server is back, while Nytra is open"
     );
     // Until the downloads are measured, say what it does.
     assert_eq!(note(true, None, None), note(true, Some(true), None));
@@ -363,6 +376,6 @@ fn says_what_automatic_sync_does_or_awaits() {
                 free: 2_000_000_000
             })
         ),
-        "Waiting for room: needs ~3.0 GB, 2.0 GB free."
+        "Waiting for room: needs ~3.0 GB, 2.0 GB free"
     );
 }

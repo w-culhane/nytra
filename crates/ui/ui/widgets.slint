@@ -9,6 +9,7 @@ export component NytraButton inherits Rectangle {
     in property <bool> has-icon: false;
     // A default button used as a filter: tinted while the filter is on.
     in property <bool> checked: false;
+    in property <length> font-size: 15px;
     callback clicked();
 
     height: Theme.control-h;
@@ -45,7 +46,7 @@ export component NytraButton inherits Rectangle {
         }
         Text {
             text: root.text;
-            font-size: 15px;
+            font-size: root.font-size;
             color: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : Theme.text;
             vertical-alignment: center;
             horizontal-alignment: center;
@@ -206,6 +207,49 @@ export component ToggleSwitch inherits Rectangle {
         y: 3px;
         border-radius: 8px;
         background: #ffffff;
+    }
+}
+
+// One choice out of a few, side by side in a shared track.
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <bool> enabled: true;
+    callback chosen(int);
+
+    height: Theme.control-h;
+    border-radius: Theme.r-control;
+    background: Theme.surface;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for option[i] in root.options: Rectangle {
+            border-radius: Theme.r-inner;
+            background: root.selected == i ? Theme.accent : segment-ta.has-hover && root.enabled ? Theme.hover : transparent;
+
+            segment-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    root.chosen(i);
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: option;
+                    color: root.selected == i ? Theme.on-accent : Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
     }
 }
 
@@ -495,6 +539,8 @@ export component NytraSlider inherits Rectangle {
     in-out property <float> value: 0.0;
     in property <float> minimum: 0.0;
     in property <float> maximum: 1.0;
+    // The value the track fills from, either way: the start, unless set.
+    in property <float> origin: root.minimum;
     in property <bool> enabled: true;
     in property <color> fill-color: Theme.accent;
     in property <color> track-color: Theme.control;
@@ -508,6 +554,7 @@ export component NytraSlider inherits Rectangle {
 
     property <float> span: Math.max(0.0001, root.maximum - root.minimum);
     property <float> ratio: Math.clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+    property <float> origin-ratio: Math.clamp((root.origin - root.minimum) / root.span, 0.0, 1.0);
 
     // Track
     Rectangle {
@@ -519,13 +566,23 @@ export component NytraSlider inherits Rectangle {
         background: root.track-color;
 
         Rectangle {
-            x: 0px;
+            x: parent.width * Math.min(root.ratio, root.origin-ratio);
             y: 0px;
-            width: parent.width * root.ratio;
+            width: parent.width * Math.abs(root.ratio - root.origin-ratio);
             height: parent.height;
             border-radius: 2px;
             background: root.fill-color;
         }
+    }
+
+    // Marks an origin inside the track.
+    if root.origin > root.minimum: Rectangle {
+        x: root.width * root.origin-ratio - 1px;
+        y: (root.height - 10px) / 2;
+        width: 2px;
+        height: 10px;
+        border-radius: 1px;
+        background: Theme.muted;
     }
 
     // Thumb (visible when enabled and hovered or pressed)

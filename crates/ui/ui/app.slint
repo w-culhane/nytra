@@ -252,11 +252,9 @@ export component MainWindow inherits Window {
     in property <string> settings-auto-sync-note: "";
     in property <[ActiveDownloadData]> settings-active-downloads;
     in property <int> settings-kbps-index: 1;
-    in property <[string]> settings-kbps-sizes;
-    in property <string> settings-downloaded-label: "…";
-    in property <string> settings-library-label: "";
+    in property <string> settings-quality-note: "";
+    in property <string> settings-storage-label: "…";
     in property <float> settings-storage-fill-ratio: 0.0;
-    in property <string> settings-disk-free-label: "";
     in property <string> settings-cover-cache-label: "";
     in property <bool> settings-confirm-remove-downloads: false;
     in property <bool> settings-has-downloads: false;
@@ -829,11 +827,9 @@ export component MainWindow inherits Window {
                         auto-sync-note: root.settings-auto-sync-note;
                         active-downloads: root.settings-active-downloads;
                         kbps-index: root.settings-kbps-index;
-                        kbps-sizes: root.settings-kbps-sizes;
-                        downloaded-label: root.settings-downloaded-label;
-                        library-label: root.settings-library-label;
+                        quality-note: root.settings-quality-note;
+                        storage-label: root.settings-storage-label;
                         storage-fill-ratio: root.settings-storage-fill-ratio;
-                        disk-free-label: root.settings-disk-free-label;
                         cover-cache-label: root.settings-cover-cache-label;
                         confirm-remove-downloads: root.settings-confirm-remove-downloads;
                         has-downloads: root.settings-has-downloads;

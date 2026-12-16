@@ -12,21 +12,21 @@ use crate::views::count;
 /// `started`: whether anything is downloaded (unknown until measured).
 pub(crate) fn auto_sync_note(on: bool, started: Option<bool>, held: Option<&Held>) -> String {
     if !on {
-        "Off: new music downloads only when you press Sync.".to_owned()
+        "Off: new music downloads only when you press Sync".to_owned()
     } else if started == Some(false) {
-        "Starts after your first Sync, and stops if you remove the downloads.".to_owned()
+        "Starts after your first Sync, and stops if you remove the downloads".to_owned()
     } else {
         match held {
             Some(Held::Metered) => {
-                "Waiting: the connection is metered. Sync still downloads.".to_owned()
+                "Waiting: the connection is metered. Sync still downloads".to_owned()
             }
             Some(Held::Space { needed, free }) => format!(
-                "Waiting for room: needs ~{}, {} free.",
+                "Waiting for room: needs ~{}, {} free",
                 fmt_bytes(*needed),
                 fmt_bytes(*free)
             ),
             None => format!(
-                "Downloads new music every {} hours and when the server is back, while Nytra is open.",
+                "Downloads new music every {} hours and when the server is back, while Nytra is open",
                 offline::AUTO_SYNC_EVERY.as_secs() / 3600
             ),
         }
@@ -42,21 +42,18 @@ pub(crate) fn songs_count(n: usize) -> String {
     }
 }
 
-/// What sets a bitrate apart, under its size.
-#[cfg(test)]
-pub(crate) fn quality_note(kbps: u32) -> &'static str {
-    match kbps {
-        0..=96 => "Smallest",
-        97..=128 => "Default",
-        _ => "Closest to the original",
+/// Under the download quality: what sets the chosen bitrate apart, and the
+/// size of the `whole` library at it, once known.
+pub(crate) fn quality_note(kbps: u32, whole: Option<u64>) -> String {
+    let note = match kbps {
+        0..=96 => "Opus, smallest files",
+        97..=128 => "Opus, the default",
+        _ => "Opus, closest to the original",
+    };
+    match whole {
+        Some(bytes) => format!("{note} · about {} for everything", fmt_bytes(bytes)),
+        None => note.into(),
     }
-}
-
-/// The whole library's size at `kbps`, from its size at `current`. Songs
-/// kept as they are don't scale, so it's rough, but the current choice
-/// matches the size shown above it.
-pub(crate) fn size_at(whole: Option<u64>, current: u32, kbps: u32) -> Option<u64> {
-    whole.map(|w| w * u64::from(kbps) / u64::from(current.max(1)))
 }
 
 // ---- What's syncing --------------------------------------------------------
@@ -250,21 +247,25 @@ pub(crate) fn library_size(
     }
 }
 
-/// The meter's left end: how much is on disk.
-pub(crate) fn downloaded_label(local: Option<u64>) -> String {
-    match local {
-        None => "…".into(),
-        Some(0) => "Nothing downloaded yet".into(),
-        Some(bytes) => format!("{} downloaded", fmt_bytes(bytes)),
+/// Under Downloads: how much is on disk, out of what the whole library will
+/// take while some is missing, and the room left.
+pub(crate) fn storage_label(local: Option<u64>, whole: Option<u64>, free: Option<u64>) -> String {
+    let used = match (local, whole) {
+        (None, _) => Some("…".into()),
+        (Some(0), _) => None,
+        (Some(local), Some(whole)) if local < whole => Some(format!(
+            "{} of about {}",
+            fmt_bytes(local),
+            fmt_bytes(whole)
+        )),
+        (Some(local), _) => Some(fmt_bytes(local)),
+    };
+    let free = free.map(|b| format!("{} free on disk", fmt_bytes(b)));
+    match (used, free) {
+        (Some(used), Some(free)) => format!("{used} · {free}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "Nothing downloaded yet".into(),
     }
-}
-
-/// The meter's right end: the whole library's (estimated) size, and at
-/// which download quality, as the quality cards show it.
-pub(crate) fn library_label(synced: Option<u64>, kbps: u32) -> String {
-    synced.map_or_else(String::new, |bytes| {
-        format!("About {} at {kbps} kbps", fmt_bytes(bytes))
-    })
 }
 
 /// On disk: during downloads from the bytes the sync reports (no disk walk).
