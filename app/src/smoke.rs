@@ -17,7 +17,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{EventLoopProxy, Platform, PlatformError, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel};
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, Sort};
 use crate::controller::Controller;
 use crate::state::Shared;
 use crate::{MainWindow, keys_ui};
@@ -269,6 +269,7 @@ pub fn run(
         return run_perf_benchmarks(app, shared, ctrl, &mut session);
     }
 
+    check_sort_dropdown(shared, &mut session)?;
     check_card_raises(shared, &mut session)?;
     check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
     check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
@@ -450,6 +451,47 @@ fn check_hover_survives_enqueue(
         return Err("adding a track to the queue dropped its row's hover".into());
     }
     println!("smoke: a row keeps its hover through a click on it");
+    Ok(())
+}
+
+/// The sort order picker: clicking it opens its list, and clicking an
+/// option there sorts by it. Closing the list destroys the option, so a
+/// handler that closed it first lost the choice.
+fn check_sort_dropdown(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result<(), String> {
+    use slint::LogicalPosition as Pos;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    // In the smoke window's toolbar: the picker, and its list's second
+    // option (Artist) below it.
+    const PICKER: Pos = Pos::new(590.0, 28.0);
+    const SECOND: Pos = Pos::new(590.0, 96.0);
+
+    let window = Rc::clone(&session.window);
+    let click = |session: &mut SmokeSession, position: Pos| {
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        session.pump_once(shared);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        session.pump_once(shared);
+    };
+    let original = shared.library().order.by;
+    if original != Sort::Name {
+        return Err(format!("sort picker check: starts sorted by {original:?}"));
+    }
+    click(session, PICKER);
+    session.settle(shared, Duration::from_millis(100));
+    session.snapshot(shared, "02-sort-open")?;
+    click(session, SECOND);
+    session.settle(shared, Duration::from_millis(100));
+    let picked = shared.library().order.by;
+    // Back to the original order for the checks after this one.
+    shared.update_library(|lib| lib.order.by = original);
+    session.settle(shared, Duration::from_millis(100));
+    if picked != Sort::Artist {
+        return Err(format!("sort picker check: picking Artist left {picked:?}"));
+    }
+    println!("smoke: the sort picker sorts by the option clicked");
     Ok(())
 }
 

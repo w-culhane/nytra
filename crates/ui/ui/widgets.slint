@@ -464,11 +464,14 @@ export component Dropdown inherits Rectangle {
                     item-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            popup.close();
+                            // Chosen before the popup closes: closing it
+                            // destroys this item, and the rest of the handler
+                            // with it.
                             if idx != root.selected {
                                 root.selected = idx;
                                 root.selected-changed(idx);
                             }
+                            popup.close();
                         }
                     }
 

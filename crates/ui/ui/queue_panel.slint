@@ -318,8 +318,8 @@ export component QueuePanel inherits Rectangle {
                                     enabled: slot.can-switch;
                                     mouse-cursor: slot.can-switch ? pointer : default;
                                     clicked => {
-                                        queue-menu.close();
                                         root.select-slot(slot.id);
+                                        queue-menu.close();
                                     }
                                 }
 
@@ -359,8 +359,8 @@ export component QueuePanel inherits Rectangle {
                                         del-slot-ta := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => {
-                                                queue-menu.close();
                                                 root.remove-slot(slot.id);
+                                                queue-menu.close();
                                             }
                                         }
 
