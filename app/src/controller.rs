@@ -170,6 +170,7 @@ impl Controller {
 
         Self::bind_window_actions(app, &shared);
         Self::bind_callbacks(app, &ctrl);
+        Self::bind_cover_sizes(app, &ctrl);
 
         let weak_ctrl = Rc::downgrade(&ctrl);
         crate::state::set_ui_wake(move |bits| {
@@ -212,6 +213,38 @@ impl Controller {
         });
 
         ctrl
+    }
+
+    /// Keeps covers decoded at the size they're drawn (see `covers::Shown`):
+    /// once a view's cover size or the window's scale crosses a step, the
+    /// views showing covers sync again and ask for them at the new size.
+    fn bind_cover_sizes(app: &MainWindow, ctrl: &Rc<RefCell<Self>>) {
+        let weak = app.as_weak();
+        let c = Rc::downgrade(ctrl);
+        app.global::<crate::CoverSizes>().on_resized(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let sizes = app.global::<crate::CoverSizes>();
+            let changed = crate::covers::set_shown_sizes(crate::covers::ShownSizes {
+                scale: app.window().scale_factor(),
+                grid: sizes.get_grid(),
+                album_page: sizes.get_album_page(),
+                now_playing: sizes.get_now_playing(),
+            });
+            if !changed {
+                return;
+            }
+            // After the Slint change that called this has settled, outside
+            // any borrow of the controller.
+            let c = c.clone();
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                let Some(ctrl) = c.upgrade() else { return };
+                let ctrl = ctrl.borrow();
+                if !ctrl.now_playing_open {
+                    ctrl.sync_current_library_view();
+                }
+                ctrl.shared.notify(dirty::COVERS);
+            });
+        });
     }
 
     fn bind_window_actions(app: &MainWindow, shared: &Arc<Shared>) {

@@ -12,7 +12,7 @@ use player::{Command, EntryId, PlaybackState, Queue, Repeat};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use crate::artist;
-use crate::covers::CoverCache;
+use crate::covers::{CoverCache, Shown};
 use crate::library_ui::credit_parts_to_slint;
 use crate::offline::{load_album, load_playlist_by_id};
 use crate::perf;
@@ -100,6 +100,7 @@ impl Model for QueueTrackModel {
             song.cover_art.as_deref(),
             96,
             song.album_id.as_deref(),
+            Shown::Px(36.0),
         );
         if cover_opt.is_none() && song.cover_art.as_deref().is_some_and(|s| !s.is_empty()) {
             self.pending_cover_rows.borrow_mut().insert(row);
@@ -206,6 +207,7 @@ pub fn sync_player_bar(
                 song.cover_art.as_deref(),
                 128,
                 song.album_id.as_deref(),
+                Shown::Px(52.0),
             )
             .unwrap_or_default();
 

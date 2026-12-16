@@ -1,5 +1,5 @@
 import { ListView } from "scroll.slint";
-import { Theme, Steer } from "theme.slint";
+import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, QueueTrackData, TimelineSegmentData } from "models.slint";
 import { CoverImage, IconButton, LinkLabel, NytraSlider } from "widgets.slint";
@@ -529,6 +529,10 @@ export component NowPlayingOverlay inherits Rectangle {
     property <bool> controls-top: false;
     init => {
         root.controls-top = root.wants-controls-top;
+        CoverSizes.set-now-playing(root.art-size);
+    }
+    changed art-size => {
+        CoverSizes.set-now-playing(self.art-size);
     }
     changed wants-controls-top => {
         if !root.controls-held {

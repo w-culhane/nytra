@@ -12,7 +12,7 @@ use subsonic::{Client, PlaylistUpdate, PlaylistWithSongs, Song};
 
 use crate::artist;
 use crate::controller::post_to_ui;
-use crate::covers::CoverCache;
+use crate::covers::{CoverCache, Shown};
 use crate::library_ui::{PageStatus, credit_parts_to_slint, local_files_for_songs};
 use crate::offline;
 use crate::playlists::{self, PlaylistDialog, PlaylistId};
@@ -107,6 +107,7 @@ impl Model for PlaylistTrackModel {
             song.cover_art.as_deref(),
             96,
             song.album_id.as_deref(),
+            Shown::Px(34.0),
         );
         if cover_opt.is_none() && song.cover_art.as_deref().is_some_and(|s| !s.is_empty()) {
             self.pending_cover_rows.borrow_mut().insert(row);
@@ -241,7 +242,7 @@ pub fn sync_playlists_view(
 
     for pl in playlists::filter_and_sort(&list, query) {
         let cover = covers
-            .get_or_load(shared, pl.cover_art.as_deref(), 128, None)
+            .get_or_load(shared, pl.cover_art.as_deref(), 128, None, Shown::Px(24.0))
             .unwrap_or_default();
         let n = pl.song_count;
         let track_word = if n == 1 { "track" } else { "tracks" };
@@ -327,7 +328,13 @@ pub fn sync_playlist_detail_view(
                 pl.cover_art
                     .as_deref()
                     .and_then(|c| {
-                        covers.get_or_load(shared, Some(c), library::PINNED_COVER_SIZE, None)
+                        covers.get_or_load(
+                            shared,
+                            Some(c),
+                            library::PINNED_COVER_SIZE,
+                            None,
+                            Shown::Px(72.0),
+                        )
                     })
                     .or_else(|| {
                         entries.first().and_then(|s| {
@@ -336,6 +343,7 @@ pub fn sync_playlist_detail_view(
                                 s.cover_art.as_deref(),
                                 library::PINNED_COVER_SIZE,
                                 s.album_id.as_deref(),
+                                Shown::Px(72.0),
                             )
                         })
                     })

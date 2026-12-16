@@ -13,7 +13,7 @@ use subsonic::{Album, AlbumWithSongs, Client, Song};
 
 use crate::artist::{self, CreditPart, Filter, Group};
 use crate::catalog::{self, Catalog};
-use crate::covers::CoverCache;
+use crate::covers::{CoverCache, Shown};
 use crate::offline::{self, ArtistPageData, Offline};
 use crate::state::{Popup, Shared};
 use crate::{
@@ -78,6 +78,7 @@ pub fn album_card_data(
         album.cover_art.as_deref(),
         cover_size,
         Some(&album.id),
+        Shown::Grid,
     );
     let missing_cover =
         album.cover_art.as_deref().is_some_and(|s| !s.is_empty()) && cover_opt.is_none();
@@ -575,7 +576,13 @@ pub fn sync_album_view(
             app.set_album_genres(ModelRc::new(VecModel::from(genres)));
 
             let cover = covers
-                .get_or_load(shared, a.cover_art.as_deref(), 600, Some(&a.id))
+                .get_or_load(
+                    shared,
+                    a.cover_art.as_deref(),
+                    600,
+                    Some(&a.id),
+                    Shown::AlbumPage,
+                )
                 .unwrap_or_default();
             app.set_album_cover(cover);
 
@@ -713,7 +720,9 @@ pub fn sync_artist_view(
                     .first()
                     .and_then(|a| a.cover_art.as_deref())
             });
-            if let Some(avatar) = covers.get_or_load(shared, fallback_cover, 256, None) {
+            if let Some(avatar) =
+                covers.get_or_load(shared, fallback_cover, 256, None, Shown::Px(120.0))
+            {
                 app.set_artist_avatar(avatar);
                 app.set_artist_has_avatar(true);
             } else {
@@ -774,6 +783,7 @@ pub fn sync_artist_view(
                                 item.album.cover_art.as_deref(),
                                 128,
                                 Some(&item.album.id),
+                                Shown::Px(38.0),
                             )
                             .unwrap_or_default();
                         let downloaded = loaded

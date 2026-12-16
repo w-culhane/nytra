@@ -1,5 +1,5 @@
 import { ListView } from "scroll.slint";
-import { Theme, Steer } from "theme.slint";
+import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumRowData, ArtistSectionData, ArtistTabData, TrackRowData } from "models.slint";
 import { CoverImage, NytraButton, IconButton, LinkLabel, RowAction } from "widgets.slint";
@@ -231,12 +231,19 @@ export component ArtistView inherits Rectangle {
 
     background: transparent;
 
+    // A card's cover: the card (see `card-w` below) less its padding.
+    property <length> cover-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns) - 2 * Theme.card-pad;
+    changed cover-w => {
+        CoverSizes.set-grid(self.cover-w);
+    }
+
     changed width => {
         root.viewport-width-changed(root.width);
     }
 
     init => {
         root.viewport-width-changed(root.width);
+        CoverSizes.set-grid(self.cover-w);
     }
 
     if root.status == "loading": Rectangle {

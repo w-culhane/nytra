@@ -151,3 +151,27 @@ export global Steer {
         }
     }
 }
+
+// The sizes covers are drawn at where they follow the window, for Rust to
+// decode them at that size (see `covers::Shown`): Slint scales images on the
+// GPU without mipmaps, and a cover shrunk by more than about half aliases.
+export global CoverSizes {
+    in-out property <length> grid;
+    in-out property <length> album-page;
+    in-out property <length> now-playing;
+    // One of the sizes changed.
+    callback resized();
+
+    public function set-grid(size: length) {
+        root.grid = size;
+        root.resized();
+    }
+    public function set-album-page(size: length) {
+        root.album-page = size;
+        root.resized();
+    }
+    public function set-now-playing(size: length) {
+        root.now-playing = size;
+        root.resized();
+    }
+}

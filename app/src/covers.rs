@@ -67,8 +67,12 @@ thread_local! {
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct CoverKey {
     pub id: String,
+    /// The size fetched from the server (or saved on disk).
     pub size: u32,
     pub album: Option<String>,
+    /// The size it's decoded to, in pixels (see [`shown_px`]); 0 for as
+    /// fetched.
+    pub px: u32,
 }
 
 impl CoverKey {
@@ -77,7 +81,93 @@ impl CoverKey {
             id: id.into(),
             size,
             album,
+            px: 0,
         }
+    }
+}
+
+/// Where a cover is drawn, so it's decoded at the size it's shown.
+///
+/// Slint's GPU renderer samples images without mipmaps: a cover drawn at
+/// less than half its size skips most of its pixels and looks aliased
+/// (jagged, shimmering). Covers are scaled down off the UI thread instead,
+/// to a [`LADDER`] step at least as big as drawn, so the GPU shrinks them by
+/// at most that step's ratio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shown {
+    /// A fixed-size slot, in logical pixels (a row's thumbnail).
+    Px(f32),
+    /// A card of the album grids (Albums, an artist's).
+    Grid,
+    /// The album page's cover.
+    AlbumPage,
+    /// The now playing view's cover.
+    NowPlaying,
+}
+
+/// The logical sizes of the [`Shown`] places that change with the window,
+/// and the window's scale factor. UI thread only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShownSizes {
+    pub scale: f32,
+    pub grid: f32,
+    pub album_page: f32,
+    pub now_playing: f32,
+}
+
+thread_local! {
+    static SHOWN: std::cell::Cell<ShownSizes> = const {
+        std::cell::Cell::new(ShownSizes {
+            scale: 1.0,
+            grid: 0.0,
+            album_page: 0.0,
+            now_playing: 0.0,
+        })
+    };
+}
+
+/// Records where covers are drawn now; returns whether any cover's decoded
+/// size changes, so the views showing covers should sync again.
+pub fn set_shown_sizes(sizes: ShownSizes) -> bool {
+    let old = SHOWN.with(|s| s.replace(sizes));
+    let steps =
+        |z: ShownSizes| [z.grid, z.album_page, z.now_playing].map(|l| shown_px(l * z.scale));
+    steps(old) != steps(sizes)
+}
+
+pub fn shown_sizes() -> ShownSizes {
+    SHOWN.with(std::cell::Cell::get)
+}
+
+/// Decoded sizes, each at most 1.5× the one before: a cover is decoded at the
+/// first one at least as big as it's drawn. Few enough that resizing the
+/// window seldom decodes again.
+const LADDER: [u32; 13] = [
+    32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048,
+];
+
+/// The pixel size to decode a cover drawn `px` physical pixels wide at: 0
+/// (as fetched) when unknown or past the ladder.
+fn shown_px(px: f32) -> u32 {
+    if px <= 0.0 {
+        return 0;
+    }
+    LADDER
+        .into_iter()
+        .find(|&step| step as f32 >= px.ceil())
+        .unwrap_or(0)
+}
+
+impl Shown {
+    fn px(self) -> u32 {
+        let z = shown_sizes();
+        let logical = match self {
+            Self::Px(l) => l,
+            Self::Grid => z.grid,
+            Self::AlbumPage => z.album_page,
+            Self::NowPlaying => z.now_playing,
+        };
+        shown_px(logical * z.scale)
     }
 }
 
@@ -182,9 +272,13 @@ impl CoverCache {
         id: Option<&str>,
         size: u32,
         album: Option<&str>,
+        shown: Shown,
     ) -> Option<Image> {
         let id = id.filter(|s| !s.is_empty())?;
-        let key = CoverKey::new(id, size, album.map(str::to_owned));
+        let key = CoverKey {
+            px: shown.px(),
+            ..CoverKey::new(id, size, album.map(str::to_owned))
+        };
         let epoch = self.epoch.load(Ordering::Acquire);
 
         // Fast path: UI-thread Slint Image handle cache (O(1), zero copy, zero GPU upload).
@@ -357,28 +451,49 @@ impl CoverCache {
             Some(on_upgraded),
         )
         .await?;
-        tokio::task::spawn_blocking(move || decode_cover(&bytes))
+        let px = key.px;
+        tokio::task::spawn_blocking(move || decode_cover(&bytes, px))
             .await
             .ok()
             .flatten()
     }
 }
 
-fn decode_cover(bytes: &[u8]) -> Option<DecodedCover> {
+fn decode_cover(bytes: &[u8], px: u32) -> Option<DecodedCover> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (width, height) = img.dimensions();
     let sample = image::imageops::resize(
         &img,
         SAMPLE_SIZE,
         SAMPLE_SIZE,
         image::imageops::FilterType::Triangle,
     );
+    let img = fit_shown(img, px);
+    let (width, height) = img.dimensions();
     let raw = img.into_raw();
     let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, width, height);
     Some(DecodedCover {
         buffer,
         sample: Arc::new(sample),
     })
+}
+
+/// `img` scaled down so its shorter side is `px` (covers fill their slot,
+/// cropped to it), keeping its shape; as it is if already that small, or for
+/// `px` 0. Catmull-Rom keeps it sharp without aliasing.
+fn fit_shown(img: RgbaImage, px: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let short = w.min(h);
+    if px == 0 || short <= px {
+        return img;
+    }
+    let scale = px as f64 / short as f64;
+    let fit = |n: u32| ((n as f64 * scale).round() as u32).max(1);
+    image::imageops::resize(
+        &img,
+        fit(w),
+        fit(h),
+        image::imageops::FilterType::CatmullRom,
+    )
 }
 
 fn saturate_rgb([r, g, b]: [f32; 3], s: f32) -> [f32; 3] {
@@ -589,6 +704,48 @@ fn compute_wash_from_sample(sample: &RgbaImage, dark: bool) -> WashResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_decode_at_the_ladder_step_covering_their_slot() {
+        assert_eq!(shown_px(0.0), 0);
+        assert_eq!(shown_px(36.0), 48);
+        assert_eq!(shown_px(48.0), 48);
+        assert_eq!(shown_px(48.2), 64);
+        assert_eq!(shown_px(186.0), 192);
+        assert_eq!(shown_px(3000.0), 0, "past the ladder: as fetched");
+        for pair in LADDER.windows(2) {
+            assert!(pair[1] as f32 <= pair[0] as f32 * 1.5, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn fitting_shrinks_the_short_side_and_keeps_the_shape() {
+        let wide = RgbaImage::new(600, 400);
+        assert_eq!(fit_shown(wide.clone(), 192).dimensions(), (288, 192));
+        assert_eq!(fit_shown(wide.clone(), 0).dimensions(), (600, 400));
+        assert_eq!(
+            fit_shown(wide, 512).dimensions(),
+            (600, 400),
+            "never scaled up"
+        );
+    }
+
+    #[test]
+    fn only_a_step_change_asks_the_views_to_sync() {
+        let at = |grid| ShownSizes {
+            scale: 1.0,
+            grid,
+            album_page: 300.0,
+            now_playing: 500.0,
+        };
+        set_shown_sizes(at(180.0));
+        assert!(!set_shown_sizes(at(186.0)), "same step: 192");
+        assert!(set_shown_sizes(at(200.0)), "next step: 256");
+        assert!(set_shown_sizes(ShownSizes {
+            scale: 2.0,
+            ..at(200.0)
+        }));
+    }
 
     #[test]
     fn wash_maintains_contrast_on_bright_cover() {

@@ -1,5 +1,5 @@
 import { ListView } from "scroll.slint";
-import { Theme, Steer } from "theme.slint";
+import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumCardData, AlbumRowData } from "models.slint";
 import { CoverImage, NytraButton, LinkLabel } from "widgets.slint";
@@ -294,12 +294,19 @@ export component AlbumsView inherits Rectangle {
     background: transparent;
 
     // Report viewport width changes so Rust keeps columns matched to 182px min cards.
+    // A card's cover: the card (see `card-w` below) less its padding.
+    property <length> cover-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns) - 2 * Theme.card-pad;
+    changed cover-w => {
+        CoverSizes.set-grid(self.cover-w);
+    }
+
     changed width => {
         root.viewport-width-changed(root.width);
     }
 
     init => {
         root.viewport-width-changed(root.width);
+        CoverSizes.set-grid(self.cover-w);
     }
 
     if root.status == "loading": Rectangle {
