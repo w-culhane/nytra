@@ -12,6 +12,7 @@ fn usage(songs: usize, offline: usize) -> Usage {
         remaining: 6_000_000_000,
         last_file_sync: Some(1_000),
         metadata_synced: true,
+        covers_missing: 0,
     }
 }
 
@@ -187,6 +188,19 @@ fn status_when_idle() {
     assert_eq!(
         status_line(None, None, Some(&usage(10, 10)), &none),
         "Up to date"
+    );
+    // Not while an album's cover is missing.
+    let no_covers = |n| Usage {
+        covers_missing: n,
+        ..usage(10, 10)
+    };
+    assert_eq!(
+        status_line(None, None, Some(&no_covers(1)), &none),
+        "All songs downloaded · 1 cover missing"
+    );
+    assert_eq!(
+        status_line(None, None, Some(&no_covers(1200)), &none),
+        "All songs downloaded · 1,200 covers missing"
     );
     assert_eq!(
         status_line(None, None, Some(&usage(5784, 120)), &none),

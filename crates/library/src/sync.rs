@@ -208,6 +208,9 @@ pub struct Usage {
     /// Whether a metadata sync has completed: until then `songs` and
     /// `remaining` cover only the albums opened so far.
     pub metadata_synced: bool,
+    /// Album covers not saved yet at every one of [`PINNED_COVER_SIZES`]: the
+    /// library isn't fully offline until they are.
+    pub covers_missing: usize,
 }
 
 /// After a download's connection fails: the first wait before asking whether
@@ -927,11 +930,26 @@ impl Store {
                     estimated_media_bytes(&song, &encoding(&song, kbps), kbps).unwrap_or_default();
             }
         }
+        let mut saved = HashSet::new();
         for entry in std::fs::read_dir(&self.covers)?.flatten() {
             if entry.file_name() != crate::CACHE_TAG_NAME {
                 usage.bytes += entry.metadata().map_or(0, |m| m.len());
+                saved.insert(entry.file_name().to_string_lossy().into_owned());
             }
         }
+        let covers: HashSet<String> = self
+            .albums()?
+            .into_iter()
+            .filter_map(|a| a.cover_art)
+            .collect();
+        usage.covers_missing = covers
+            .iter()
+            .filter(|id| {
+                PINNED_COVER_SIZES
+                    .iter()
+                    .any(|&size| !saved.contains(&Self::cover_name(id, size)))
+            })
+            .count();
         Ok(usage)
     }
 }
@@ -1374,6 +1392,28 @@ mod tests {
         // Three minutes of Opus at 128 kbps.
         assert_eq!(usage.remaining, 180 * 128 * 125);
         assert_eq!(usage.last_file_sync, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn usage_counts_covers_missing_any_pinned_size() {
+        let (store, dir) = temp_store("sync-covers-missing");
+        store
+            .apply_listing(
+                &[],
+                &[album("a", "2024", 1), album("b", "2024", 1)],
+                vec![song("a1", "a", 1, "a1", 60), song("b1", "b", 1, "b1", 60)],
+            )
+            .unwrap();
+        assert_eq!(store.usage(128).unwrap().covers_missing, 2);
+        for size in PINNED_COVER_SIZES {
+            std::fs::write(store.covers.join(Store::cover_name("al-a", size)), b"x").unwrap();
+        }
+        // Only one size of b's: still missing.
+        std::fs::write(store.covers.join(Store::cover_name("al-b", 600)), b"x").unwrap();
+        assert_eq!(store.usage(128).unwrap().covers_missing, 1);
+        std::fs::write(store.covers.join(Store::cover_name("al-b", 1200)), b"x").unwrap();
+        assert_eq!(store.usage(128).unwrap().covers_missing, 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

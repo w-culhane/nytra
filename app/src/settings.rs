@@ -170,7 +170,13 @@ pub(crate) fn status_line(
                 };
             }
             match usage.filter(|u| u.metadata_synced) {
-                Some(u) if u.songs > 0 && u.offline == u.songs => "Up to date".into(),
+                // Not up to date until every album's cover is saved too: a
+                // sync that couldn't save some tries them again next time.
+                Some(u) if u.songs > 0 && u.offline == u.songs => match u.covers_missing {
+                    0 => "Up to date".into(),
+                    1 => "All songs downloaded · 1 cover missing".into(),
+                    n => format!("All songs downloaded · {} covers missing", count(n)),
+                },
                 Some(u) => format!(
                     "{} of {} songs downloaded",
                     count(u.offline),
