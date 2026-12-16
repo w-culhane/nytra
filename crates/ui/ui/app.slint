@@ -52,6 +52,13 @@ export component MainWindow inherits Window {
         Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
     }
 
+    // The window's scale factor (e.g. after moving to another monitor): covers
+    // are decoded for it, so they're decoded again when it changes.
+    property <float> scale: 1px / 1phx;
+    changed scale => {
+        CoverSizes.resized();
+    }
+
     // Auth / session state
     in property <bool> restoring: true;
     in property <bool> signed-in: false;

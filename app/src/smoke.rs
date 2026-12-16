@@ -273,6 +273,7 @@ pub fn run(
     check_card_raises(shared, &mut session)?;
     check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
     check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
+    check_covers_follow_scale(app, shared, &mut session)?;
 
     // Open first album if catalog is non-empty
     let (first_album, second_album) = match shared.catalog() {
@@ -610,6 +611,46 @@ fn check_cursor_starts_in_view(
     ctrl.borrow_mut().selected_album_id = None;
     ctrl.borrow().sync_current_library_view();
     steer.set_keys(false);
+    Ok(())
+}
+
+/// Covers are decoded for the window's scale factor (see `covers::Shown`):
+/// when it changes, as on moving to another monitor, they're decoded for the
+/// new one.
+fn check_covers_follow_scale(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    let set = |session: &mut SmokeSession, scale: f32| {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        // Runs the change handlers and timers without drawing: the smoke
+        // framebuffer is sized for the scale factor the run started at.
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            for task in session.queue.drain() {
+                task();
+            }
+            shared.drain_notifications();
+            session.queue.wait_for_events(Duration::from_millis(10));
+        }
+    };
+    let before = crate::covers::shown_sizes().scale;
+    set(session, 2.0);
+    let doubled = crate::covers::shown_sizes().scale;
+    set(session, before);
+    let back = crate::covers::shown_sizes().scale;
+    // Back at the run's scale before anything draws again.
+    session.settle(shared, Duration::from_millis(50));
+    if doubled != 2.0 || back != before {
+        return Err(format!(
+            "covers didn't follow the scale factor: {before} -> {doubled} -> {back}"
+        ));
+    }
+    println!("smoke: covers follow the window's scale factor");
     Ok(())
 }
 
