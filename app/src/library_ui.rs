@@ -184,6 +184,11 @@ impl AlbumGridModel {
         }
     }
 
+    /// Whether a row on screen still waits on a cover (for the smoke run).
+    pub fn waiting_on_covers(&self) -> bool {
+        !self.pending_cover_rows.borrow().is_empty()
+    }
+
     pub fn notify_loaded_covers(&self) {
         let rows: Vec<usize> = self.pending_cover_rows.borrow_mut().drain().collect();
         self.refresh_shown(rows);

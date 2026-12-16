@@ -681,6 +681,60 @@ fn run_perf_benchmarks(
     ctrl: &Rc<RefCell<Controller>>,
     session: &mut SmokeSession,
 ) -> Result<(), String> {
+    // 0. Jump the album grid a screen at a time, as paging its scrollbar
+    //    does: each jump builds a screenful of fresh cards.
+    let grid_rows = slint::Model::row_count(&app.get_album_rows()) as i32;
+    if grid_rows > 0 {
+        let steer = app.global::<crate::Steer>();
+        let mut jump_ms = Vec::new();
+        for i in 1..=20 {
+            let row = (i * 4) % grid_rows;
+            let t0 = Instant::now();
+            steer.set_reveal_list("main".into());
+            steer.set_reveal_row(row);
+            steer.set_anchor(false);
+            steer.set_reveal_tick(steer.get_reveal_tick().wrapping_add(1));
+            session.pump_once(shared);
+            jump_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        summarize_ms("album grid jump + render", &mut jump_ms);
+        session.snapshot(shared, "perf-grid-jump")?;
+
+        // Hold-to-page through rows not seen yet (a jump every 60 ms, as a
+        // held scrollbar track pages), then time the landing screen's covers
+        // and the worst frame while they stream in.
+        let t0 = Instant::now();
+        let mut frame_ms = Vec::new();
+        for i in 0..12 {
+            let row = (grid_rows / 3 + i * 5) % grid_rows;
+            steer.set_reveal_row(row);
+            steer.set_reveal_tick(steer.get_reveal_tick().wrapping_add(1));
+            let until = Instant::now() + Duration::from_millis(60);
+            while Instant::now() < until {
+                let f = Instant::now();
+                session.pump_once(shared);
+                frame_ms.push(f.elapsed().as_secs_f64() * 1000.0);
+                session.queue.wait_for_events(Duration::from_millis(5));
+            }
+        }
+        let landed = Instant::now();
+        let grid = Rc::clone(&ctrl.borrow().album_grid);
+        while grid.waiting_on_covers() && landed.elapsed() < Duration::from_secs(30) {
+            let f = Instant::now();
+            session.pump_once(shared);
+            frame_ms.push(f.elapsed().as_secs_f64() * 1000.0);
+            session.queue.wait_for_events(Duration::from_millis(5));
+        }
+        println!(
+            "perf: {:<34} {:6.0} ms after the last jump ({:.0} ms paging)",
+            "album grid covers in after paging",
+            landed.elapsed().as_secs_f64() * 1000.0,
+            (landed - t0).as_secs_f64() * 1000.0,
+        );
+        summarize_ms("album grid frame while paging", &mut frame_ms);
+        session.snapshot(shared, "perf-grid-paged")?;
+    }
+
     // Open Favourites playlist and shuffle all tracks into the queue
     app.invoke_open_playlist("favourites".into());
     session.wait_until(
