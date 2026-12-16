@@ -3453,6 +3453,7 @@ version = "0.1.0"
 dependencies = [
  "async-io",
  "futures-util",
+ "i-slint-core",
  "icu_normalizer",
  "image",
  "library",

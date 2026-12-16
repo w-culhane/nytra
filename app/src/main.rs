@@ -31,6 +31,7 @@ mod state;
 mod timeline;
 mod views;
 mod volume;
+mod wheel;
 
 use std::sync::Arc;
 
@@ -85,6 +86,7 @@ fn main() {
     let app = MainWindow::new().expect("create Slint MainWindow");
     if smoke_session.is_none() {
         let _ = slint::set_xdg_app_id(APP_ID);
+        wheel::install(app.window());
     }
     let ctrl = controller::Controller::init(&app, Arc::clone(&shared));
 

@@ -24,6 +24,9 @@ slint = { version = "1.19", default-features = false, features = [
   "unstable-winit-030",
 ] }
 slint-build = "1.19"
+# Slint internals, for re-dispatching scaled wheel events (app/src/wheel.rs).
+# Pinned to the exact version slint itself uses: a slint bump must bump it too.
+i-slint-core = "=1.19.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }

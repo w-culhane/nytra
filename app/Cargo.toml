@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 slint.workspace = true
+i-slint-core.workspace = true
 # The compiled .slint UI, kept apart so app changes do not recompile it.
 ui.workspace = true
 image.workspace = true
