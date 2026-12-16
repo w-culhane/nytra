@@ -281,7 +281,6 @@ export component PlayerBar inherits Rectangle {
         // Right: Queue toggle first, then mute + volume slider
         HorizontalLayout {
             horizontal-stretch: 1;
-            min-width: 160px;
             alignment: end;
             spacing: 6px;
 
@@ -311,7 +310,8 @@ export component PlayerBar inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
-                width: 92px;
+                // Gives way in a narrow window, so the bar fits the smallest one.
+                width: Math.clamp(root.width - 564px, 52px, 92px);
                 NytraSlider {
                     width: 100%;
                     minimum: 0.0;
