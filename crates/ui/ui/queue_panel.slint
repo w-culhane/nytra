@@ -473,7 +473,7 @@ export component QueuePanel inherits Rectangle {
         if root.tracks.length > 0: Rectangle {
             vertical-stretch: 1;
 
-            ListView {
+            scroll-list := ListView {
                 x: 6px;
                 y: 0px;
                 width: parent.width - 12px;
@@ -488,6 +488,7 @@ export component QueuePanel inherits Rectangle {
             }
 
                 for item[idx] in root.tracks: QueueTrackRow {
+                    width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                     item: item;
                     total-tracks: root.tracks.length;
                     dragging-any: root.dragging;

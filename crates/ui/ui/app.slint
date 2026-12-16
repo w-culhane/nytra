@@ -1,3 +1,4 @@
+import { Palette } from "std-widgets.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
@@ -40,6 +41,16 @@ export component MainWindow inherits Window {
     background: Theme.bg;
     default-font-family: Theme.font-family;
     default-font-size: 15px;
+
+    // The std widgets (the lists' scrollbars) follow the app's look, not
+    // whatever the platform reports.
+    property <bool> dark: Theme.dark;
+    changed dark => {
+        Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
+    }
+    init => {
+        Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
+    }
 
     // Auth / session state
     in property <bool> restoring: true;

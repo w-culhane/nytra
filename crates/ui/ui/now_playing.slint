@@ -947,7 +947,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                     font-weight: 500;
                                 }
 
-                                ListView {
+                                scroll-list := ListView {
                                     vertical-stretch: 1;
 
             // Follow the keyboard's cursor (see `Steer`).
@@ -959,6 +959,7 @@ export component NowPlayingOverlay inherits Rectangle {
             }
 
                                     for item in root.up-next: UpNextRow {
+                                        width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                                         item: item;
                                         jump(id) => {
                                             root.jump-entry(id);

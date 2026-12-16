@@ -430,7 +430,7 @@ export component ArtistView inherits Rectangle {
         }
 
         // Remixed tab track list
-        if root.remixed-active: ListView {
+        if root.remixed-active: scroll-list := ListView {
             vertical-stretch: 1;
 
             // Follow the keyboard's cursor (see `Steer`).
@@ -446,6 +446,7 @@ export component ArtistView inherits Rectangle {
             }
 
             for row in root.remix-tracks: RemixTrackRow {
+                width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                 item: row;
                 offline-mode: root.offline-mode;
                 play-track(i) => {

@@ -595,7 +595,7 @@ export component AlbumView inherits Rectangle {
                 border-radius: Theme.r-panel;
                 clip: true;
 
-                ListView {
+                scroll-list := ListView {
                     x: 12px;
                     y: 12px;
                     width: parent.width - 24px;
@@ -614,6 +614,7 @@ export component AlbumView inherits Rectangle {
             }
 
                     for row in root.tracks: AlbumTrackRow {
+                        width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                         item: row;
                         show-artist: root.show-artist-column;
                         offline-mode: root.offline-mode;

@@ -316,7 +316,7 @@ export component PlaylistsView inherits Rectangle {
             }
         }
 
-        if root.playlists.length > 0: ListView {
+        if root.playlists.length > 0: scroll-list := ListView {
             vertical-stretch: 1;
 
             // Follow the keyboard's cursor (see `Steer`).
@@ -332,6 +332,7 @@ export component PlaylistsView inherits Rectangle {
             }
 
             for item in root.playlists: PlaylistListRow {
+                width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                 item: item;
                 open-playlist(key) => {
                     root.open-playlist(key);
@@ -803,7 +804,7 @@ export component PlaylistView inherits Rectangle {
             }
         }
 
-        if root.tracks.length > 0: ListView {
+        if root.tracks.length > 0: scroll-list := ListView {
             horizontal-stretch: 1;
             height: 100%;
 
@@ -820,6 +821,7 @@ export component PlaylistView inherits Rectangle {
             }
 
             for item[idx] in root.tracks: PlaylistTrackRow {
+                width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                 item: item;
                 can-edit: root.can-edit;
                 offline-mode: root.offline-mode;

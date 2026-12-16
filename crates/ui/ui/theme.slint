@@ -93,6 +93,16 @@ export global Theme {
     // What sits inside a control or a row: a segment, a thumbnail, a key cap.
     out property <length> r-inner: 5px;
     out property <string> font-family: "Noto Sans";
+
+    // The std `ListView` draws its scrollbar over its rows' right edge, in a
+    // track this wide once hovered. A list whose rows end in text (durations,
+    // labels) narrows them by it while it scrolls, so the bar never covers
+    // them: `width: Theme.row-width(list.visible-width, list.content-height,
+    // list.visible-height)` on the repeated row.
+    out property <length> scrollbar: 14px;
+    pure public function row-width(visible-width: length, content-height: length, visible-height: length) -> length {
+        return content-height > visible-height ? visible-width - root.scrollbar : visible-width;
+    }
 }
 
 // Whether the keyboard or the pointer is steering, and where the keyboard's

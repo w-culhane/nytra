@@ -295,10 +295,11 @@ export component ContextMenu inherits Rectangle {
                 }
             }
 
-            ListView {
+            queue-dest-list := ListView {
                 vertical-stretch: 1;
 
                 for dest in root.queue-dests: ContextMenuAction {
+                    width: Theme.row-width(queue-dest-list.visible-width, queue-dest-list.content-height, queue-dest-list.visible-height);
                     label: dest.label;
                     enabled: dest.enabled;
                     triggered => {
@@ -338,10 +339,11 @@ export component ContextMenu inherits Rectangle {
                 }
             }
 
-            ListView {
+            playlist-dest-list := ListView {
                 vertical-stretch: 1;
 
                 for dest in root.playlist-dests: ContextMenuAction {
+                    width: Theme.row-width(playlist-dest-list.visible-width, playlist-dest-list.content-height, playlist-dest-list.visible-height);
                     label: dest.label;
                     enabled: dest.enabled;
                     triggered => {
@@ -748,10 +750,11 @@ export component CommandPalette inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if root.items.length > 0: ListView {
+            if root.items.length > 0: scroll-list := ListView {
                 height: Math.min(340px, root.items.length * 36px);
 
                 for item in root.items: Rectangle {
+                    width: Theme.row-width(scroll-list.visible-width, scroll-list.content-height, scroll-list.visible-height);
                     height: 36px;
                     border-radius: Theme.r-inner;
                     background: item.index == root.selected-index ? Theme.accent : (item-ta.has-hover ? Theme.hover : transparent);
