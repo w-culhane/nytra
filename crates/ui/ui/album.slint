@@ -148,9 +148,12 @@ component AlbumTrackRow inherits Rectangle {
                 }
             }
 
-            // Title + inline guests / remixers
+            // Title + inline guests / remixers. This and the artist column ignore
+            // their text's width, so the columns line up from row to row.
             Rectangle {
                 horizontal-stretch: 2;
+                min-width: 0px;
+                preferred-width: 0px;
                 clip: true;
 
                 HorizontalLayout {
@@ -196,6 +199,8 @@ component AlbumTrackRow inherits Rectangle {
             // Optional artist column (compilations / multi-artist releases)
             if root.show-artist: Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 clip: true;
 
                 if root.item.artist-parts.length > 0: VerticalLayout {
