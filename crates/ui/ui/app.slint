@@ -49,6 +49,16 @@ export component MainWindow inherits Window {
     }
     init => {
         Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light;
+        CoverSizes.set-now-playing(root.np-art);
+    }
+
+    // The size of now playing's cover, known before it opens so that the
+    // cover is decoded by then.
+    property <length> np-art: CoverSizes.now-playing-art(root.width, root.height, true);
+    changed np-art => {
+        if !root.np-open {
+            CoverSizes.set-now-playing(self.np-art);
+        }
     }
 
     // The window's scale factor (e.g. after moving to another monitor): covers
@@ -203,6 +213,22 @@ export component MainWindow inherits Window {
 
     // Now Playing fullscreen overlay state
     in-out property <bool> np-open <=> Layers.now-playing;
+    // Now playing slides and fades in and out: while it leaves it's still
+    // drawn, but the keys are the page's already.
+    out property <float> np-shown: root.np-open ? 1 : 0;
+    animate np-shown {
+        duration: Theme.motion(root.np-open ? 200ms : 150ms);
+        // Ease-out cubic.
+        easing: cubic-bezier(0.215, 0.61, 0.355, 1);
+    }
+    // Set by Rust to end its leaving at once, for a click on the page.
+    in-out property <bool> np-gone: false;
+    changed np-open => {
+        if self.np-open {
+            self.np-gone = false;
+        }
+    }
+    property <bool> np-drawn: (root.np-shown > 0 && !root.np-gone) || root.np-open;
     in property <string> np-track-title: "";
     in property <[CreditPartData]> np-artist-parts;
     in property <string> np-album-title: "";
@@ -1044,7 +1070,9 @@ export component MainWindow inherits Window {
     }
 
     // Fullscreen Now Playing overlay
-    if !root.restoring && root.signed-in && root.np-open: NowPlayingOverlay {
+    if !root.restoring && root.signed-in && root.np-drawn: NowPlayingOverlay {
+        y: 24px * (1 - root.np-shown);
+        opacity: root.np-shown;
         width: 100%;
         height: 100%;
         track-title: root.np-track-title;

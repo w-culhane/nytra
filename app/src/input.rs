@@ -1,5 +1,6 @@
 //! What the window's input needs before Slint gets it: how far a mouse-wheel
-//! notch scrolls, and somewhere for the keys to go ([`rescue_focus`]).
+//! notch scrolls, somewhere for the keys to go ([`rescue_focus`]), and the page
+//! for a click while now playing fades out over it ([`finish_closing`]).
 //!
 //! Slint's winit backend turns each wheel notch (a winit `LineDelta`) into a
 //! fixed 60 logical pixels. That is under two track rows and a fraction of an
@@ -33,6 +34,14 @@ pub fn rescue_focus(app: &crate::MainWindow) {
     }
 }
 
+/// Ends now playing's fade out, so that what the pointer does next reaches the
+/// page beneath it.
+pub fn finish_closing(app: &crate::MainWindow) {
+    if !app.get_np_open() {
+        app.set_np_gone(true);
+    }
+}
+
 /// Scales wheel notches on `window` to [`PX_PER_NOTCH`]. A no-op for a
 /// window not backed by winit (the smoke run's software platform).
 pub fn install(app: &crate::MainWindow) {
@@ -40,8 +49,15 @@ pub fn install(app: &crate::MainWindow) {
     // The filter sees events before Slint does, so it keeps its own copy of
     // the pointer position for the wheel events it dispatches.
     let mut cursor = euclid::point2(0.0, 0.0);
-    app.window()
-        .on_winit_window_event(move |window, event| match event {
+    app.window().on_winit_window_event(move |window, event| {
+        if matches!(
+            event,
+            WinitEvent::MouseInput { .. } | WinitEvent::MouseWheel { .. } | WinitEvent::Touch(_)
+        ) && let Some(app) = weak.upgrade()
+        {
+            finish_closing(&app);
+        }
+        match event {
             WinitEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(window.scale_factor() as f64);
                 cursor = euclid::point2(p.x, p.y);
@@ -73,7 +89,8 @@ pub fn install(app: &crate::MainWindow) {
                 EventResult::PreventDefault
             }
             _ => EventResult::Propagate,
-        });
+        }
+    });
 }
 
 /// The logical pixels a wheel turn of `lines` notches (per axis) scrolls.

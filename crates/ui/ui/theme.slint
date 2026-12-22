@@ -197,6 +197,20 @@ export global CoverSizes {
     // One of the sizes changed.
     callback resized();
 
+    // Now playing's margins, the space between its columns, and the least its
+    // details take: the row of transport buttons.
+    pure public function now-playing-pad(width: length) -> length {
+        return Math.clamp(width * 0.06, 24px, 96px);
+    }
+    pure public function now-playing-gap(width: length) -> length {
+        return Math.clamp(width * 0.05, 24px, 72px);
+    }
+    out property <length> now-playing-details: 380px;
+    // The cover's size there, in a window of this size.
+    pure public function now-playing-art(width: length, height: length, timeline: bool) -> length {
+        return Math.max(120px, Math.min(height * (timeline ? 0.50 : 0.56), width * 0.42, width - 2 * root.now-playing-pad(width) - root.now-playing-gap(width) - root.now-playing-details));
+    }
+
     public function set-grid(size: length) {
         root.grid = size;
         root.resized();

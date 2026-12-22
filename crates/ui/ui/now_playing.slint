@@ -525,13 +525,11 @@ export component NowPlayingOverlay inherits Rectangle {
 
     property <color> np-slider-fill: Theme.dark ? #f5f6f8 : Theme.text;
     property <color> np-slider-track: Theme.dark ? #878a92 : #7d7d7d;
-    property <length> pad-x: Math.clamp(root.width * 0.06, 24px, 96px);
-    property <length> gap: Math.clamp(root.width * 0.05, 24px, 72px);
-    // What the row of transport buttons takes.
-    property <length> details-min: 380px;
-    property <length> art-size: Math.max(120px, Math.min(root.timeline-segments.length > 0 ? root.height * 0.50 : root.height * 0.56, root.width * 0.42, root.width - 2 * root.pad-x - root.gap - root.details-min));
+    property <length> pad-x: CoverSizes.now-playing-pad(root.width);
+    property <length> gap: CoverSizes.now-playing-gap(root.width);
+    property <length> art-size: CoverSizes.now-playing-art(root.width, root.height, root.timeline-segments.length > 0);
 
-    property <length> details-width: Math.clamp(root.width - root.art-size - 2 * root.pad-x - root.gap, root.details-min, 460px);
+    property <length> details-width: Math.clamp(root.width - root.art-size - 2 * root.pad-x - root.gap, CoverSizes.now-playing-details, 460px);
 
     // Whether the details sit at the top of their column, with Up Next below
     // them, or in its middle, with nothing to show there. It follows the

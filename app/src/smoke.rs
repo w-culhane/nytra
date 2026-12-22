@@ -207,6 +207,25 @@ impl SmokeSession {
         self.pump_once(shared);
     }
 
+    /// Runs the animations for `duration`, then draws one frame: a debug build
+    /// draws too slowly to catch a fade frame by frame. The app gets none of
+    /// its notifications meanwhile, since e.g. a cover arriving for the song
+    /// playing would replace one that a check set.
+    fn draw_after(&mut self, duration: Duration) {
+        let end = Instant::now() + duration;
+        slint::platform::update_timers_and_animations();
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+        let stride = self.width as usize;
+        let pixels = &mut self.pixels;
+        self.window.request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(pixels, stride);
+        });
+    }
+
     fn snapshot(&mut self, shared: &Arc<Shared>, name: &str) -> Result<PathBuf, String> {
         self.window.request_redraw();
         self.pump_once(shared);
@@ -371,7 +390,7 @@ pub fn run(
             session.snapshot(shared, "04-playing")?;
 
             app.invoke_player_open_now_playing();
-            session.settle(shared, Duration::from_millis(150));
+            session.settle(shared, Duration::from_millis(400));
             session.snapshot(shared, "05-now-playing")?;
             app.invoke_player_toggle_pause();
             session.wait_until(shared, "pause", Duration::from_secs(5), || {
@@ -381,8 +400,7 @@ pub fn run(
             session.snapshot(shared, "05-now-playing-paused")?;
             app.invoke_player_toggle_pause();
             check_cover_crossfade(app, &mut session)?;
-            app.invoke_np_close();
-            session.settle(shared, Duration::from_millis(80));
+            check_now_playing_leaves(app, shared, &mut session)?;
         }
     }
 
@@ -944,27 +962,86 @@ fn check_cursor_starts_in_view(
     Ok(())
 }
 
+/// Now playing fades in and out, at once under reduced motion, and a click
+/// while it fades out reaches the page. Leaves it closed.
+fn check_now_playing_leaves(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    const SETTLED: Duration = Duration::from_millis(400);
+    const MIDWAY: Duration = Duration::from_millis(40);
+    let differ = |a: &[Rgb8Pixel], b: &[Rgb8Pixel]| {
+        let changed = a.iter().zip(b).filter(|(a, b)| a != b).count();
+        changed > a.len() / 20
+    };
+    let theme = app.global::<crate::Theme>();
+    let reduced = theme.get_reduced_motion();
+    theme.set_reduced_motion(false);
+
+    // Reading an animated property starts it, as drawing it would, but a debug
+    // build may take longer to draw a frame than the fade lasts; so would the
+    // clock be behind by the last frame drawn.
+    let start_fade = || {
+        slint::platform::update_timers_and_animations();
+        app.get_np_shown();
+    };
+
+    app.invoke_np_close();
+    session.settle(shared, SETTLED);
+    let page = session.pixels.clone();
+    app.invoke_player_open_now_playing();
+    start_fade();
+    session.draw_after(MIDWAY);
+    let opening = session.pixels.clone();
+    session.settle(shared, SETTLED);
+    let open = session.pixels.clone();
+    if !differ(&opening, &page) || !differ(&opening, &open) {
+        return Err("now playing didn't fade in".to_owned());
+    }
+    app.invoke_np_close();
+    start_fade();
+    session.draw_after(MIDWAY);
+    if !differ(&session.pixels, &page) || !differ(&session.pixels, &open) {
+        return Err(format!(
+            "now playing didn't fade out: {} shown midway",
+            app.get_np_shown()
+        ));
+    }
+
+    // The player bar's cover, which opens now playing again.
+    let position = slint::LogicalPosition::new(50.0, session.height as f32 - 46.0);
+    let button = slint::platform::PointerEventButton::Left;
+    let window = Rc::clone(&session.window);
+    // As the winit filter does, which a smoke run has none of.
+    crate::input::finish_closing(app);
+    window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    session.pump_once(shared);
+    if !app.get_np_open() {
+        return Err("a click while now playing fades out missed the page".to_owned());
+    }
+    session.settle(shared, SETTLED);
+    if !differ(&session.pixels, &page) {
+        return Err("now playing didn't open again".to_owned());
+    }
+
+    theme.set_reduced_motion(true);
+    app.invoke_np_close();
+    session.draw_after(Duration::from_millis(20));
+    if differ(&session.pixels, &page) {
+        return Err("now playing didn't close at once under reduced motion".to_owned());
+    }
+    theme.set_reduced_motion(reduced);
+    window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+    session.settle(shared, Duration::from_millis(80));
+    println!("smoke: now playing fades in and out, and lets clicks through");
+    Ok(())
+}
+
 /// Now playing's cover fades to the next song's, holding the last one while
 /// that loads, and changes at once under reduced motion.
 fn check_cover_crossfade(app: &MainWindow, session: &mut SmokeSession) -> Result<(), String> {
-    // Runs the animations for `duration`, then draws one frame: a debug build
-    // draws too slowly to catch a fade frame by frame. The app gets none of
-    // its notifications meanwhile, since a cover arriving for the song playing
-    // would replace the ones set here.
-    let draw_after = |session: &mut SmokeSession, duration: Duration| {
-        let end = Instant::now() + duration;
-        slint::platform::update_timers_and_animations();
-        while Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
-            slint::platform::update_timers_and_animations();
-        }
-        let stride = session.width as usize;
-        let pixels = &mut session.pixels;
-        session.window.request_redraw();
-        session.window.draw_if_needed(|renderer| {
-            renderer.render(pixels, stride);
-        });
-    };
     const RED: [u8; 3] = [255, 0, 0];
     const GREEN: [u8; 3] = [0, 255, 0];
     const BLUE: [u8; 3] = [0, 0, 255];
@@ -1000,43 +1077,43 @@ fn check_cover_crossfade(app: &MainWindow, session: &mut SmokeSession) -> Result
     theme.set_reduced_motion(false);
     app.set_np_cover(plain(RED));
     app.set_np_cover_of("smoke-red".into());
-    draw_after(session, settled);
+    session.draw_after(settled);
     expect(session, "first", RED)?;
 
     // The next one is still loading, then has a stand-in: the last stays.
     app.set_np_cover(slint::Image::default());
     app.set_np_cover_of("smoke-green".into());
-    draw_after(session, Duration::from_millis(60));
+    session.draw_after(Duration::from_millis(60));
     expect(session, "held while the next loads", RED)?;
     app.set_np_cover(plain(BLUE));
     app.set_np_cover_settled(false);
-    draw_after(session, Duration::from_millis(60));
+    session.draw_after(Duration::from_millis(60));
     expect(session, "held over a stand-in", RED)?;
 
     app.set_np_cover(plain(GREEN));
     app.set_np_cover_settled(true);
-    draw_after(session, Duration::from_millis(150));
+    session.draw_after(Duration::from_millis(150));
     if blends(session) < 100 * 100 {
         return Err("now playing cover didn't fade to the next".to_owned());
     }
-    draw_after(session, settled);
+    session.draw_after(settled);
     expect(session, "after the fade", GREEN)?;
 
     // A stand-in shows once its picture takes too long, until it comes.
     app.set_np_cover(plain(BLUE));
     app.set_np_cover_of("smoke-slow".into());
     app.set_np_cover_settled(false);
-    draw_after(session, Duration::from_millis(1100));
+    session.draw_after(Duration::from_millis(1100));
     expect(session, "a stand-in after the wait", BLUE)?;
     app.set_np_cover(plain(RED));
     app.set_np_cover_settled(true);
-    draw_after(session, settled);
+    session.draw_after(settled);
     expect(session, "in place of its stand-in", RED)?;
 
     theme.set_reduced_motion(true);
     app.set_np_cover(plain(BLUE));
     app.set_np_cover_of("smoke-blue".into());
-    draw_after(session, Duration::from_millis(40));
+    session.draw_after(Duration::from_millis(40));
     expect(session, "at once under reduced motion", BLUE)?;
     theme.set_reduced_motion(reduced);
     println!("smoke: now playing's cover fades to the next song's");

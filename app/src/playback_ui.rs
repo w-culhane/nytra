@@ -290,6 +290,17 @@ pub fn sync_player_bar(
             (artist, _) => artist.to_owned(),
         };
 
+        // Now playing's cover, sharp by the time it opens.
+        if let Some(id) = song.cover_art.as_deref().filter(|id| !id.is_empty()) {
+            covers.preload(
+                shared,
+                id,
+                crate::now_playing::cover_size(),
+                song.album_id.as_deref(),
+                Shown::NowPlaying,
+            );
+        }
+
         app.set_player_has_track(true);
         app.set_player_title(song.title.clone().into());
         app.set_player_subtitle(subtitle.into());
