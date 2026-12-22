@@ -72,6 +72,7 @@ async fn plays_and_seeks_opus() {
     let track = Track {
         song,
         stream_url: format!("file://{}", path.display()),
+        file: None,
     };
 
     let (player, mut rx) = player::spawn(Output::Null);
@@ -120,6 +121,7 @@ async fn plays_seeks_and_advances() {
         .map(|s| Track {
             song: s.clone(),
             stream_url: client.stream_url(&s.id).to_string(),
+            file: None,
         })
         .collect();
 
@@ -192,6 +194,7 @@ async fn error_stops_playback() {
     broken.title = "Broken".into();
     let track = |s: subsonic::Song| Track {
         stream_url: client.stream_url(&s.id).to_string(),
+        file: None,
         song: s,
     };
 
@@ -258,6 +261,7 @@ async fn edits_near_track_end() {
         .map(|s| Track {
             song: s.clone(),
             stream_url: client.stream_url(&s.id).to_string(),
+            file: None,
         })
         .collect();
 
@@ -326,6 +330,7 @@ async fn seek_reports_no_stale_positions() {
     let song = client.album(&album.id).await.unwrap().song.remove(0);
     let track = Track {
         stream_url: client.stream_url(&song.id).to_string(),
+        file: None,
         song,
     };
 
@@ -388,6 +393,7 @@ async fn start_latency() {
         );
         let track = Track {
             stream_url: client.stream_url(&song.id).to_string(),
+            file: None,
             song,
         };
         let t = Instant::now();
@@ -439,6 +445,7 @@ async fn reports_system_volume() {
                 ..Default::default()
             },
             stream_url: format!("file://{}", path.display()),
+            file: None,
         }],
         start: 0,
     });
@@ -524,6 +531,7 @@ async fn plays_on_when_a_seek_cant_be_done() {
                 ..Default::default()
             },
             stream_url: format!("http://{addr}/stream"),
+            file: None,
         }],
         start: 0,
     });
@@ -581,6 +589,7 @@ async fn album_tracks(client: &Client, n: usize) -> Vec<Track> {
         .map(|s| Track {
             song: s.clone(),
             stream_url: client.stream_url(&s.id).to_string(),
+            file: None,
         })
         .collect()
 }

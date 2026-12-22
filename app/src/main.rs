@@ -164,7 +164,7 @@ fn main() {
                     let shared_err = Arc::clone(&event_shared);
                     runtime::spawn(async move {
                         let detail = match (track, client) {
-                            (Some(t), _) if t.stream_url.starts_with("file:") => detail,
+                            (Some(t), _) if t.uri() != t.stream_url => detail,
                             (Some(t), Some(c)) => c
                                 .check_stream(&t.stream_url)
                                 .await

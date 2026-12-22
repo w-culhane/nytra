@@ -55,6 +55,7 @@ mod tests {
                         ..Default::default()
                     },
                     stream_url: String::new(),
+                    file: None,
                 })
                 .collect(),
             current,

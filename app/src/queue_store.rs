@@ -374,6 +374,7 @@ mod tests {
                     ..Default::default()
                 },
                 stream_url: client.stream_url(&format!("s{n}")).to_string(),
+                file: None,
             })
             .collect();
         q.replace(tracks, 1);

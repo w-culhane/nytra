@@ -2,7 +2,7 @@
 //!
 //! The engine runs on its own thread and is driven purely by messages: the UI
 //! sends [`Command`]s through a [`PlayerHandle`] and receives [`Event`]s. That
-//! keeps it UI-agnostic, so the same events can feed Dioxus signals and MPRIS.
+//! keeps it UI-agnostic, so the same events can feed the Slint UI and MPRIS.
 //!
 //! Audio is handled by GStreamer (`playbin3`): HTTP streaming, decoding of any
 //! format GStreamer supports (Opus, FLAC, MP3, AAC, …), seeking and gapless
@@ -23,11 +23,28 @@ use std::time::Duration;
 use subsonic::Song;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-/// A queued track: metadata plus the authenticated stream URL to fetch it from.
+/// A queued track: metadata plus where to play it from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     pub song: Song,
+    /// Authenticated, so never to be logged or saved.
     pub stream_url: String,
+    /// Its downloaded file, as a `file://` URI, if it had one when queued.
+    pub file: Option<String>,
+}
+
+impl Track {
+    /// Where to play it from now: the downloaded file, or the server if there
+    /// is none or it has been deleted since the track was queued.
+    pub fn uri(&self) -> &str {
+        let exists = |uri: &str| {
+            gstreamer::glib::filename_from_uri(uri).is_ok_and(|(path, _)| path.is_file())
+        };
+        match &self.file {
+            Some(file) if self.stream_url.is_empty() || exists(file) => file,
+            _ => &self.stream_url,
+        }
+    }
 }
 
 /// A queue that isn't being played, to play again: its tracks in play order,
@@ -123,12 +140,10 @@ pub enum Command {
         entry: EntryId,
         position: Duration,
     },
-    /// 0.0..=1.0 on the cubic scale desktop volume controls show, so 0.5
-    /// here is 50% in GNOME's mixer. Sets this app's volume in the system
-    /// mixer (not a separate one in the app).
-    SetVolume(f32),
     SetMuted(bool),
-    /// Set effective mixer volume, unmuting if the level is positive.
+    /// This app's volume in the system mixer (not a separate one in the app),
+    /// unmuting if it's above zero: 0.0..=1.0 on the cubic scale desktop volume
+    /// controls show, so 0.5 here is 50% in GNOME's mixer.
     SetOutputVolume(f32),
     /// Configure ReplayGain loudness normalization. Applies immediately to the
     /// current track and any upcoming gapless transition.
@@ -154,7 +169,7 @@ pub enum Event {
     /// A successful seek changed the position discontinuously.
     Seeked(Duration),
     Seekable(bool),
-    /// This app's volume in the system mixer (cubic, as `SetVolume`), when it
+    /// This app's volume in the system mixer (cubic, as `SetOutputVolume`), when it
     /// is first known (once audio is playing, since the system restores it per
     /// app) and whenever it changes, from here or the desktop's mixer.
     Volume {
@@ -197,7 +212,11 @@ pub enum Output {
 /// Messages into the engine thread: user commands plus GStreamer notifications.
 enum Msg {
     Cmd(Command),
-    Bus(gstreamer::Message),
+    /// `generation` says which loaded track it is about (see `Engine::generation`).
+    Bus {
+        generation: u64,
+        msg: gstreamer::Message,
+    },
     /// playbin accepted the next queue entry for a gapless transition.
     /// `generation` says which loaded track it follows (see `Engine::generation`).
     Gapless {

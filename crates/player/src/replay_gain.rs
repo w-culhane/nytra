@@ -157,6 +157,7 @@ mod tests {
                 ..Default::default()
             },
             stream_url: format!("http://x/{id}"),
+            file: None,
         }
     }
 

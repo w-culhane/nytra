@@ -46,7 +46,8 @@ impl WaveFile {
                 duration: Some(LENGTH_SECONDS),
                 ..Song::default()
             },
-            stream_url: url::Url::from_file_path(&self.0).unwrap().into(),
+            stream_url: String::new(),
+            file: Some(url::Url::from_file_path(&self.0).unwrap().into()),
         }
     }
 }

@@ -3,6 +3,7 @@
 //! and gapless transitions. This module only translates between our
 //! Command/Event protocol and the pipeline.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +14,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::replay_gain::{linear_gain, queue_is_album};
 use crate::{
-    Command, EntryId, Event, Msg, Output, PlaybackState, Queue, ReplayGainConfig, SavedQueue, Track,
+    Command, EntryId, Event, Msg, Output, PlaybackState, Queue, Repeat, ReplayGainConfig,
+    SavedQueue, Track,
 };
 
 /// A loggable description of `cmd`. Never the tracks themselves: their stream
@@ -75,7 +77,7 @@ const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 /// The entry playbin should roll into at the end of the current one, with the
 /// generation it follows and its precomputed ReplayGain linear multiplier;
 /// read from GStreamer's streaming thread in `about-to-finish`.
-type NextUp = Arc<Mutex<Option<(u64, EntryId, String, f64)>>>;
+type NextUp = Arc<Mutex<Option<(u64, EntryId, Arc<Track>, f64)>>>;
 
 /// An entry playbin is switching to, adopted as current on STREAM_START.
 #[derive(Debug, Clone, Copy)]
@@ -91,9 +93,10 @@ pub struct Engine {
     queue: Queue,
     pending: Option<Pending>,
     /// Bumped whenever the pipeline is reset (a track loaded, playback
-    /// stopped), which discards any gapless hand-off in flight: a `Gapless`
-    /// message from an older generation is stale.
-    generation: u64,
+    /// stopped), which discards what was in flight: a `Gapless` or `Bus`
+    /// message from an older generation is stale. Shared with the bus handler,
+    /// which stamps messages as they're posted.
+    generation: Arc<AtomicU64>,
     state: PlaybackState,
     /// The user wants audio (vs paused/stopped). Buffering may temporarily pause
     /// the pipeline without changing this.
@@ -110,6 +113,11 @@ pub struct Engine {
     /// Where the last seek went.
     seek_target: Duration,
     seekable: bool,
+    /// Whether what follows the current track may be handed over for a gapless
+    /// transition. Not once that has failed: it's loaded when its turn comes.
+    handoff: bool,
+    /// Where playback was last seen, for when the pipeline can't say.
+    last_position: Duration,
     replay_gain: ReplayGainConfig,
     playbin: gst::Element,
     rg_volume: gst::Element,
@@ -200,11 +208,11 @@ impl Engine {
                 (next_up.clone(), pending_gain.clone(), self_tx.clone());
             playbin.connect("about-to-finish", false, move |args| {
                 let playbin = args[0].get::<gst::Element>().expect("playbin arg");
-                if let Some((generation, id, uri, gain)) = next_up.lock().unwrap().take() {
+                if let Some((generation, id, track, gain)) = next_up.lock().unwrap().take() {
                     *pending_gain.lock().unwrap() = Some(gain);
                     // Sent before STREAM_START can be posted, so ordering holds.
                     let _ = tx.send(Msg::Gapless { generation, id });
-                    playbin.set_property("uri", uri);
+                    playbin.set_property("uri", track.uri());
                 }
                 None
             });
@@ -212,8 +220,13 @@ impl Engine {
 
         // Forward bus messages into the engine's single queue.
         let bus = playbin.bus().expect("pipeline has a bus");
+        let generation: Arc<AtomicU64> = Arc::default();
+        let current = Arc::clone(&generation);
         bus.set_sync_handler(move |_, msg| {
-            let _ = self_tx.send(Msg::Bus(msg.clone()));
+            let _ = self_tx.send(Msg::Bus {
+                generation: current.load(Ordering::SeqCst),
+                msg: msg.clone(),
+            });
             gst::BusSyncReply::Drop
         });
 
@@ -223,7 +236,9 @@ impl Engine {
         Ok(Self {
             queue: Queue::new(seed),
             pending: None,
-            generation: 0,
+            generation,
+            handoff: true,
+            last_position: Duration::ZERO,
             resume: None,
             reported_volume: None,
             volume_set_until: None,
@@ -242,25 +257,43 @@ impl Engine {
     }
 
     pub fn run(mut self, rx: Receiver<Msg>) {
+        let mut next_tick = Instant::now() + TICK;
         loop {
-            match rx.recv_timeout(TICK) {
+            if Instant::now() >= next_tick {
+                self.tick();
+                next_tick = Instant::now() + TICK;
+            }
+            match rx.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Cmd(cmd)) => {
                     // A slider being dragged sends these at every step.
-                    if matches!(cmd, Command::SetVolume(_) | Command::Seek(_)) {
+                    if matches!(cmd, Command::SetOutputVolume(_) | Command::Seek(_)) {
                         tracing::trace!(cmd = %summary(&cmd), "player command");
                     } else {
                         tracing::debug!(cmd = %summary(&cmd), "player command");
                     }
                     self.command(cmd);
                 }
-                Ok(Msg::Bus(msg)) => self.bus(&msg),
-                Ok(Msg::Gapless { generation, id }) if generation == self.generation => {
-                    self.pending = Some(Pending::Gapless(id));
-                }
-                Ok(Msg::Gapless { .. }) => {}
-                Err(RecvTimeoutError::Timeout) => self.tick(),
+                Ok(msg) => self.notified(msg),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+        }
+    }
+
+    fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Handles a message from GStreamer, unless it's about a track no longer loaded.
+    fn notified(&mut self, msg: Msg) {
+        match msg {
+            Msg::Bus { generation, msg } if generation == self.current_generation() => {
+                self.bus(&msg);
+            }
+            Msg::Gapless { generation, id } if generation == self.current_generation() => {
+                self.pending = Some(Pending::Gapless(id));
+            }
+            _ => {}
         }
     }
 
@@ -316,7 +349,16 @@ impl Engine {
                     match self.queue.current_id() {
                         Some(id) if playing => return self.load(id),
                         Some(_) => self.stop(),
-                        None => return self.end(),
+                        // It was the last one: go on as if it had ended.
+                        None => {
+                            let first = self.queue.entries().first().map(|e| e.id);
+                            return match first {
+                                Some(id) if playing && self.queue.repeat() != Repeat::Off => {
+                                    self.load(id)
+                                }
+                                _ => self.end(),
+                            };
+                        }
                     }
                 }
                 self.edited();
@@ -390,7 +432,12 @@ impl Engine {
                 None => self.end(),
             },
             Command::Previous => match self.queue.previous() {
-                Some(id) if self.position() < RESTART_THRESHOLD => self.load(id),
+                Some(id)
+                    if self.state == PlaybackState::Stopped
+                        || self.resume_point() < RESTART_THRESHOLD =>
+                {
+                    self.load(id)
+                }
                 _ => self.seek(Duration::ZERO),
             },
             Command::Seek(pos) => self.seek(pos),
@@ -412,11 +459,6 @@ impl Engine {
                 self.seek(position);
             }
             Command::SeekRelative(_) | Command::SeekTo { .. } => {}
-            Command::SetVolume(v) => {
-                let v = v.clamp(0.0, 1.0);
-                self.playbin.set_property("volume", f64::from(v).powi(3));
-                self.volume_set(|r| r.0 = v);
-            }
             Command::SetMuted(m) => {
                 self.playbin.set_property("mute", m);
                 if self.reported_volume.is_some() {
@@ -571,7 +613,8 @@ impl Engine {
     /// Discards whatever playbin was doing, including a gapless hand-off.
     fn reset(&mut self) {
         self.pipeline(gst::State::Ready);
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.handoff = true;
         self.pending = None;
         *self.pending_gain.lock().unwrap() = None;
         self.seeking_until = None;
@@ -590,12 +633,13 @@ impl Engine {
         // A restored entry resumes where it was (seeking once it plays).
         self.resume = self.resume.filter(|(r, _)| *r == id);
         let start = self.resume.map_or(Duration::ZERO, |(_, p)| p);
-        self.playbin.set_property("uri", &track.stream_url);
+        self.playbin.set_property("uri", track.uri());
         self.queue.set_current(Some(id));
         self.rg_volume.set_property("volume", self.gain_for(&track));
         self.pending = Some(Pending::Loaded);
         self.want_playing = play;
         self.update_next_up();
+        self.last_position = start;
         self.emit_queue();
         self.emit(Event::Position(start));
         if play {
@@ -629,6 +673,13 @@ impl Engine {
         let Ok(nanos) = i64::try_from(pos.as_nanos()) else {
             return;
         };
+        if self.playbin.current_state() < gst::State::Paused {
+            // Still loading: start there instead, once it plays.
+            self.resume = self.queue.current_id().map(|id| (id, pos));
+            self.emit(Event::Position(pos));
+            self.emit(Event::Seeked(pos));
+            return;
+        }
         let target = gst::ClockTime::from_nseconds(nanos as u64);
         if let Err(e) = self
             .playbin
@@ -651,6 +702,8 @@ impl Engine {
         }
         self.seeking_until = Some(Instant::now() + SEEK_SETTLE);
         self.seek_target = pos;
+        self.last_position = pos;
+        self.resume = None;
         self.emit(Event::Position(pos));
         self.emit(Event::Seeked(pos));
     }
@@ -658,15 +711,16 @@ impl Engine {
     /// Keeps the gapless hand-off pointed at what follows the current entry.
     /// Only while a track is loaded: otherwise there is nothing to follow.
     fn update_next_up(&self) {
-        let next = (self.state != PlaybackState::Stopped || self.want_playing)
+        let loaded = self.state != PlaybackState::Stopped || self.want_playing;
+        let next = (loaded && self.handoff)
             .then(|| self.queue.next(true))
             .flatten()
             .and_then(|id| self.queue.get(id))
             .map(|e| {
                 (
-                    self.generation,
+                    self.current_generation(),
                     e.id,
-                    e.track.stream_url.clone(),
+                    Arc::clone(&e.track),
                     self.gain_for(&e.track),
                 )
             });
@@ -683,10 +737,16 @@ impl Engine {
                 if let Some(Pending::Gapless(id)) = self.pending.take() {
                     match self.queue.next(true) {
                         Some(next) if next == id => {
+                            let again = self.queue.current_id() == Some(id);
+                            self.last_position = Duration::ZERO;
                             self.queue.set_current(Some(id));
                             self.set_seekable(false);
                             self.edited();
                             self.emit(Event::Position(Duration::ZERO));
+                            if again {
+                                // Repeated: only the position shows that it started over.
+                                self.emit(Event::Seeked(Duration::ZERO));
+                            }
                         }
                         // The queue changed after the hand-off: play what
                         // follows now instead.
@@ -729,6 +789,25 @@ impl Engine {
                 // One failure can post several errors; the first one stopped us.
                 if self.state == PlaybackState::Stopped {
                     return;
+                }
+                // While the next track is being handed over, it's most likely the
+                // one that failed. Let the current one finish: the next is
+                // loaded after it, and if it fails again, stops there.
+                if let (Some(Pending::Gapless(next)), Some(current)) =
+                    (self.pending, self.queue.current_id())
+                {
+                    if self.seekable {
+                        let at = Some(self.position())
+                            .filter(|p| !p.is_zero())
+                            .unwrap_or(self.last_position);
+                        self.resume = Some((current, at));
+                        self.load_with_intent(current, self.want_playing);
+                        self.handoff = false;
+                        self.update_next_up();
+                        return;
+                    }
+                    // It can't be picked up where it was, so on to the next.
+                    self.queue.set_current(Some(next));
                 }
                 let track = self.queue.current().map(|e| Track::clone(&e.track));
                 let title = track.as_ref().map_or_else(
@@ -799,7 +878,8 @@ impl Engine {
         }
         self.seeking_until = None;
         if self.state == PlaybackState::Playing {
-            self.emit(Event::Position(self.position()));
+            self.last_position = self.position();
+            self.emit(Event::Position(self.last_position));
         }
     }
 }
@@ -827,6 +907,39 @@ mod tests {
     }
 
     #[test]
+    fn messages_about_an_earlier_track_are_ignored() {
+        let (msg_tx, _msg_rx) = mpsc::channel();
+        let (evt_tx, _evt_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = Engine::new(Output::Null, msg_tx, evt_tx).expect("gstreamer engine");
+        let track = |id: &str| Track {
+            song: subsonic::Song {
+                id: id.into(),
+                ..Default::default()
+            },
+            stream_url: format!("file:///nonexistent/{id}.opus"),
+            file: None,
+        };
+        let playing = |e: &Engine| e.queue.current().unwrap().track.song.id.clone();
+        let ended = |generation| Msg::Bus {
+            generation,
+            msg: gst::message::Eos::new(),
+        };
+        engine.command(Command::PlayQueue {
+            tracks: vec![track("a")],
+            start: 0,
+        });
+        let before = engine.current_generation();
+        engine.command(Command::PlayQueue {
+            tracks: vec![track("x"), track("y")],
+            start: 0,
+        });
+        engine.notified(ended(before));
+        assert_eq!(playing(&engine), "x");
+        engine.notified(ended(engine.current_generation()));
+        assert_eq!(playing(&engine), "y");
+    }
+
+    #[test]
     fn replay_gain_filter_updates_without_touching_mixer() {
         let (msg_tx, _msg_rx) = mpsc::channel();
         let (evt_tx, _evt_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -846,6 +959,7 @@ mod tests {
                 ..Default::default()
             },
             stream_url: format!("file:///nonexistent/{id}.opus"),
+            file: None,
         };
 
         engine.command(Command::Restore(SavedQueue {

@@ -5,6 +5,7 @@
 //! `entries` is always the play order. With shuffle on, the order from before
 //! shuffling is kept so turning shuffle off restores it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::Track;
@@ -120,7 +121,13 @@ impl Queue {
     /// to save and [`restore`](Self::restore) it.
     pub fn unshuffled_indices(&self) -> Option<Vec<usize>> {
         let order = self.unshuffled.as_ref()?;
-        order.iter().map(|&id| self.index_of(id)).collect()
+        let index: HashMap<EntryId, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id, i))
+            .collect();
+        order.iter().map(|id| index.get(id).copied()).collect()
     }
 
     /// What follows the current entry: when it ends (`auto`), or on Next.
@@ -270,8 +277,9 @@ impl Queue {
                 self.shuffle_from(self.current_index().map_or(0, |i| i + 1));
             }
             (false, Some(order)) => {
-                let rank = |id: EntryId| order.iter().position(|&o| o == id);
-                self.entries.sort_by_key(|e| rank(e.id));
+                let rank: HashMap<EntryId, usize> =
+                    order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+                self.entries.sort_by_key(|e| rank.get(&e.id).copied());
             }
             (_, kept) => self.unshuffled = kept,
         }
@@ -327,6 +335,7 @@ mod tests {
                 ..Default::default()
             },
             stream_url: format!("http://x/{n}"),
+            file: None,
         }
     }
 

@@ -912,9 +912,8 @@ pub fn tracks_from(client: &Client, songs: &[Song], files: &[Option<String>]) ->
         .zip(files)
         .map(|(s, file)| Track {
             song: s.clone(),
-            stream_url: file
-                .clone()
-                .unwrap_or_else(|| client.stream_url(&s.id).to_string()),
+            stream_url: client.stream_url(&s.id).to_string(),
+            file: file.clone(),
         })
         .collect()
 }
