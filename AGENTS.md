@@ -68,7 +68,7 @@ nix flake check
 - **Configuration, state & XDG paths:**
   - `$XDG_CONFIG_HOME/nytra/config.toml` (`app/src/config.rs`) — Optional
     declarative account (`[account]`: `server`, `username`), `[offline]`
-    settings (`kbps`: 96, 128, or 192; `auto_sync`), and `[playback]`
+    settings (`kbps`: 96, 128, 160, or 192; `auto_sync`), and `[playback]`
     ReplayGain settings (`replay_gain`: auto, album, track, or off;
     `replay_gain_preamp_db`; `replay_gain_prevent_clipping`). Never store
     passwords or auth tokens here.
@@ -88,8 +88,8 @@ nix flake check
     (`volume` in `app/src/volume.rs`).
 - **Declarative config safety:** `config.toml` may be a read-only symlink (e.g.
   from Home Manager). `app/src/config.rs` must refuse to overwrite read-only
-  `config.toml` files, and `app/src/settings.rs` keeps `QualitySettings` locked
-  when `config.toml` is read-only.
+  `config.toml` files, and the settings page (`app/src/settings_ui.rs`) keeps
+  its settings locked when `config.toml` is read-only.
 - **Smoke run isolation:** When `NYTRA_SMOKE` is set (`app/src/smoke.rs`), never
   read or write the user's real config, keyring, offline library, or saved
   volume; keep smoke state/library inside the smoke directory and use

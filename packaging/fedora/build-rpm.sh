@@ -26,7 +26,8 @@ fi
 
 topdir=${RPMBUILD_TOPDIR:-"$root/target/rpmbuild"}
 name="nytra-$version"
-rm -rf "$topdir"
+# Only what rpmbuild makes: RPMBUILD_TOPDIR may hold other things.
+rm -rf "$topdir"/{BUILD,BUILDROOT,SOURCES/"$name".tar.gz,SOURCES/"$name"-vendor.tar.xz,tmp}
 mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,tmp}
 
 # The tree.
@@ -46,7 +47,7 @@ if [[ ! -f $vendor_cache ]]; then
 fi
 cp "$vendor_cache" "$topdir/SOURCES/$name-vendor.tar.xz"
 
-# Outside the topdir wiped above, so later runs only rebuild what changed.
+# Outside the build tree wiped above, so later runs only rebuild what changed.
 # (Unset in mock or COPR: the spec builds in the unpacked tree as usual.)
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target/rpm-cargo"}
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}

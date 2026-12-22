@@ -7,16 +7,12 @@
   desktop-file-utils,
   makeWrapper,
   fontconfig,
-  freetype,
-  expat,
-  dbus,
   libxkbcommon,
   wayland,
   libGL,
   libx11,
   libxcursor,
   libxi,
-  libxrandr,
   gst_all_1,
 }:
 
@@ -41,9 +37,7 @@ let
     libx11
     libxcursor
     libxi
-    libxrandr
     fontconfig
-    freetype
   ];
 
   gstPluginPath = lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (
@@ -70,16 +64,12 @@ let
     dontUseCmakeConfigure = true;
     buildInputs = [
       fontconfig
-      freetype
-      expat
-      dbus
       libxkbcommon
       wayland
       libGL
       libx11
       libxcursor
       libxi
-      libxrandr
     ]
     ++ (with gst_all_1; [
       gstreamer

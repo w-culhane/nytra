@@ -1,7 +1,7 @@
 # Nytra
 
 A desktop music player for [Navidrome](https://www.navidrome.org/) and other
-Subsonic-compatible servers, built with [Dioxus](https://dioxuslabs.com/) and
+Subsonic-compatible servers, built with [Slint](https://slint.dev/) and
 GStreamer. Linux only for now.
 
 - Browse the whole library at once: albums, artists and playlists, searched
@@ -33,11 +33,12 @@ flake also exports `overlays.default` and a Home Manager module
 
 ## Build from source
 
-`nix develop` provides everything. On Fedora, install the dependencies by hand:
+`nix develop` provides everything. On Fedora, install what the package builds
+from and runs with (Rust must be 1.96 or newer):
 
 ```sh
-sudo dnf install gcc gtk3-devel webkit2gtk4.1-devel libsoup3-devel dbus-devel \
-  openssl-devel gstreamer1-devel gstreamer1-plugins-base gstreamer1-plugins-good
+sudo dnf builddep packaging/fedora/nytra.spec
+sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good
 ```
 
 Then:
@@ -91,9 +92,9 @@ your config, keyring or library; `scripts/smoke.sh` and `app/src/smoke.rs`
 document its options. `scripts/with-env.sh <command>` runs a command with the
 `NYTRA_*` settings from a gitignored `.env`.
 
-The workspace has four crates: `crates/subsonic` (API client),
+The workspace has five crates: `crates/subsonic` (API client),
 `crates/library` (offline library), `crates/player` (queue and GStreamer
-engine) and `app` (the UI). `AGENTS.md` describes the architecture,
+engine), `crates/ui` (the Slint UI) and `app` (the application). `AGENTS.md` describes the architecture,
 conventions and how to keep `packaging/` in sync.
 
 ## License

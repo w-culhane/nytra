@@ -18,32 +18,35 @@ Source1:        %{name}-%{version}-vendor.tar.xz
 
 ExclusiveArch:  %{rust_arches}
 
-# Edition 2024 with let chains.
-BuildRequires:  cargo >= 1.88
-BuildRequires:  rust >= 1.88
+# The newest `rust-version` among the locked crates.
+BuildRequires:  cargo >= 1.96
+BuildRequires:  rust >= 1.96
 # aws-lc (rustls' crypto) is C, built by its cc build script.
 BuildRequires:  gcc
 BuildRequires:  cmake
 # The window and renderer (Slint: winit and FemtoVG on Wayland/X11/OpenGL).
 BuildRequires:  pkgconfig(fontconfig)
-BuildRequires:  pkgconfig(freetype2)
-BuildRequires:  pkgconfig(expat)
-BuildRequires:  pkgconfig(dbus-1)
 BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(wayland-client)
 BuildRequires:  pkgconfig(gl)
 BuildRequires:  pkgconfig(x11)
 BuildRequires:  pkgconfig(xcursor)
 BuildRequires:  pkgconfig(xi)
-BuildRequires:  pkgconfig(xrandr)
 # Playback.
 BuildRequires:  pkgconfig(gstreamer-1.0)
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 
 # Loaded at runtime by winit / FemtoVG when creating the window and GL context.
-Requires:       wayland-libs-client
+Requires:       libwayland-client
+Requires:       libwayland-cursor
+Requires:       libwayland-egl
 Requires:       libxkbcommon
+Requires:       libxkbcommon-x11
+Requires:       libX11
+Requires:       libX11-xcb
+Requires:       libXcursor
+Requires:       libXi
 Requires:       libglvnd-egl
 Requires:       libglvnd-glx
 # GStreamer plugins are loaded at run time, so nothing pulls them in on its
