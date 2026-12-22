@@ -430,6 +430,7 @@ pub async fn sync_metadata(
         if report.changes != library::Changes::default() {
             shared.notify(dirty::PAGES);
         }
+        crate::plays::send_waiting(&shared, &covers_client).await;
         cache_album_covers(&shared, covers_client, covers_store, &report.albums);
     }
     // The sync sent any favourites waiting, and may have brought others.
@@ -914,6 +915,7 @@ pub async fn watch_reconnect(shared: Arc<Shared>, client: Client) {
                 if shared.favourites_waiting() > 0 {
                     crate::favourites::send(&shared, client.clone()).await;
                 }
+                crate::plays::send_waiting(&shared, &client).await;
             }
             Err(e) => tracing::debug!("still offline: {e}"),
         }

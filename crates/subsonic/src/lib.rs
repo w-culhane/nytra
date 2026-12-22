@@ -527,9 +527,15 @@ impl Client {
         self.call("getScanStatus", Some("scanStatus"), &[]).await
     }
 
-    pub async fn scrobble(&self, song_id: &str, submission: bool) -> Result<()> {
-        let sub = if submission { "true" } else { "false" };
-        self.call::<serde_json::Value>("scrobble", None, &[("id", song_id), ("submission", sub)])
+    /// Tells the server that a song was played (`submission`), or is playing
+    /// now, since `at` (Unix milliseconds).
+    pub async fn scrobble(&self, song_id: &str, submission: bool, at: i64) -> Result<()> {
+        let params = [
+            ("id", song_id),
+            ("submission", if submission { "true" } else { "false" }),
+            ("time", &at.to_string()),
+        ];
+        self.call::<serde_json::Value>("scrobble", None, &params)
             .await
             .map(drop)
     }

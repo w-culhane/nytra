@@ -10,7 +10,8 @@ music client built as a 5-crate Rust workspace (Rust edition 2024):
   star / scrobble endpoints, and media/transcode URL generation.
 - **`crates/library` (`library`)** — Offline library (`Store`). Manages the
   per-account SQLite database (`library.db`), metadata & Opus audio sync,
-  pinned/cached cover art, and the offline favourites outbox (`star_outbox`).
+  pinned/cached cover art, and what waits to be sent to the server: favourites
+  (`star_outbox`) and plays (`play_outbox`).
 - **`crates/player` (`player`)** — UI-agnostic playback queue and GStreamer
   (`playbin3`) audio engine on its own thread (`nytra-player`). Driven by
   `Command` messages via `PlayerHandle` and emitting `Event`s.

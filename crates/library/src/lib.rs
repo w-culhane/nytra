@@ -11,7 +11,7 @@
 //! [`Store::sync_metadata`] makes the albums and songs match the server's, and
 //! [`Store::sync_files`] downloads their audio and covers (see [`sync`]).
 //! Favourites changed here are saved at once and sent when the server can be
-//! reached (see [`stars`]).
+//! reached (see [`stars`]), and so are plays (see [`plays`]).
 //! Covers shown before their files are synced are cached in a second directory
 //! (under `$XDG_CACHE_HOME`), trimmed to a size limit; see [`Store::cover`] and
 //! [`Store::fetch_cover`]. A cached cover's access time is when it was last
@@ -31,8 +31,10 @@ use subsonic::{
 };
 use tokio::io::AsyncWriteExt;
 
+mod plays;
 pub mod stars;
 mod sync;
+pub use plays::PlayReport;
 pub use stars::{PendingStar, StarReport, Starred};
 pub use subsonic::StarKind;
 pub use sync::{
@@ -256,6 +258,8 @@ pub struct Store {
     cover_cache: PathBuf,
     /// Held while stars are sent (see [`Store::send_stars`]), one sender at a time.
     sending_stars: tokio::sync::Mutex<()>,
+    /// Held while plays are sent (see [`Store::send_plays`]), one sender at a time.
+    sending_plays: tokio::sync::Mutex<()>,
     /// Stars sent since the last metadata sync began listing: its listing may
     /// be from before them.
     sent_stars: Mutex<stars::Changed>,
@@ -493,6 +497,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 7 {
+        conn.execute_batch(
+            "BEGIN;
+             -- Plays the server hasn't been told of yet (see plays.rs); at: when
+             -- the song began (Unix milliseconds).
+             CREATE TABLE play_outbox (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 song_id TEXT NOT NULL,
+                 at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -611,6 +629,7 @@ impl Store {
             covers,
             cover_cache,
             sending_stars: tokio::sync::Mutex::new(()),
+            sending_plays: tokio::sync::Mutex::new(()),
             sent_stars: Mutex::default(),
             cover_fetches: CoverGate::new(COVER_FETCHES),
             fetching_covers: Mutex::new(HashMap::new()),

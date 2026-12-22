@@ -12,6 +12,7 @@ GStreamer. Linux only for now.
   downloaded as Opus so everything plays without the server.
 - Favourites (the server's stars) that work offline and sync when the server
   is back.
+- Reports plays to the server, those made offline once it's back.
 - Keyboard-driven: `?` lists the shortcuts that apply where you are, and `:`
   opens a command palette.
 - Follows the desktop's light/dark preference and accent color, and shows up

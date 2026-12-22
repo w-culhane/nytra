@@ -244,7 +244,8 @@ pub async fn send(shared: &Arc<Shared>, client: Client) {
     }
 }
 
-/// For the signed-in session: loads what's starred, then sends anything left unsent.
+/// For the signed-in session: loads what's starred, then sends anything left
+/// unsent, plays too.
 pub fn start_session(shared: Arc<Shared>, client: Client) {
     shared.set_starred(Arc::default());
     shared.set_favourites_waiting(0);
@@ -252,8 +253,9 @@ pub fn start_session(shared: Arc<Shared>, client: Client) {
     crate::runtime::spawn(async move {
         reload(&shared).await;
         if shared.generation() == session_gen && shared.favourites_waiting() > 0 {
-            send(&shared, client).await;
+            send(&shared, client.clone()).await;
         }
+        crate::plays::send_waiting(&shared, &client).await;
     });
 }
 

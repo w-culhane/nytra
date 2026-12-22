@@ -19,6 +19,7 @@ mod perf;
 mod playback_ui;
 mod playlists;
 mod playlists_ui;
+mod plays;
 mod queue;
 mod queue_store;
 mod queues;
@@ -121,7 +122,9 @@ fn main() {
 
     let event_shared = Arc::clone(&shared);
     runtime::spawn(async move {
+        let mut plays = plays::Plays::default();
         while let Some(ev) = events.recv().await {
+            plays.event(&event_shared, &ev);
             #[cfg(target_os = "linux")]
             if let Some(mpris) = event_shared.mpris() {
                 mpris.event(&ev);
