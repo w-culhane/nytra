@@ -44,8 +44,6 @@ const APP: &str = "nytra";
 const CACHE_TAG_NAME: &str = "CACHEDIR.TAG";
 const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # Nytra can download this media again from the server.\n";
-/// Bumped whenever the schema changes; see [`migrate`].
-const SCHEMA_VERSION: i32 = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -258,6 +256,9 @@ pub struct Store {
     cover_cache: PathBuf,
     /// Held while stars are sent (see [`Store::send_stars`]), one sender at a time.
     sending_stars: tokio::sync::Mutex<()>,
+    /// Stars sent since the last metadata sync began listing: its listing may
+    /// be from before them.
+    sent_stars: Mutex<stars::Changed>,
     /// Covers being fetched from the server, at most [`COVER_FETCHES`], waking
     /// the most recent waiter first so visible covers aren't stuck behind ones
     /// scrolled past.
@@ -492,7 +493,6 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert_eq!(SCHEMA_VERSION, 6);
     Ok(())
 }
 
@@ -506,10 +506,10 @@ fn part_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Streams a media response into `path`, via a temporary file that is renamed
-/// once complete. Returns the size.
-/// Saves a response at `path`, replacing what's there only once it's complete
-/// and at least `min_bytes` long.
+/// Streams a media response into `path`, via a temporary file that replaces
+/// what's there only once it's complete and at least `min_bytes` long. An
+/// empty one never is: that's what a server sends when it fails after it has
+/// started to answer. Returns the size.
 async fn save_media(
     mut resp: subsonic::Response,
     path: &Path,
@@ -528,9 +528,11 @@ async fn save_media(
             file.write_all(&chunk).await?;
             bytes += len;
         }
-        if bytes < min_bytes {
+        if bytes < min_bytes.max(1) {
             return Err(Error::CutShort { got: bytes });
         }
+        // The last write runs in the background, and only a flush reports its error.
+        file.flush().await?;
         file.sync_all().await?;
         Ok::<_, Error>(())
     }
@@ -609,6 +611,7 @@ impl Store {
             covers,
             cover_cache,
             sending_stars: tokio::sync::Mutex::new(()),
+            sent_stars: Mutex::default(),
             cover_fetches: CoverGate::new(COVER_FETCHES),
             fetching_covers: Mutex::new(HashMap::new()),
         })

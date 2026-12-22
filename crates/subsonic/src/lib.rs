@@ -126,11 +126,21 @@ fn unwrap_envelope(mut body: serde_json::Value) -> Result<serde_json::Value> {
     Ok(resp)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Credentials {
     pub server: String,
     pub username: String,
     pub password: String,
+}
+
+/// Never prints the password.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("server", &self.server)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A login that can be kept and restored without the password: Subsonic's
@@ -160,13 +170,11 @@ pub struct Client {
     http: reqwest::Client,
     base: Url,
     login: SavedLogin,
-    /// Auth query params, computed once so media URLs are stable (and thus cacheable
-    /// by the webview). Navidrome accepts a reused salt.
+    /// Auth query params, computed once so media URLs are stable. Navidrome accepts a reused salt.
     auth: Vec<(&'static str, String)>,
 }
 
 /// Two clients are equal if they talk to the same server as the same identity.
-/// (Lets `Client` be passed as a Dioxus component prop.)
 impl PartialEq for Client {
     fn eq(&self, other: &Self) -> bool {
         self.base == other.base && self.auth == other.auth
@@ -213,6 +221,8 @@ impl Client {
         Ok(Self {
             http: reqwest::Client::builder()
                 .connect_timeout(CONNECT_TIMEOUT)
+                // It would carry the login to wherever a request is redirected.
+                .referer(false)
                 .build()?,
             base,
             login,
@@ -226,7 +236,7 @@ impl Client {
     }
 
     /// Builds an authenticated URL. Used directly for media endpoints
-    /// (`stream`, `getCoverArt`) that are fetched by the player or the webview.
+    /// (`stream`, `getCoverArt`) that are fetched by the player.
     pub fn url(&self, endpoint: &str, params: &[(&str, &str)]) -> Url {
         let mut url = self.base.clone();
         url.path_segments_mut()
@@ -515,11 +525,6 @@ impl Client {
     /// Whether the server is scanning its library (its listings may be partial).
     pub async fn scan_status(&self) -> Result<ScanStatus> {
         self.call("getScanStatus", Some("scanStatus"), &[]).await
-    }
-
-    pub async fn search(&self, query: &str) -> Result<SearchResult> {
-        self.call("search3", Some("searchResult3"), &[("query", query)])
-            .await
     }
 
     pub async fn scrobble(&self, song_id: &str, submission: bool) -> Result<()> {

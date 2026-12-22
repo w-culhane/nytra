@@ -392,6 +392,7 @@ impl Store {
         // So the listing has them (and if the server can't be reached,
         // this is where that shows).
         self.send_stars(client).await?;
+        self.sent_stars().clear();
         if client.scan_status().await?.scanning {
             return Err(Error::Scanning);
         }
@@ -687,9 +688,12 @@ impl Store {
         let mut stale_files = Vec::new();
         let mut db = self.db();
         let tx = db.transaction()?;
-        // Stars changed here that the server hasn't had yet stay as they are
-        // (in the same transaction, so a change made meanwhile can't slip by).
-        let stars = pending_overlay(&tx)?;
+        // Stars changed here that the server hasn't had yet, or got while it
+        // was being listed, stay as they are (in the same transaction, so a
+        // change made meanwhile can't slip by).
+        let pending = pending_overlay(&tx)?;
+        let mut stars = self.sent_stars().clone();
+        stars.extend(pending);
         let old_songs: HashMap<String, String> = {
             let mut stmt = tx.prepare("SELECT id, json FROM song")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -1296,6 +1300,8 @@ mod tests {
     enum Flake {
         /// The first breaks off partway (the connection closes).
         Cut,
+        /// Every one is empty, as when the server can't convert the song.
+        Empty,
         /// The first sends a little, then nothing (a connection a suspend cut).
         Stall,
         /// Every one breaks off.
@@ -1345,6 +1351,9 @@ mod tests {
                             *counts.lock().unwrap().entry("ping".into()).or_default() += 1;
                             let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
                             ("application/json", ok.as_bytes().to_vec())
+                        }
+                        "stream" if matches!(flake(&id), Some(Flake::Empty)) => {
+                            ("audio/ogg", Vec::new())
                         }
                         "stream" => ("audio/ogg", vec![b'x'; 1000]),
                         _ => ("image/jpeg", b"cover".to_vec()),
@@ -1458,6 +1467,28 @@ mod tests {
         assert!(seen["ping"] >= 1);
         // At least the stall (300 ms) was long enough to be reported.
         assert!(waited);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_empty_download_is_not_kept() {
+        let (url, _) = flaky_server(|id| (id == "empty").then_some(Flake::Empty)).await;
+        let (store, dir) = temp_store("sync-empty");
+        let songs = vec![
+            song("empty", "a", 1, "Empty", 60),
+            song("fine", "a", 2, "Fine", 60),
+        ];
+        store
+            .apply_listing(&[], &[album("a", "2024", 2)], songs)
+            .unwrap();
+        let report = store
+            .sync_files(&flaky_client(url), &sync_options(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.downloaded, 1);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(store.local_uri("empty"), None);
+        assert!(!store.tracks.join("empty.opus").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

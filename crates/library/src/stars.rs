@@ -59,15 +59,6 @@ pub struct Starred {
     pub songs: HashMap<String, String>,
 }
 
-/// The saved songs, albums and artists by kind.
-fn table(kind: StarKind) -> Option<&'static str> {
-    match kind {
-        StarKind::Song => Some("song"),
-        StarKind::Album => Some("album"),
-        StarKind::Artist => Some("artist"),
-    }
-}
-
 /// Something saved with a `starred` timestamp.
 pub(crate) trait HasStar: Serialize + DeserializeOwned {
     fn starred_mut(&mut self) -> &mut Option<String>;
@@ -91,7 +82,7 @@ impl HasStar for Artist {
     }
 }
 
-/// Sets the saved song's or album's `starred`, if it's saved. Through the
+/// Sets the saved item's `starred`, if it's saved. Through the
 /// type (not a JSON patch) so the JSON comes out exactly as a sync writes it.
 fn patch<T: HasStar>(conn: &Connection, table: &str, id: &str, at: Option<&str>) -> Result<()> {
     let json: Option<String> = conn
@@ -113,10 +104,11 @@ fn patch<T: HasStar>(conn: &Connection, table: &str, id: &str, at: Option<&str>)
     Ok(())
 }
 
-/// The unsent changes, by kind and id: what a listing is overlaid with.
-pub(crate) fn pending_overlay(
-    conn: &Connection,
-) -> Result<HashMap<(StarKind, String), Option<String>>> {
+/// Changes by kind and id: when it was starred, or `None` if unstarred.
+pub(crate) type Changed = HashMap<(StarKind, String), Option<String>>;
+
+/// The unsent changes: what a listing is overlaid with.
+pub(crate) fn pending_overlay(conn: &Connection) -> Result<Changed> {
     Ok(read_pending(conn)?
         .into_iter()
         .map(|p| ((p.kind, p.id), p.at))
@@ -147,7 +139,7 @@ fn read_pending(conn: &Connection) -> Result<Vec<PendingStar>> {
 /// `item` as the outbox says it is now, if it has a change for it.
 pub(crate) fn overlaid<T: HasStar + Clone>(
     item: &T,
-    pending: &HashMap<(StarKind, String), Option<String>>,
+    pending: &Changed,
     kind: StarKind,
     id: &str,
 ) -> Option<T> {
@@ -158,7 +150,7 @@ pub(crate) fn overlaid<T: HasStar + Clone>(
 }
 
 impl Store {
-    /// Stars or unstars a song or album: at once in the saved library, and
+    /// Stars or unstars something: at once in the saved library, and
     /// recorded to send to the server ([`Self::send_stars`]).
     pub fn set_starred(&self, kind: StarKind, id: &str, starred: bool) -> Result<()> {
         let at = starred.then(|| iso8601(crate::now()));
@@ -195,8 +187,15 @@ impl Store {
         Ok(n as usize)
     }
 
+    pub(crate) fn sent_stars(&self) -> std::sync::MutexGuard<'_, Changed> {
+        self.sent_stars.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Forgets `sent`, unless it changed since (then the newer change waits).
     fn star_sent(&self, sent: &PendingStar) -> Result<()> {
+        // Noted before it's forgotten, so a sync always finds it in one or the other.
+        self.sent_stars()
+            .insert((sent.kind, sent.id.clone()), sent.at.clone());
         self.db().execute(
             "DELETE FROM star_outbox WHERE kind = ?1 AND id = ?2 AND seq = ?3",
             params![sent.kind.as_str(), sent.id, sent.seq],
@@ -288,24 +287,6 @@ impl Store {
         }
         Ok(out)
     }
-
-    /// Whether the saved song or album is starred.
-    pub fn is_starred(&self, kind: StarKind, id: &str) -> Result<bool> {
-        let Some(table) = table(kind) else {
-            return Ok(false);
-        };
-        let starred: Option<bool> = self
-            .db()
-            .query_row(
-                &format!(
-                    "SELECT json_extract(json, '$.starred') IS NOT NULL FROM {table} WHERE id = ?1"
-                ),
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(starred.unwrap_or(false))
-    }
 }
 
 /// Unix time `secs` as ISO 8601 in UTC, e.g. "2026-11-18T21:04:05Z", as
@@ -333,6 +314,17 @@ pub(crate) fn iso8601(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Store {
+        fn is_starred(&self, kind: StarKind, id: &str) -> Result<bool> {
+            let starred = self.starred()?;
+            Ok(match kind {
+                StarKind::Song => starred.songs.contains_key(id),
+                StarKind::Album => starred.albums.contains(id),
+                StarKind::Artist => starred.artists.contains(id),
+            })
+        }
+    }
     use crate::tests::temp_store;
     use subsonic::AlbumWithSongs;
 
@@ -481,17 +473,24 @@ mod tests {
         assert!(store.is_starred(StarKind::Album, "a").unwrap());
         assert!(store.is_starred(StarKind::Artist, "ar1").unwrap());
         assert!(store.starred().unwrap().artists.contains("ar1"));
-        // Once sent, the server's word goes again.
+        // So does one the server got them during: it may be from before.
         for p in store.pending_stars().unwrap() {
             store.star_sent(&p).unwrap();
         }
-        store
-            .apply_listing(
-                std::slice::from_ref(&artist),
-                std::slice::from_ref(&a.album),
-                a.song.clone(),
-            )
-            .unwrap();
+        let list = || {
+            store
+                .apply_listing(
+                    std::slice::from_ref(&artist),
+                    std::slice::from_ref(&a.album),
+                    a.song.clone(),
+                )
+                .unwrap()
+        };
+        assert_eq!(list().updated, 0);
+        assert!(store.is_starred(StarKind::Song, "s1").unwrap());
+        // In one begun after they were sent, the server's word goes again.
+        store.sent_stars().clear();
+        list();
         assert_eq!(store.starred().unwrap(), Starred::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
