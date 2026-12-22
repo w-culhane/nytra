@@ -10,10 +10,11 @@ export component CreditRun inherits HorizontalLayout {
     in property <[CreditPartData]> parts;
     in property <color> text-color: Theme.muted;
     in property <length> font-size: 14px;
+    in property <bool> centered: false;
     callback open-artist(string);
 
     spacing: 0px;
-    alignment: start;
+    alignment: root.centered ? LayoutAlignment.center : LayoutAlignment.start;
 
     for part in root.parts: Rectangle {
         property <bool> link: part.artist-id != "";

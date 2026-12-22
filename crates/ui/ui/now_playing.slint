@@ -527,6 +527,8 @@ export component NowPlayingOverlay inherits Rectangle {
     property <length> details-min: 380px;
     property <length> art-size: Math.max(120px, Math.min(root.timeline-segments.length > 0 ? root.height * 0.50 : root.height * 0.56, root.width * 0.42, root.width - 2 * root.pad-x - root.gap - root.details-min));
 
+    property <length> details-width: Math.clamp(root.width - root.art-size - 2 * root.pad-x - root.gap, root.details-min, 460px);
+
     // Whether the details sit at the top of their column, with Up Next below
     // them, or in its middle, with nothing to show there. It follows the
     // queue, except while the details are held: then they stay where they are,
@@ -661,7 +663,7 @@ export component NowPlayingOverlay inherits Rectangle {
                 // Right: song metadata, seek bar, circular controls, volume, and Up Next
                 Rectangle {
                     horizontal-stretch: 0;
-                    width: Math.clamp(root.width - root.art-size - 2 * root.pad-x - root.gap, root.details-min, 460px);
+                    width: root.details-width;
                     height: 100%;
                     clip: true;
 
@@ -692,7 +694,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                 spacing: 14px;
 
 
-                                // Song title, artist, album (left-aligned)
+                                // Song title, artist, album, centered over the controls
                                 VerticalLayout {
                                     vertical-stretch: 0;
                                     spacing: 4px;
@@ -703,6 +705,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                         color: Theme.text;
                                         font-size: Math.clamp(root.width * 0.026, 24px, 34px);
                                         font-weight: 600;
+                                        horizontal-alignment: center;
                                         overflow: elide;
                                     }
 
@@ -710,45 +713,39 @@ export component NowPlayingOverlay inherits Rectangle {
                                         parts: root.artist-parts;
                                         text-color: Theme.text;
                                         font-size: 18px;
+                                        centered: true;
                                         open-artist(id) => {
                                             root.close-overlay();
                                             root.open-artist(id);
                                         }
                                     }
 
-                                    if root.album-title != "": LinkLabel {
-                                        height: self.preferred-height;
-                                        text: root.album-title;
-                                        font-size: 15px;
-                                        active: root.album-id != "";
-                                        clicked => {
-                                            root.close-overlay();
-                                            root.open-album(root.album-id);
+                                    if root.album-title != "": HorizontalLayout {
+                                        alignment: center;
+
+                                        LinkLabel {
+                                            width: Math.min(self.text-width, root.details-width);
+                                            height: self.preferred-height;
+                                            text: root.album-title;
+                                            font-size: 15px;
+                                            active: root.album-id != "";
+                                            clicked => {
+                                                root.close-overlay();
+                                                root.open-album(root.album-id);
+                                            }
                                         }
                                     }
                                 }
 
-                                // Seek bar (above controls, neutral high-contrast fill)
-                                HorizontalLayout {
+                                // Seek bar as wide as the column, its times under its ends
+                                VerticalLayout {
                                     vertical-stretch: 0;
-                                    spacing: 8px;
-                                    alignment: stretch;
-
-                                    Text {
-                                        width: 50px;
-                                        horizontal-stretch: 0;
-                                        text: root.elapsed-text;
-                                        color: Theme.muted;
-                                        font-size: 13px;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
+                                    spacing: 2px;
 
                                     seek-slider := NytraSlider {
                                         label: "Position";
                                         step: 5;
                                         layer: 1;
-                                        horizontal-stretch: 1;
                                         minimum: 0.0;
                                         maximum: Math.max(1.0, root.duration-secs);
                                         value <=> root.seek-secs;
@@ -766,14 +763,20 @@ export component NowPlayingOverlay inherits Rectangle {
                                         }
                                     }
 
-                                    Text {
-                                        width: 50px;
-                                        horizontal-stretch: 0;
-                                        text: root.duration-text;
-                                        color: Theme.muted;
-                                        font-size: 13px;
-                                        horizontal-alignment: left;
-                                        vertical-alignment: center;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: root.elapsed-text;
+                                            color: Theme.muted;
+                                            font-size: 13px;
+                                        }
+
+                                        Text {
+                                            text: root.duration-text;
+                                            color: Theme.muted;
+                                            font-size: 13px;
+                                        }
                                     }
                                 }
 
