@@ -27,6 +27,7 @@ let
       (root + "/crates")
       (root + "/packaging/linux")
       (root + "/LICENSE")
+      (root + "/THIRD-PARTY-LICENSES.txt")
     ];
   };
 
@@ -110,6 +111,7 @@ craneLib.buildPackage (
     installPhase = ''
       runHook preInstall
       sh packaging/linux/install.sh target/release/nytra "$out/bin" "$out/share"
+      install -Dpm0644 -t "$out/share/licenses/nytra" LICENSE THIRD-PARTY-LICENSES.txt
       wrapProgram "$out/bin/nytra" \
         --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
         --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${gstPluginPath}"

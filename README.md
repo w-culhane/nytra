@@ -95,9 +95,12 @@ document its options. `scripts/with-env.sh <command>` runs a command with the
 
 The workspace has five crates: `crates/subsonic` (API client),
 `crates/library` (offline library), `crates/player` (queue and GStreamer
-engine), `crates/ui` (the Slint UI) and `app` (the application). `AGENTS.md` describes the architecture,
-conventions and how to keep `packaging/` in sync.
+engine), `crates/ui` (the Slint UI) and `app` (the application). `AGENTS.md`
+describes the architecture, conventions and how to keep `packaging/` in sync.
 
 ## License
 
-MIT; see `LICENSE`.
+MIT; see `LICENSE`. The crates and icons it includes keep their own licenses,
+collected in `THIRD-PARTY-LICENSES.txt`.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)

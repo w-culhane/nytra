@@ -23,6 +23,7 @@ if [[ $(sed -n 's/^License: *//p' "$spec") != "$licenses" ]]; then
     echo "$licenses" >&2
     exit 1
 fi
+"$root/packaging/third-party.py" --check
 
 topdir=${RPMBUILD_TOPDIR:-"$root/target/rpmbuild"}
 name="nytra-$version"

@@ -94,7 +94,7 @@ cargo test --release --frozen --offline --workspace
 %endif
 
 %files
-%license LICENSE
+%license LICENSE THIRD-PARTY-LICENSES.txt
 %doc README.md
 %{_bindir}/nytra
 %{_datadir}/applications/com.nytra.desktop.desktop
