@@ -461,7 +461,6 @@ component TimelineRail inherits Rectangle {
 }
 
 export component NowPlayingOverlay inherits Rectangle {
-    in property <string> queue-name: "Queue";
     in property <string> track-title: "";
     in property <[CreditPartData]> artist-parts;
     in property <string> album-title: "";
@@ -473,7 +472,6 @@ export component NowPlayingOverlay inherits Rectangle {
     in property <color> halo-color: Theme.accent;
     in property <bool> starred: false;
     in property <bool> playing: false;
-    in property <bool> has-next: false;
     in property <bool> shuffle: false;
     in property <string> repeat-mode: "off";
     in-out property <float> seek-secs: 0.0;
@@ -500,7 +498,6 @@ export component NowPlayingOverlay inherits Rectangle {
     callback toggle-pause();
     callback prev-track();
     callback next-track();
-    callback stop-playback();
     callback toggle-shuffle();
     callback cycle-repeat();
     callback seek-preview(float);
@@ -518,7 +515,10 @@ export component NowPlayingOverlay inherits Rectangle {
     property <color> np-slider-fill: Theme.dark ? #f5f6f8 : Theme.text;
     property <color> np-slider-track: Theme.dark ? #878a92 : #7d7d7d;
     property <length> pad-x: Math.clamp(root.width * 0.06, 24px, 96px);
-    property <length> art-size: Math.max(200px, Math.min(root.timeline-segments.length > 0 ? root.height * 0.50 : root.height * 0.56, root.width * 0.42));
+    property <length> gap: Math.clamp(root.width * 0.05, 24px, 72px);
+    // What the row of transport buttons takes.
+    property <length> details-min: 380px;
+    property <length> art-size: Math.max(120px, Math.min(root.timeline-segments.length > 0 ? root.height * 0.50 : root.height * 0.56, root.width * 0.42, root.width - 2 * root.pad-x - root.gap - root.details-min));
 
     // Whether the details sit at the top of their column, with Up Next below
     // them, or in its middle, with nothing to show there. It follows the
@@ -548,8 +548,10 @@ export component NowPlayingOverlay inherits Rectangle {
     background: Theme.bg;
     clip: true;
 
-    // Consume background clicks cleanly
-    TouchArea { }
+    // Consume background clicks and scrolling cleanly
+    TouchArea {
+        scroll-event => { accept }
+    }
 
     // Cover wash concentrated behind artwork on the left, fading into Theme.bg on the right
     if root.has-wash: Image {
@@ -641,7 +643,7 @@ export component NowPlayingOverlay inherits Rectangle {
                 padding-right: root.pad-x;
                 padding-top: 12px;
                 padding-bottom: root.timeline-segments.length > 0 ? 14px : 28px;
-                spacing: Math.clamp(root.width * 0.05, 24px, 72px);
+                spacing: root.gap;
                 alignment: center;
 
                 // Left: large square cover art with ambient cover-tinted halo & drop shadow
@@ -672,7 +674,7 @@ export component NowPlayingOverlay inherits Rectangle {
                 // Right: song metadata, seek bar, circular controls, volume, and Up Next
                 Rectangle {
                     horizontal-stretch: 0;
-                    width: Math.min(460px, Math.max(280px, root.width - root.art-size - 2 * root.pad-x - 48px));
+                    width: Math.clamp(root.width - root.art-size - 2 * root.pad-x - root.gap, root.details-min, 460px);
                     height: 100%;
                     clip: true;
 

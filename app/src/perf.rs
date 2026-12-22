@@ -3,7 +3,7 @@
 //! When `NYTRA_PROFILE` is unset (or `"0"`), every [`Scope`] is a single
 //! `OnceLock` atomic load and adds negligible overhead. When enabled, scopes
 //! slower than `NYTRA_PROFILE_MS` (default `1.0` ms) log their elapsed time
-//! and counters via `tracing::info!`, and periodic summaries can be printed.
+//! and counters via `tracing::info!`.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};

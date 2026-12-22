@@ -7,7 +7,6 @@ import { PopupModal, ContextMenu, ToastBanner, PlaylistDialog, HelpOverlay, Comm
 import {
     ActiveDownloadData,
     AlbumRowData,
-    ArtistSectionData,
     ArtistTabData,
     CreditPartData,
     HelpRowData,
@@ -80,7 +79,6 @@ export component MainWindow inherits Window {
     in property <bool> sync-active: false;
     in property <bool> sync-failed: false;
     in property <string> sync-label: "";
-    in property <float> sync-progress: -1.0;
     in property <bool> can-refresh: false;
     in property <bool> queue-open: false;
     in property <bool> help-open: false;
@@ -121,7 +119,6 @@ export component MainWindow inherits Window {
 
     // Artist detail state
     in property <string> artist-status: "loading";
-    in property <string> artist-id: "";
     in property <string> artist-name: "";
     in property <image> artist-avatar;
     in property <bool> artist-has-avatar: false;
@@ -131,21 +128,19 @@ export component MainWindow inherits Window {
     in property <[ArtistTabData]> artist-tabs;
     in property <bool> artist-remixed-active: false;
     in property <bool> artist-show-card-kind: false;
-    in property <[ArtistSectionData]> artist-sections;
+    in property <string> artist-heading: "";
+    in property <int> artist-heading-count: 0;
+    in property <[AlbumRowData]> artist-album-rows;
     in property <[TrackRowData]> artist-remix-tracks;
 
     // Player bar state
     in property <bool> player-has-track: false;
     in property <string> player-title: "";
     in property <string> player-subtitle: "";
-    in property <[CreditPartData]> player-artist-parts;
-    in property <string> player-album-id: "";
     in property <string> player-song-id: "";
     in property <image> player-cover;
     in property <bool> player-starred: false;
     in property <bool> player-playing: false;
-    in property <bool> player-loading: false;
-    in property <bool> player-has-next: false;
     in property <bool> player-shuffle: false;
     in property <string> player-repeat-mode: "off";
     in-out property <float> player-seek-secs: 0.0;
@@ -169,6 +164,8 @@ export component MainWindow inherits Window {
     in property <length> context-menu-x: 0px;
     in property <length> context-menu-y: 0px;
     in property <bool> context-menu-show-play-from: false;
+    in property <string> context-menu-cursor: "";
+    in property <int> context-menu-sub-cursor: -1;
     in property <bool> context-menu-show-go-album: false;
     in property <bool> context-menu-show-go-artist: false;
     in property <bool> context-menu-show-fav: false;
@@ -204,7 +201,6 @@ export component MainWindow inherits Window {
 
     // Now Playing fullscreen overlay state
     in property <bool> np-open: false;
-    in property <string> np-queue-name: "Queue";
     in property <string> np-track-title: "";
     in property <[CreditPartData]> np-artist-parts;
     in property <string> np-album-title: "";
@@ -216,7 +212,6 @@ export component MainWindow inherits Window {
     in property <color> np-halo: Theme.accent;
     in property <bool> np-starred: false;
     in property <bool> np-playing: false;
-    in property <bool> np-has-next: false;
     in property <bool> np-shuffle: false;
     in property <string> np-repeat-mode: "off";
     in-out property <float> np-seek-secs: 0.0;
@@ -326,7 +321,6 @@ export component MainWindow inherits Window {
     callback player-toggle-pause();
     callback player-prev();
     callback player-next();
-    callback player-stop();
     callback player-toggle-shuffle();
     callback player-cycle-repeat();
     callback player-seek-preview(float);
@@ -393,7 +387,7 @@ export component MainWindow inherits Window {
 
     // Settings callbacks
     callback settings-set-replay-gain-mode(int);
-    callback settings-set-preamp-db(float);
+    callback settings-set-preamp-db(float, bool);
     callback settings-set-prevent-clipping(bool);
     callback settings-start-sync();
     callback settings-convert-downloads();
@@ -427,6 +421,19 @@ export component MainWindow inherits Window {
 
     public function focus-palette() {
         palette-overlay.focus-input();
+    }
+
+    // The focused field goes with its page or dialog, and nothing would have
+    // the focus then: no shortcut would work.
+    changed active-view => {
+        if root.is-away {
+            root-focus.focus();
+        }
+    }
+    changed playlist-dialog-visible => {
+        if !root.playlist-dialog-visible {
+            root-focus.focus();
+        }
     }
 
     property <bool> is-away: root.active-view != "albums" && root.active-view != "playlists";
@@ -477,7 +484,6 @@ export component MainWindow inherits Window {
             sync-active: root.sync-active;
             sync-failed: root.sync-failed;
             sync-label: root.sync-label;
-            sync-progress: root.sync-progress;
             can-refresh: root.can-refresh;
             settings-open: root.active-view == "settings";
             help-open: root.help-open;
@@ -526,10 +532,6 @@ export component MainWindow inherits Window {
         Rectangle {
             vertical-stretch: 1;
             background: transparent;
-
-            if root.restoring: Rectangle {
-                background: transparent;
-            }
 
             login := LoginView {
                 visible: !root.restoring && !root.signed-in;
@@ -598,7 +600,6 @@ export component MainWindow inherits Window {
                         width: parent.width - 2 * Theme.edge;
                         height: 100%;
                         status: root.album-status;
-                        album-id: root.album-id;
                         album-title: root.album-title;
                         credits: root.album-credits;
                         release-label: root.album-release-label;
@@ -608,8 +609,6 @@ export component MainWindow inherits Window {
                         summary-line: root.album-summary-line;
                         genres: root.album-genres;
                         cover: root.album-cover;
-                        wash-image: root.album-wash;
-                        has-wash: root.album-has-wash;
                         starred: root.album-starred;
                         saved: root.album-saved;
                         offline-mode: root.offline-mode;
@@ -655,7 +654,6 @@ export component MainWindow inherits Window {
                         width: parent.width - 2 * Theme.edge;
                         height: 100%;
                         status: root.artist-status;
-                        artist-id: root.artist-id;
                         artist-name: root.artist-name;
                         avatar: root.artist-avatar;
                         has-avatar: root.artist-has-avatar;
@@ -666,7 +664,9 @@ export component MainWindow inherits Window {
                         remixed-active: root.artist-remixed-active;
                         show-card-kind: root.artist-show-card-kind;
                         columns: root.albums-columns;
-                        sections: root.artist-sections;
+                        heading: root.artist-heading;
+                        heading-count: root.artist-heading-count;
+                        album-rows: root.artist-album-rows;
                         remix-tracks: root.artist-remix-tracks;
                         offline-mode: root.offline-mode;
                         viewport-width-changed(w) => {
@@ -725,6 +725,7 @@ export component MainWindow inherits Window {
                         height: 100%;
                         status: root.playlists-status;
                         playlists: root.playlist-cards;
+                        offline-mode: root.offline-mode;
                         empty-text: root.playlists-empty-text;
                         retry => {
                             root.retry-view();
@@ -846,8 +847,8 @@ export component MainWindow inherits Window {
                         set-replay-gain-mode(i) => {
                             root.settings-set-replay-gain-mode(i);
                         }
-                        set-preamp-db(v) => {
-                            root.settings-set-preamp-db(v);
+                        set-preamp-db(v, save) => {
+                            root.settings-set-preamp-db(v, save);
                         }
                         set-prevent-clipping(b) => {
                             root.settings-set-prevent-clipping(b);
@@ -923,9 +924,6 @@ export component MainWindow inherits Window {
                         slots: root.queue-slots;
                         tracks: root.queue-tracks;
                         clearable: root.queue-clearable;
-                        close-panel => {
-                            root.toggle-queue();
-                        }
                         select-slot(id) => {
                             root.queue-select-slot(id);
                         }
@@ -946,9 +944,6 @@ export component MainWindow inherits Window {
                         }
                         remove-entry(id) => {
                             root.queue-remove-entry(id);
-                        }
-                        open-artist(id) => {
-                            root.open-artist(id);
                         }
                         context-menu(id, x, y) => {
                             root.queue-context-menu(id, x, y);
@@ -971,14 +966,10 @@ export component MainWindow inherits Window {
                 has-track: root.player-has-track;
                 track-title: root.player-title;
                 track-subtitle: root.player-subtitle;
-                artist-parts: root.player-artist-parts;
-                album-id: root.player-album-id;
                 song-id: root.player-song-id;
                 cover: root.player-cover;
                 starred: root.player-starred;
                 playing: root.player-playing;
-                loading: root.player-loading;
-                has-next: root.player-has-next;
                 shuffle: root.player-shuffle;
                 repeat-mode: root.player-repeat-mode;
                 seek-secs <=> root.player-seek-secs;
@@ -990,12 +981,6 @@ export component MainWindow inherits Window {
                 queue-open: root.queue-open;
                 open-now-playing => {
                     root.player-open-now-playing();
-                }
-                open-album(id) => {
-                    root.open-album(id);
-                }
-                open-artist(id) => {
-                    root.open-artist(id);
                 }
                 toggle-fav => {
                     root.player-toggle-fav();
@@ -1011,9 +996,6 @@ export component MainWindow inherits Window {
                 }
                 next-track => {
                     root.player-next();
-                }
-                stop-playback => {
-                    root.player-stop();
                 }
                 toggle-shuffle => {
                     root.player-toggle-shuffle();
@@ -1050,7 +1032,6 @@ export component MainWindow inherits Window {
     if !root.restoring && root.signed-in && root.np-open: NowPlayingOverlay {
         width: 100%;
         height: 100%;
-        queue-name: root.np-queue-name;
         track-title: root.np-track-title;
         artist-parts: root.np-artist-parts;
         album-title: root.np-album-title;
@@ -1062,7 +1043,6 @@ export component MainWindow inherits Window {
         halo-color: root.np-halo;
         starred: root.np-starred;
         playing: root.np-playing;
-        has-next: root.np-has-next;
         shuffle: root.np-shuffle;
         repeat-mode: root.np-repeat-mode;
         seek-secs <=> root.np-seek-secs;
@@ -1103,9 +1083,6 @@ export component MainWindow inherits Window {
         }
         next-track => {
             root.player-next();
-        }
-        stop-playback => {
-            root.player-stop();
         }
         toggle-shuffle => {
             root.player-toggle-shuffle();
@@ -1195,6 +1172,8 @@ export component MainWindow inherits Window {
         open-submenu: root.context-menu-submenu;
         queue-dests: root.context-menu-queues;
         playlist-dests: root.context-menu-playlists;
+        cursor: root.context-menu-cursor;
+        sub-cursor: root.context-menu-sub-cursor;
         dismiss => {
             root.context-menu-dismiss();
         }

@@ -95,10 +95,14 @@ pub async fn reload(shared: &Arc<Shared>) {
         }
         return;
     };
+    let session_gen = shared.generation();
     let read = tokio::task::spawn_blocking(move || {
         Ok::<_, library::Error>((store.starred()?, store.pending_star_count()?))
     })
     .await;
+    if shared.generation() != session_gen {
+        return;
+    }
     match read {
         Ok(Ok((all, n))) => {
             shared.set_starred(Arc::new(all));
@@ -209,8 +213,12 @@ pub async fn send(shared: &Arc<Shared>, client: Client) {
     let Some(store) = offline.0 else {
         return;
     };
+    let session_gen = shared.generation();
     let count = store.clone();
     let result = tokio::spawn(async move { store.send_stars(&client).await }).await;
+    if shared.generation() != session_gen {
+        return;
+    }
     match result {
         Ok(Ok(report)) => {
             if report.sent + report.dropped + report.failed > 0 {
@@ -226,7 +234,11 @@ pub async fn send(shared: &Arc<Shared>, client: Client) {
         Err(e) => tracing::warn!("favourites not sent: {e}"),
     }
     match tokio::task::spawn_blocking(move || count.pending_star_count()).await {
-        Ok(Ok(n)) => shared.set_favourites_waiting(n),
+        Ok(Ok(n)) => {
+            if shared.generation() == session_gen {
+                shared.set_favourites_waiting(n);
+            }
+        }
         Ok(Err(e)) => tracing::warn!("favourites waiting: {e}"),
         Err(e) => tracing::warn!("favourites waiting: {e}"),
     }

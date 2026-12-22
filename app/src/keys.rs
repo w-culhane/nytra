@@ -7,8 +7,6 @@
 //! [`route`] turns a key into a command, [`commands`] says which are available,
 //! and `keys_ui` carries one out.
 
-use serde::Deserialize;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Back,
@@ -110,47 +108,21 @@ pub type Entry = (Command, &'static str, &'static str);
 const MENU_KEYS: &str = ". / Shift+F10";
 
 /// A key press, as normalized by [`crate::keys_ui::key_event_to_stroke`].
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stroke {
     /// `KeyboardEvent.key`; a letter's case comes from Shift alone.
     pub key: String,
-    #[serde(default)]
     pub ctrl: bool,
-    #[serde(default)]
     pub alt: bool,
-    #[serde(default)]
     pub shift: bool,
-    #[serde(default)]
     pub meta: bool,
-    #[serde(default)]
     pub repeat: bool,
     /// Focus is in a text field.
-    #[serde(default)]
     pub editing: bool,
     /// ... the album search.
-    #[serde(default)]
     pub search: bool,
-    /// Focus is on a control (button, slider, link).
-    #[serde(default)]
-    pub control: bool,
-    /// Focus is in a menu or an open list.
-    #[serde(default)]
+    /// A menu is open.
     pub overlay: bool,
-    /// The focused album card.
-    #[serde(default)]
-    pub album: Option<String>,
-    /// The focused playlist card.
-    #[serde(default)]
-    pub playlist: Option<String>,
-    /// The focused track row (its index in the album or playlist).
-    #[serde(default)]
-    pub track: Option<usize>,
-    /// The focused queue panel row (its entry).
-    #[serde(default)]
-    pub entry: Option<player::EntryId>,
-    /// The focused "Up next" row in the now playing view (its entry).
-    #[serde(default)]
-    pub up_next: Option<player::EntryId>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -202,9 +174,7 @@ pub struct State {
 impl State {
     /// ←/→ (and h/l) seek, unless they move through a card grid.
     fn arrows_seek(&self) -> bool {
-        self.now_playing
-            || !matches!(self.page, Page::Albums | Page::Playlists | Page::Artist)
-            || self.queue_song
+        self.now_playing || !matches!(self.page, Page::Albums | Page::Artist) || self.queue_song
     }
 }
 
@@ -230,15 +200,11 @@ pub fn commands(s: &State) -> Vec<Entry> {
         if s.page != Page::Playlists {
             c.push((GoPlaylists, "gp", "Go to playlists"));
         }
-        c.push((
-            Search,
-            "/ · Ctrl+F",
-            if s.page == Page::Playlists {
-                "Search playlists"
-            } else {
-                "Search albums"
-            },
-        ));
+        match s.page {
+            Page::Albums => c.push((Search, "/ · Ctrl+F", "Search albums")),
+            Page::Playlists => c.push((Search, "/ · Ctrl+F", "Search playlists")),
+            _ => {}
+        }
         if matches!(s.page, Page::Albums | Page::Playlists) && s.can_refresh {
             c.push((Refresh, "r / F5", "Refresh library"));
         }
@@ -356,10 +322,8 @@ pub fn commands(s: &State) -> Vec<Entry> {
         Page::Albums => {}
         Page::Playlists => {
             c.extend([
-                (Left, "h / ←", "Select left"),
-                (Down, "j / ↓", "Select below"),
-                (Up, "k / ↑", "Select above"),
-                (Right, "l / →", "Select right"),
+                (Down, "j / ↓", "Select next playlist"),
+                (Up, "k / ↑", "Select previous playlist"),
                 (First, "gg / Home", "First playlist"),
                 (Last, "G / End", "Last playlist"),
                 (PageDown, "Ctrl+D / Page Down", "Next page"),
@@ -469,10 +433,21 @@ pub fn commands(s: &State) -> Vec<Entry> {
                     (Favourite, "f", "Favourite / unfavourite selected album"),
                 ]);
             } else {
+                if s.track_selected {
+                    c.extend([
+                        (Open, "Enter", "Play from selected track"),
+                        (AddToQueue, "a", "Add selected track to queue"),
+                        (PlayNext, "A", "Play selected track next"),
+                        (AddToNewQueue, "N", "Add selected track to a new queue"),
+                        (QueueMenu, MENU_KEYS, "Queue options for selected track"),
+                        (Favourite, "f", "Favourite / unfavourite selected track"),
+                    ]);
+                } else {
+                    c.push((Favourite, "f", "Favourite / unfavourite artist"));
+                }
                 c.extend([
                     (Play, "p", "Play artist"),
                     (ShuffleAlbum, "P", "Shuffle artist"),
-                    (Favourite, "f", "Favourite / unfavourite artist"),
                 ]);
             }
         }
@@ -519,14 +494,33 @@ pub fn commands(s: &State) -> Vec<Entry> {
     c
 }
 
+/// Whether a key may run `command` in `s`: if it's among the [`commands`], or
+/// works though there's no use in listing it.
+pub fn available(s: &State, command: Command) -> bool {
+    use Command::*;
+    match command {
+        // Also from pages without the toolbar's button.
+        Refresh => s.can_refresh,
+        // These leave the now playing view first.
+        Settings => true,
+        // Close the now playing view, though nothing plays any more.
+        NowPlaying if s.now_playing => true,
+        SeekPercent(_) => s.playing,
+        _ => commands(s).iter().any(|entry| entry.0 == command),
+    }
+}
+
 /// The help pane's rows, with pairs of keys on one row.
 pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
     use Command::*;
     // Help says what the keys do on a selection, whether or not there is one.
     let s = State {
         album_selected: true,
+        playlist_selected: true,
         track_selected: true,
         up_next_song: true,
+        // The queue panel's rows come last.
+        queue_song: false,
         ..s.clone()
     };
     let grid = !s.now_playing && matches!(s.page, Page::Albums | Page::Artist);
@@ -543,9 +537,10 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
                 Right | Up | Previous | SeekForward | VolumeDown => None,
                 Down if grid => None,
                 Down if s.now_playing => Some(("j/k / ↓↑", "Select up-next song")),
-                Down if s.page == Page::Album && !s.now_playing => {
+                Down if matches!(s.page, Page::Album | Page::Playlist) => {
                     Some(("j/k / ↓↑", "Select track"))
                 }
+                Down if s.page == Page::Playlists => Some(("j/k / ↓↑", "Select playlist")),
                 Down => Some(("j/k / ↓↑", "Scroll")),
                 Next => Some(("> / <", "Next / previous track")),
                 SeekBack if s.arrows_seek() => Some(("h/l / ←→", "Seek ±10 seconds")),
@@ -557,7 +552,7 @@ pub fn help_rows(s: &State) -> Vec<(&'static str, &'static str)> {
             }),
     );
     // With the queue panel open, its own keys, as if a song in it were selected.
-    if !s.queue_open {
+    if !s.queue_open || s.now_playing {
         return rows;
     }
     let queue = State {
@@ -587,12 +582,14 @@ pub enum Action {
     Run(Command),
     /// The first `g` of a `g` chord (`gg`, `gl`, `ga`, `gs`, `gq`, `gn`).
     PendingG,
-    /// Escape leaves the focused field or control before it navigates.
+    /// Escape leaves the focused field before it navigates.
     Blur,
     /// Up and down through an open menu.
     MoveInMenu(i32),
     /// Jump to first (`true`) or last (`false`) item in an open menu.
     JumpInMenu(bool),
+    /// Enter or Space in an open menu: do what the item under the cursor says.
+    ActivateInMenu,
     /// Left in an open menu: back from the queues to pick from.
     MenuBack,
     /// Right in an open menu: into the queues to pick from, if focused on it.
@@ -614,8 +611,8 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         if stroke.repeat {
             return Action::Nothing;
         }
-        // A field or control is let go of first; open layers still close at once.
-        if (stroke.editing || stroke.control) && !stroke.overlay && !s.help && !s.palette {
+        // A field is let go of first; open layers still close at once.
+        if stroke.editing && !stroke.overlay && !s.help && !s.palette {
             return Action::Blur;
         }
         return Action::Run(Back);
@@ -774,6 +771,9 @@ pub fn route(stroke: &Stroke, s: &State, g_recent: bool) -> Action {
         return Action::Nothing;
     }
     if stroke.overlay {
+        if matches!(key, "Enter" | " ") && plain && !stroke.editing && !stroke.repeat {
+            return Action::ActivateInMenu;
+        }
         return match command {
             Some(Down) if !stroke.editing => Action::MoveInMenu(1),
             Some(Up) if !stroke.editing => Action::MoveInMenu(-1),
@@ -899,18 +899,12 @@ mod tests {
             page: Page::Album,
             ..grid()
         };
-        let on_button = Stroke {
-            control: true,
+        let in_field = Stroke {
+            editing: true,
             ..press("Escape")
         };
-        assert_eq!(routes(&on_button, &s), Action::Blur);
+        assert_eq!(routes(&in_field, &s), Action::Blur);
         assert_eq!(routes(&press("Escape"), &s), Action::Run(Back));
-        // A selected track isn't a control: Escape goes straight back.
-        let on_row = Stroke {
-            track: Some(3),
-            ..press("Escape")
-        };
-        assert_eq!(routes(&on_row, &s), Action::Run(Back));
     }
 
     #[test]
@@ -940,13 +934,11 @@ mod tests {
         let s = grid();
         let down = Stroke {
             overlay: true,
-            control: true,
             ..press("j")
         };
         assert_eq!(routes(&down, &s), Action::MoveInMenu(1));
         let left = Stroke {
             overlay: true,
-            control: true,
             ..press("ArrowLeft")
         };
         assert_eq!(routes(&left, &s), Action::MenuBack);
@@ -955,6 +947,64 @@ mod tests {
             ..press("p")
         };
         assert_eq!(routes(&other, &s), Action::Nothing);
+        let enter = Stroke {
+            overlay: true,
+            ..press("Enter")
+        };
+        assert_eq!(routes(&enter, &s), Action::ActivateInMenu);
+    }
+
+    #[test]
+    fn keys_run_only_what_is_on_offer() {
+        let s = State {
+            queues: true,
+            several_queues: true,
+            playing: true,
+            ..grid()
+        };
+        for c in [RemoveQueue, ClearQueues, NextQueue, JumpCurrent] {
+            assert!(!available(&s, c), "{c:?} with the queue panel hidden");
+        }
+        let open = State {
+            queue_open: true,
+            ..s.clone()
+        };
+        for c in [RemoveQueue, ClearQueues, NextQueue, JumpCurrent] {
+            assert!(available(&open, c), "{c:?} with the queue panel open");
+        }
+        // The now playing view covers the page: its keys leave that alone.
+        let covered = State {
+            now_playing: true,
+            album_selected: true,
+            ..open
+        };
+        for c in [RemoveQueue, Play, Open, AddToQueue, QueueMenu, Sort, Help] {
+            assert!(!available(&covered, c), "{c:?} under now playing");
+        }
+        assert!(available(&covered, Settings) && available(&covered, NowPlaying));
+        assert!(available(&s, SeekPercent(7)) && !available(&grid(), SeekPercent(7)));
+        let album = State {
+            page: Page::Album,
+            ..grid()
+        };
+        assert!(available(&album, Refresh) && !available(&album, Search));
+    }
+
+    #[test]
+    fn help_lists_the_queue_panels_keys_once() {
+        let rows = help_rows(&State {
+            queue_open: true,
+            queue_song: true,
+            playing: true,
+            page: Page::Playlists,
+            ..grid()
+        });
+        for (keys, label) in &rows {
+            assert_eq!(rows.iter().filter(|r| r.1 == *label).count(), 1, "{keys}");
+        }
+        assert!(rows.contains(&("j/k / ↓↑", "Select playlist")));
+        assert!(rows.contains(&("Enter", "Play song")));
+        assert!(rows.contains(&("Enter", "Open selected playlist")));
     }
 
     #[test]
@@ -974,12 +1024,11 @@ mod tests {
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
         let s = grid();
         assert!(has(&s, Left) && has(&s, Sort) && has(&s, Refresh) && has(&s, Search));
-        // Elsewhere, only what applies there (Search works from every page).
+        // Elsewhere, only what applies there.
         for page in [Page::Album, Page::Settings] {
             let elsewhere = State { page, ..grid() };
-            assert!(has(&elsewhere, Search), "Search on {page:?}");
             assert!(has(&elsewhere, GoLibrary), "GoLibrary on {page:?}");
-            for c in [Refresh, Left, Sort, ReverseSort] {
+            for c in [Refresh, Search, Left, Sort, ReverseSort] {
                 assert!(!has(&elsewhere, c), "{c:?} on {page:?}");
             }
         }
@@ -1134,7 +1183,7 @@ mod tests {
     /// Verifies that [`crate::keys_ui::key_event_to_stroke`] can produce every
     /// bound shortcut key and `Ctrl+<key>` combination routed by `keys::route`.
     #[test]
-    fn keys_js_reports_every_bound_key() {
+    fn every_bound_key_is_reported() {
         use slint::platform::Key;
         let slint_named: [(&str, char); 17] = [
             ("Escape", char::from(Key::Escape)),
@@ -1363,13 +1412,11 @@ mod tests {
         // Context menu supports right arrow / l to enter submenu and Home/End.
         let right = Stroke {
             overlay: true,
-            control: true,
             ..press("l")
         };
         assert_eq!(routes(&right, &s), Action::MenuForward);
         let end = Stroke {
             overlay: true,
-            control: true,
             ..press("G")
         };
         assert_eq!(routes(&end, &s), Action::JumpInMenu(false));

@@ -9,8 +9,6 @@
 
 use slint::{Model, ModelNotify, ModelRc, VecModel};
 
-use crate::AlbumRowData;
-
 /// `rows` as the contents of `current`: changed rows are set in place and the
 /// tail grown or cut, when `current` is a `VecModel`. Otherwise (an empty
 /// default model, say) a new model holds them. Returns the model to show,
@@ -31,25 +29,6 @@ pub fn sync<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -
         model.remove(model.row_count() - 1);
     }
     current
-}
-
-/// A grid of album cards, one `Vec` per row, synced into `current` with each
-/// row's cards updated in their own model, so the cards keep their instances.
-pub fn sync_grid(
-    current: ModelRc<AlbumRowData>,
-    rows: Vec<Vec<crate::AlbumCardData>>,
-) -> ModelRc<AlbumRowData> {
-    let rows = rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, cards)| AlbumRowData {
-            items: sync(
-                current.row_data(i).map(|r| r.items).unwrap_or_default(),
-                cards,
-            ),
-        })
-        .collect();
-    sync(current, rows)
 }
 
 /// Tell the views of a custom model that its rows went from `old` to `new` in
@@ -89,24 +68,5 @@ mod tests {
     fn sync_makes_a_model_when_none_is_shown() {
         let shown = sync(ModelRc::default(), vec![1, 2]);
         assert_eq!(rows(&shown), [1, 2]);
-    }
-
-    #[test]
-    fn sync_grid_keeps_each_rows_cards_model() {
-        let card = |id: &str| crate::AlbumCardData {
-            id: id.into(),
-            ..Default::default()
-        };
-        let shown = sync_grid(ModelRc::default(), vec![vec![card("a"), card("b")]]);
-        let first = shown.row_data(0).unwrap().items;
-
-        let kept = sync_grid(
-            shown.clone(),
-            vec![vec![card("a"), card("c")], vec![card("d")]],
-        );
-        assert_eq!(kept, shown);
-        assert_eq!(shown.row_data(0).unwrap().items, first);
-        assert_eq!(first.row_data(1).unwrap().id, "c");
-        assert_eq!(shown.row_count(), 2);
     }
 }

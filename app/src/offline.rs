@@ -10,7 +10,7 @@ use player::Track;
 use subsonic::{AlbumWithSongs, ArtistWithAlbums, Client, Playlist, PlaylistWithSongs, Song};
 
 use crate::catalog::Catalog;
-use crate::state::Shared;
+use crate::state::{Shared, dirty};
 
 /// Downloads at once: bounds the load on the server, as a song can start a
 /// transcode. (The bitrate is a setting: see `config::OfflineConfig`.)
@@ -89,8 +89,6 @@ pub enum SyncState {
         total: usize,
         /// On disk so far: songs and covers, including this sync's downloads.
         bytes: u64,
-        /// Songs on disk so far, including this sync's downloads.
-        songs: usize,
     },
     /// The last sync stopped with an error, and why.
     Failed(String),
@@ -299,44 +297,50 @@ impl Drop for AbortOnDrop {
 }
 
 /// Runs `work` (a sync) on a Tokio worker, passing its progress to `on_progress`
-/// here. The work stops if this task is dropped (e.g. on sign-out), or, when
-/// `check_stop` is true and `shared.sync_stopped()` becomes true: then this
-/// returns `None`. Stopping mid-file leaves only a `.part` file, cleaned up
+/// here. The work stops if this task is dropped, the session ends (its library
+/// and login are not the next one's), or `shared.sync_stopped()` becomes true:
+/// then this returns `None`. Stopping mid-file leaves only a `.part` file, cleaned up
 /// when the library is next opened.
 async fn on_worker<T, F, Fut>(
     shared: &Arc<Shared>,
     work: impl FnOnce(tokio::sync::mpsc::UnboundedSender<library::SyncProgress>) -> F,
     mut on_progress: impl FnMut(library::SyncProgress) -> Fut,
-    check_stop: bool,
 ) -> Option<library::Result<T>>
 where
     T: Send + 'static,
     F: Future<Output = library::Result<T>> + Send + 'static,
     Fut: Future<Output = ()> + Send,
 {
-    if check_stop && shared.sync_stopped() {
+    let session_gen = shared.generation();
+    let stopped = || shared.sync_stopped() || shared.generation() != session_gen;
+    if stopped() {
         return None;
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(work(tx));
     let _abort = AbortOnDrop(task.abort_handle());
-    loop {
-        tokio::select! {
-            p = rx.recv() => match p {
-                Some(p) => on_progress(p).await,
-                None => break,
-            },
-            _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if check_stop => {}
+    let run = async {
+        while let Some(p) = rx.recv().await {
+            if stopped() {
+                return None;
+            }
+            on_progress(p).await;
         }
-        if check_stop && shared.sync_stopped() {
-            return None;
-        }
-    }
-    Some(task.await.unwrap_or_else(|e| {
-        Err(library::Error::Io(std::io::Error::other(format!(
-            "the sync stopped unexpectedly ({e})"
-        ))))
-    }))
+        Some(task.await.unwrap_or_else(|e| {
+            Err(library::Error::Io(std::io::Error::other(format!(
+                "the sync stopped unexpectedly ({e})"
+            ))))
+        }))
+    };
+    let result = tokio::select! {
+        result = run => result,
+        () = async {
+            while !stopped() {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        } => None,
+    };
+    result.filter(|_| shared.generation() == session_gen)
 }
 
 /// Metadata sync (see `library::sync`): makes the saved albums and songs match
@@ -347,8 +351,8 @@ pub async fn sync_metadata(
     shared: Arc<Shared>,
     client: Client,
     store: Arc<library::Store>,
-    check_stop: bool,
 ) -> Option<library::Result<library::MetadataReport>> {
+    let session_gen = shared.generation();
     let showing = matches!(shared.catalog(), Catalog::Ready(_));
     shared.set_metadata_step(MetadataStep::Starting);
     let covers_client = client.clone();
@@ -398,6 +402,10 @@ pub async fn sync_metadata(
                                 // otherwise leave nothing of the loading screen to capture.
                                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                             }
+                            // Those waits may have outlasted the session.
+                            if shared.generation() != session_gen {
+                                return;
+                            }
                             shared.set_catalog(Catalog::Ready(Arc::new(albums)));
                         }
                         library::SyncProgress::Songs { done, total } => {
@@ -411,7 +419,6 @@ pub async fn sync_metadata(
                 }
             }
         },
-        check_stop,
     )
     .await?;
     shared.set_unreachable(matches!(
@@ -420,6 +427,9 @@ pub async fn sync_metadata(
     ));
     if let Ok(report) = &result {
         shared.set_catalog(Catalog::Ready(Arc::new(report.albums.clone())));
+        if report.changes != library::Changes::default() {
+            shared.notify(dirty::PAGES);
+        }
         cache_album_covers(&shared, covers_client, covers_store, &report.albums);
     }
     // The sync sent any favourites waiting, and may have brought others.
@@ -490,7 +500,7 @@ async fn first_covers(
 /// offline. One pass at a time; not in smoke runs, whose timings it would
 /// disturb.
 fn cache_album_covers(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     client: Client,
     store: Arc<library::Store>,
     albums: &[subsonic::Album],
@@ -511,12 +521,26 @@ fn cache_album_covers(
         return;
     }
     let ids = grid_covers(shared, albums);
+    let shared = Arc::clone(shared);
+    let session_gen = shared.generation();
     tokio::spawn(async move {
-        let cached = store
-            .cache_covers(&client, ids, GRID_COVER_SIZE, ALBUM_COVERS_PARALLEL, |_| {})
-            .await;
-        if let Err(e) = cached {
-            tracing::info!("stopped caching the albums' covers: {e}");
+        tokio::select! {
+            cached = store.cache_covers(
+                &client,
+                ids,
+                GRID_COVER_SIZE,
+                ALBUM_COVERS_PARALLEL,
+                |_| {},
+            ) => {
+                if let Err(e) = cached {
+                    tracing::info!("stopped caching the albums' covers: {e}");
+                }
+            }
+            () = async {
+                while shared.generation() == session_gen {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            } => {}
         }
         RUNNING.store(false, Ordering::SeqCst);
     });
@@ -661,7 +685,10 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
         }
     } else {
         shared.set_refreshing(true);
-        let meta = sync_metadata(Arc::clone(&shared), client.clone(), store.clone(), true).await;
+        let meta = sync_metadata(Arc::clone(&shared), client.clone(), store.clone()).await;
+        if shared.generation() != session_gen {
+            return;
+        }
         shared.set_refreshing(false);
         meta.map(|m| {
             m.map(drop).map_err(|e| {
@@ -720,7 +747,7 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
         }
     }
     shared.set_held(None);
-    let (before, songs_before) = shared.usage().map_or((0, 0), |u| (u.bytes, u.offline));
+    let before = shared.usage().map_or(0, |u| u.bytes);
     let mut badges_at = Instant::now();
     let mut badges_downloaded = 0;
     let mut meter: Option<DownloadMeter> = None;
@@ -745,7 +772,6 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
                     done: p.downloaded + p.skipped,
                     total: p.total,
                     bytes: (before + p.saved_bytes).saturating_sub(p.replaced_bytes),
-                    songs: songs_before + p.downloaded - p.replaced,
                 };
                 let activity = meter
                     .get_or_insert_with(|| DownloadMeter::new(now))
@@ -771,12 +797,13 @@ pub async fn run_sync(shared: Arc<Shared>, client: Client, trigger: SyncTrigger)
                 }
             }
         },
-        true,
     )
     .await;
     if shared.generation() != session_gen {
         return;
     }
+    // Songs now have files, or others than before (converted ones).
+    shared.notify(dirty::PAGES);
     refresh_usage_now(&shared).await;
     match result {
         None => {
@@ -1550,33 +1577,6 @@ fn fetch_cover_later(
 }
 
 #[cfg(test)]
-fn cover_src(cover_id: &str, size: u32, album_id: Option<&str>) -> String {
-    let mut q = url::form_urlencoded::Serializer::new(String::new());
-    q.append_pair("id", cover_id)
-        .append_pair("size", &size.to_string());
-    if let Some(album) = album_id {
-        q.append_pair("album", album);
-    }
-    format!("/cover/?{}", q.finish())
-}
-
-/// Covers are saved without an extension; the bytes say what they are.
-#[cfg(test)]
-fn image_type(b: &[u8]) -> &'static str {
-    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if b.starts_with(b"\x89PNG") {
-        "image/png"
-    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
-        "image/webp"
-    } else if b.starts_with(b"GIF8") {
-        "image/gif"
-    } else {
-        "application/octet-stream"
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1660,14 +1660,7 @@ mod tests {
     }
 
     #[test]
-    fn cover_urls_round_trip() {
-        let src = cover_src("al-1 &x", 300, Some("a/1"));
-        assert_eq!(src, "/cover/?id=al-1+%26x&size=300&album=a%2F1");
-        let q: Vec<_> = url::form_urlencoded::parse(src.split_once('?').unwrap().1.as_bytes())
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        assert_eq!(q[0], ("id".into(), "al-1 &x".into()));
-        assert_eq!(image_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+    fn covers_stand_in_only_where_they_look_alike() {
         // The album page's 600 px cover can start as the grid's 300; the
         // grid's 300 never as now playing's 96 (too blurry).
         assert_eq!(stand_in_sizes(600), [1200, 300]);
@@ -1675,7 +1668,6 @@ mod tests {
         assert_eq!(stand_in_sizes(96), [300, 600, 1200]);
         // Now playing's 1200 can start as the album page's 600, no smaller.
         assert_eq!(stand_in_sizes(1200), [600]);
-        assert_eq!(image_type(b"\x89PNG\r\n"), "image/png");
     }
 
     #[test]

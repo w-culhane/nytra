@@ -23,8 +23,12 @@ use crate::state::Shared;
 use crate::{MainWindow, keys_ui};
 
 pub fn dir() -> Option<PathBuf> {
-    std::env::var_os("NYTRA_SMOKE").map(PathBuf::from)
+    std::env::var_os("NYTRA_SMOKE")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
 }
+
+const DEFAULT_SIZE: (u32, u32) = (1200, 800);
 
 /// Viewport size for smoke runs, overridable via `NYTRA_SMOKE_SIZE=WxH`.
 pub fn size() -> (u32, u32) {
@@ -34,7 +38,7 @@ pub fn size() -> (u32, u32) {
             let (w, h) = s.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))
         })
-        .unwrap_or((1200, 800))
+        .unwrap_or(DEFAULT_SIZE)
 }
 
 type UiTask = Box<dyn FnOnce() + Send + 'static>;
@@ -221,6 +225,19 @@ impl SmokeSession {
     }
 }
 
+impl SmokeSession {
+    /// Presses and releases a key, as the window system would send it.
+    fn press(&mut self, shared: &Arc<Shared>, text: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let text = text.into();
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        self.settle(shared, Duration::from_millis(60));
+    }
+}
+
 /// Runs the offscreen smoke scenario and saves PNG snapshots into `NYTRA_SMOKE`.
 pub fn run(
     app: &MainWindow,
@@ -245,9 +262,18 @@ pub fn run(
         return Ok(());
     }
 
+    // A login refused must not keep the next one from being sent.
+    let password = app.get_login_password();
+    app.set_login_password("not the password".into());
+    app.invoke_login_submit();
+    session.wait_until(shared, "login refused", Duration::from_secs(30), || {
+        !app.get_login_error().is_empty()
+    })?;
+    app.set_login_password(password);
+
     app.invoke_login_submit();
     session.wait_until(shared, "sign-in complete", Duration::from_secs(30), || {
-        app.get_signed_in() || !app.get_login_error().is_empty()
+        app.get_signed_in() || (!app.get_login_busy() && !app.get_login_error().is_empty())
     })?;
     if !app.get_login_error().is_empty() {
         return Err(format!("login failed: {}", app.get_login_error()));
@@ -269,10 +295,16 @@ pub fn run(
         return run_perf_benchmarks(app, shared, ctrl, &mut session);
     }
 
-    check_sort_dropdown(shared, &mut session)?;
-    check_card_raises(shared, &mut session)?;
+    // Some checks point at places known only for the default window size.
+    let default_size = (session.width, session.height) == DEFAULT_SIZE;
+    if default_size {
+        check_sort_dropdown(shared, &mut session)?;
+        check_card_raises(shared, &mut session)?;
+        check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
+    } else {
+        println!("smoke: not the default size, skipping the checks that point at places");
+    }
     check_cursor_starts_in_view(app, shared, ctrl, &mut session)?;
-    check_queue_panel_takes_two_columns(app, shared, ctrl, &mut session)?;
     check_covers_follow_scale(app, shared, &mut session)?;
     check_back_keeps_scroll(app, shared, ctrl, &mut session)?;
 
@@ -313,7 +345,11 @@ pub fn run(
         }
 
         if app.get_album_status() == "ready" {
-            check_hover_survives_enqueue(app, shared, &mut session)?;
+            if default_size {
+                check_hover_survives_enqueue(app, shared, &mut session)?;
+            }
+            check_keys_after_search(app, shared, ctrl, &mut session)?;
+            check_menu_by_keyboard(shared, ctrl, &mut session)?;
             app.invoke_album_play();
             session.wait_until(shared, "playback start", Duration::from_secs(15), || {
                 app.get_player_has_track()
@@ -343,9 +379,24 @@ pub fn run(
         })?;
         session.settle(shared, Duration::from_millis(300));
         session.snapshot(shared, "05-artist")?;
+        check_remix_by_keyboard(app, shared, ctrl, &mut session)?;
         app.invoke_go_back();
         session.settle(shared, Duration::from_millis(80));
     }
+
+    app.invoke_switch_tab("playlists".into());
+    session.settle(shared, Duration::from_millis(300));
+    session.snapshot(shared, "05-playlists")?;
+    app.invoke_playlists_create();
+    session.settle(shared, Duration::from_millis(120));
+    // Typed without a click first: the dialog's name field has the focus.
+    session.press(shared, "M");
+    session.snapshot(shared, "05-playlist-dialog")?;
+    if app.get_playlist_dialog_name() != "M" {
+        return Err("the playlist dialog's name field doesn't get what's typed".into());
+    }
+    app.invoke_playlist_dialog_dismiss();
+    session.settle(shared, Duration::from_millis(80));
 
     keys_ui::run_command(&mut ctrl.borrow_mut(), crate::keys::Command::Help);
     session.settle(shared, Duration::from_millis(120));
@@ -510,10 +561,13 @@ fn check_hover_survives_enqueue(
     use slint::platform::WindowEvent;
 
     // Right of the first row's title, clear of its text and buttons (see
-    // `03-album.png`): the tracks panel starts at the top bar's foot.
-    const ROW: (f32, f32) = (800.0, 83.0);
+    // `03-album.png`): the tracks panel starts at the top bar's foot, with a
+    // heading first on an album of several discs.
+    let tracks = app.get_album_tracks();
+    let heading = slint::Model::row_data(&tracks, 0).is_some_and(|row| row.is_disc_header);
+    let row = (800.0, if heading { 115.0 } else { 83.0 });
     let pixel = |session: &SmokeSession| {
-        let px = session.pixels[ROW.1 as usize * session.width as usize + ROW.0 as usize];
+        let px = session.pixels[row.1 as usize * session.width as usize + row.0 as usize];
         (px.r, px.g, px.b)
     };
     let window = Rc::clone(&session.window);
@@ -525,7 +579,7 @@ fn check_hover_survives_enqueue(
     };
 
     let idle = pixel(session);
-    point(session, ROW);
+    point(session, row);
     let hovered = pixel(session);
     if hovered == idle {
         return Err("hover check: the pointer is not over the first track row".into());
@@ -539,6 +593,99 @@ fn check_hover_survives_enqueue(
         return Err("adding a track to the queue dropped its row's hover".into());
     }
     println!("smoke: a row keeps its hover through a click on it");
+    Ok(())
+}
+
+/// Opening a page from the search field takes the field away; the shortcuts
+/// must work there still.
+fn check_keys_after_search(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    app.invoke_go_back();
+    session.settle(shared, Duration::from_millis(80));
+    app.invoke_focus_search();
+    session.settle(shared, Duration::from_millis(80));
+    if !app.get_search_has_focus() {
+        return Err("the search field didn't take the focus".into());
+    }
+    let Catalog::Ready(albums) = shared.catalog() else {
+        return Ok(());
+    };
+    app.invoke_open_album(albums[0].id.clone().into());
+    session.settle(shared, Duration::from_millis(200));
+    session.press(shared, "?");
+    if !ctrl.borrow().help_open {
+        return Err("no shortcut works on a page opened from the search field".into());
+    }
+    session.press(shared, slint::platform::Key::Escape);
+    if ctrl.borrow().help_open {
+        return Err("Escape left the help open".into());
+    }
+    println!("smoke: shortcuts work on a page opened from the search field");
+    Ok(())
+}
+
+/// On an album: the menu of the track under the cursor, with only the keyboard.
+fn check_menu_by_keyboard(
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use slint::platform::Key;
+    let queued = || shared.with_now_playing(|np| np.queue.len());
+    let before = queued();
+    session.press(shared, Key::DownArrow);
+    keys_ui::run_command(&mut ctrl.borrow_mut(), crate::keys::Command::QueueMenu);
+    session.settle(shared, Duration::from_millis(80));
+    // Play next, then Add to queue.
+    session.press(shared, Key::DownArrow);
+    session.press(shared, Key::DownArrow);
+    session.snapshot(shared, "03-album-menu")?;
+    session.press(shared, Key::Return);
+    session.settle(shared, Duration::from_millis(200));
+    if ctrl.borrow().playback_ui.context_menu.is_some() {
+        return Err("Enter left the menu open".into());
+    }
+    if queued() != before + 1 {
+        return Err(format!(
+            "Add to queue from the menu took the queue from {before} to {}",
+            queued()
+        ));
+    }
+    println!("smoke: the context menu works from the keyboard");
+    Ok(())
+}
+
+/// On an artist page with remixes: Enter plays the one under the cursor.
+fn check_remix_by_keyboard(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use slint::{Model, platform::Key};
+    if !app.get_artist_tabs().iter().any(|t| t.key == "remixed") {
+        return Ok(());
+    }
+    app.invoke_artist_select_tab("remixed".into());
+    session.settle(shared, Duration::from_millis(150));
+    session.press(shared, Key::DownArrow);
+    session.press(shared, Key::DownArrow);
+    session.snapshot(shared, "05-artist-remixes")?;
+    let Some(row) = app.get_artist_remix_tracks().iter().find(|r| r.selected) else {
+        return Err("the arrow keys put no cursor on the remixes".into());
+    };
+    session.press(shared, Key::Return);
+    session.settle(shared, Duration::from_millis(500));
+    let playing = shared.with_now_playing(|np| np.track.as_ref().map(|t| t.song.id.clone()));
+    if playing.as_deref() != Some(row.song_id.as_str()) {
+        return Err(format!("Enter on {:?} played {playing:?}", row.title));
+    }
+    ctrl.borrow().sync_current_library_view();
+    println!("smoke: Enter plays the remix under the cursor");
     Ok(())
 }
 

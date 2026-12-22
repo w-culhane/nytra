@@ -174,7 +174,7 @@ pub(crate) fn status_line(
             } else {
                 format!(
                     "{} songs downloaded · {} skipped · {} remaining",
-                    count(done - activity.skipped),
+                    count(done.saturating_sub(activity.skipped)),
                     count(activity.skipped),
                     count(remaining)
                 )
@@ -281,15 +281,6 @@ pub(crate) fn local_bytes(state: &SyncState, usage: Option<&Usage>) -> Option<u6
     match state {
         SyncState::Downloading { bytes, .. } => Some(*bytes),
         _ => usage.map(|u| u.bytes),
-    }
-}
-
-/// The songs on disk, following a download as it goes.
-#[cfg(test)]
-pub(crate) fn local_songs(state: &SyncState, usage: &Usage) -> usize {
-    match state {
-        SyncState::Downloading { songs, .. } => *songs,
-        _ => usage.offline,
     }
 }
 

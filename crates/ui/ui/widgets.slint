@@ -332,7 +332,6 @@ export component SearchField inherits Rectangle {
     in property <string> placeholder: "Search…";
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
-    callback cleared();
     callback down-pressed();
 
     public function focus-field() {
@@ -402,7 +401,6 @@ export component SearchField inherits Rectangle {
             clicked => {
                 root.text = "";
                 root.edited("");
-                root.cleared();
             }
         }
 

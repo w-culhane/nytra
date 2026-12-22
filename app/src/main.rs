@@ -214,13 +214,16 @@ pub async fn sign_out(shared: Arc<Shared>, note: Option<String>) {
     if shared.client().as_ref() != Some(&client) {
         return;
     }
+    // The session ends before the generation changes, so that nothing takes the
+    // old one for a new session to start.
+    shared.set_session(None);
     shared.bump_generation();
     shared.set_form(LoginForm {
         server: client.login().server.clone(),
         username: client.login().username.clone(),
         note,
     });
-    shared.set_session(None);
+    shared.clear_popup();
     shared.set_offline(offline::Offline::default());
     shared.reset_sync();
     if let Some(player) = shared.player() {

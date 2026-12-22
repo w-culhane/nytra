@@ -76,6 +76,7 @@ pub async fn add(shared: Arc<Shared>, client: Client, target: Target, dest: Dest
         Target::Tracks { tracks, name, .. } => (tracks, name),
         Target::Album { id, name } => match load_album(&client, &offline, Some(&shared), &id).await
         {
+            _ if !shared.is_session(&client) => return,
             Ok(a) => (to_tracks(&client, &offline, &a.song), name),
             Err(e) => {
                 shared.show_popup(Popup::load("Couldn't load this album", &e));
@@ -84,6 +85,7 @@ pub async fn add(shared: Arc<Shared>, client: Client, target: Target, dest: Dest
         },
         Target::Playlist { id, name } => {
             match load_playlist_by_id(&client, &offline, Some(&shared), &id).await {
+                _ if !shared.is_session(&client) => return,
                 Ok(p) => (to_tracks(&client, &offline, &p.entry), name),
                 Err(e) => {
                     shared.show_popup(Popup::load("Couldn't load this playlist", &e));
@@ -149,6 +151,7 @@ pub async fn play_from(shared: Arc<Shared>, client: Client, at: PlayFrom) {
     match at {
         PlayFrom::Album { album, index } => {
             match load_album(&client, &offline, Some(&shared), &album).await {
+                _ if !shared.is_session(&client) => {}
                 Ok(a) => crate::queues::play(
                     &shared,
                     to_tracks(&client, &offline, &a.song),
@@ -162,6 +165,7 @@ pub async fn play_from(shared: Arc<Shared>, client: Client, at: PlayFrom) {
         }
         PlayFrom::Playlist { playlist, index } => {
             match load_playlist_by_id(&client, &offline, Some(&shared), &playlist).await {
+                _ if !shared.is_session(&client) => {}
                 Ok(p) => crate::queues::play(
                     &shared,
                     to_tracks(&client, &offline, &p.entry),

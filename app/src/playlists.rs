@@ -1,12 +1,13 @@
 //! Playlists: listing, filtering, server mutations, and detail model helpers.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use subsonic::{Client, Playlist, PlaylistUpdate, Song};
 
 use crate::offline::Offline;
 use crate::queue::{PlayFrom, Target};
-use crate::state::{Popup, Shared};
+use crate::state::{Popup, Shared, dirty};
 
 /// Identifies either the virtual Favourites playlist or a server playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,8 +90,35 @@ pub fn move_entry<T>(entries: &mut Vec<T>, from: usize, to: usize) -> bool {
     true
 }
 
-/// Refreshes cached playlist data from the server after a mutation and bumps
-/// revision so open views reload.
+/// Changes to playlists' tracks, sent one at a time and in the order they were
+/// made: each is worked out on the list the ones before it leave.
+static EDITS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static EDITS_LEFT: AtomicUsize = AtomicUsize::new(0);
+
+/// A turn to change a playlist's tracks, held until dropped.
+struct EditTurn(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+
+impl EditTurn {
+    async fn wait() -> Self {
+        EDITS_LEFT.fetch_add(1, Ordering::AcqRel);
+        Self(EDITS.lock().await)
+    }
+
+    /// Whether no other change waits. While one does, what the server has is
+    /// behind what's shown, so there's no point in reading it.
+    fn is_last(&self) -> bool {
+        EDITS_LEFT.load(Ordering::Acquire) == 1
+    }
+}
+
+impl Drop for EditTurn {
+    fn drop(&mut self) {
+        EDITS_LEFT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Refreshes cached playlist data from the server after a mutation and has
+/// open views reload.
 pub(crate) async fn sync_after_mutation(
     shared: &Arc<Shared>,
     client: &Client,
@@ -108,9 +136,11 @@ pub(crate) async fn sync_after_mutation(
             let to_save = list.clone();
             let _ = tokio::task::spawn_blocking(move || store.save_playlists(&to_save)).await;
         }
-        shared.set_playlists(Some(list));
+        if shared.is_session(client) {
+            shared.set_playlists(Some(list));
+        }
     }
-    shared.bump_playlist_revision();
+    shared.notify(dirty::PLAYLISTS);
 }
 
 /// Appends `song_ids` to server playlist `playlist_id` and updates local state.
@@ -124,6 +154,7 @@ pub async fn add_songs_to_playlist(
     if song_ids.is_empty() {
         return;
     }
+    let turn = EditTurn::wait().await;
     let offline = shared.offline();
     let update = PlaylistUpdate {
         song_ids_to_add: &song_ids,
@@ -138,6 +169,9 @@ pub async fn add_songs_to_playlist(
                 format!("Added {n} tracks to {playlist_name}")
             };
             shared.show_toast(msg);
+            if !turn.is_last() {
+                return;
+            }
             sync_after_mutation(&shared, &client, &offline, Some(&playlist_id)).await;
         }
         Err(e) => shared.show_popup(Popup::load("Couldn't update playlist", &e)),
@@ -151,6 +185,7 @@ pub async fn remove_playlist_song(
     playlist_id: String,
     index: usize,
 ) {
+    let turn = EditTurn::wait().await;
     let offline = shared.offline();
     let indices = [index];
     let update = PlaylistUpdate {
@@ -160,11 +195,14 @@ pub async fn remove_playlist_song(
     match client.update_playlist(&playlist_id, &update).await {
         Ok(()) => {
             shared.show_toast("Removed from playlist");
+            if !turn.is_last() {
+                return;
+            }
             sync_after_mutation(&shared, &client, &offline, Some(&playlist_id)).await;
         }
         Err(e) => {
             shared.show_popup(Popup::load("Couldn't remove track", &e));
-            shared.bump_playlist_revision();
+            shared.notify(dirty::PLAYLISTS);
         }
     }
 }
@@ -176,8 +214,10 @@ pub async fn reorder_playlist_songs(
     playlist_id: String,
     song_ids: Vec<String>,
 ) {
+    let turn = EditTurn::wait().await;
     let offline = shared.offline();
     match client.replace_playlist_songs(&playlist_id, &song_ids).await {
+        Ok(_) if !turn.is_last() => {}
         Ok(Some(full)) => {
             if let Some(store) = offline.0.clone() {
                 let _ = tokio::task::spawn_blocking(move || store.save_playlist(&full)).await;
@@ -189,7 +229,7 @@ pub async fn reorder_playlist_songs(
         }
         Err(e) => {
             shared.show_popup(Popup::load("Couldn't reorder playlist", &e));
-            shared.bump_playlist_revision();
+            shared.notify(dirty::PLAYLISTS);
         }
     }
 }

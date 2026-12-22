@@ -61,19 +61,17 @@ pub struct Controller {
     pub help_open: bool,
     pub active_session_gen: Option<u64>,
     pub session_tasks: Vec<tokio::task::JoinHandle<()>>,
-    pub login_busy: bool,
-    pub login_error: String,
     pub mpris_art_id: Option<player::EntryId>,
     pub mpris_art_task: Option<tokio::task::JoinHandle<()>>,
 
     pub album_grid: Rc<AlbumGridModel>,
+    pub artist_grid: Rc<AlbumGridModel>,
     pub queue_model: Rc<QueueTrackModel>,
     pub playlist_track_model: Rc<PlaylistTrackModel>,
     pub up_next_model: Rc<UpNextModel>,
     pub library_view_stale: bool,
     pub grid_columns: usize,
     pub remixers: Option<HashMap<String, String>>,
-    pub remixers_gen: Option<u64>,
     pub view_req_seq: u64,
     pub album_page: Option<AlbumPageState>,
     pub artist_page: Option<ArtistPageState>,
@@ -99,8 +97,27 @@ pub struct Controller {
     pub palette_open: bool,
     pub palette_query: String,
     pub palette_selected: usize,
-    pub help_scroll_y: f32,
+    /// The commands the palette lists, as shown.
+    pub palette_commands: Vec<crate::keys::Command>,
     pub g_pressed_at: Option<Instant>,
+}
+
+/// The tracks remixed by the artist loaded, in the order shown.
+fn remix_tracks(client: &Client, loaded: &library_ui::ArtistLoaded) -> Vec<player::Track> {
+    let remixes = &loaded.data.remixes;
+    let files: HashMap<&str, &Option<String>> = remixes
+        .iter()
+        .map(|r| r.song.id.as_str())
+        .zip(&loaded.remix_files)
+        .collect();
+    let (songs, files): (Vec<_>, Vec<_>) = artist::sort_remixed_tracks(remixes)
+        .into_iter()
+        .map(|r| {
+            let file = files.get(r.song.id.as_str()).copied().cloned().flatten();
+            (r.song.clone(), file)
+        })
+        .unzip();
+    offline::tracks_from(client, &songs, &files)
 }
 
 impl Controller {
@@ -108,6 +125,8 @@ impl Controller {
         let covers = Arc::new(CoverCache::new());
         let album_grid = AlbumGridModel::new(Arc::clone(&shared), Arc::clone(&covers));
         app.set_album_rows(ModelRc::from(album_grid.clone()));
+        let artist_grid = AlbumGridModel::new(Arc::clone(&shared), Arc::clone(&covers));
+        app.set_artist_album_rows(ModelRc::from(artist_grid.clone()));
         let queue_model = QueueTrackModel::new(Arc::clone(&shared), Arc::clone(&covers));
         app.set_queue_tracks(ModelRc::from(queue_model.clone()));
         let playlist_track_model =
@@ -126,18 +145,16 @@ impl Controller {
             help_open: false,
             active_session_gen: None,
             session_tasks: Vec::new(),
-            login_busy: false,
-            login_error: String::new(),
             mpris_art_id: None,
             mpris_art_task: None,
             album_grid,
+            artist_grid,
             queue_model,
             playlist_track_model,
             up_next_model,
             library_view_stale: false,
             grid_columns: DEFAULT_COLUMNS,
             remixers: None,
-            remixers_gen: None,
             view_req_seq: 0,
             album_page: None,
             artist_page: None,
@@ -160,7 +177,7 @@ impl Controller {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
-            help_scroll_y: 0.0,
+            palette_commands: Vec::new(),
             g_pressed_at: None,
         }));
 
@@ -420,7 +437,6 @@ impl Controller {
         app.on_toggle_help(move || {
             let mut ctrl = c.borrow_mut();
             ctrl.help_open = !ctrl.help_open;
-            ctrl.help_scroll_y = 0.0;
             if let Some(app) = ctrl.window.upgrade() {
                 keys_ui::sync_help_overlay(&app, &ctrl);
                 if !ctrl.help_open {
@@ -508,6 +524,9 @@ impl Controller {
             let _scope = perf::Scope::start("on_toggle_queue");
             let mut ctrl = c.borrow_mut();
             ctrl.queue_open = !ctrl.queue_open;
+            if !ctrl.queue_open {
+                ctrl.playback_ui.selected_entry = None;
+            }
             if let Some(app) = ctrl.window.upgrade() {
                 app.set_queue_open(ctrl.queue_open);
                 if ctrl.queue_open {
@@ -671,6 +690,8 @@ impl Controller {
                 library_ui::key_to_filter(key.as_str()),
             ) {
                 page.filter = Some(filter);
+                page.selected_album = None;
+                page.selected_remix = None;
                 ctrl.sync_current_library_view();
             }
         });
@@ -768,11 +789,6 @@ impl Controller {
         let c = Rc::clone(ctrl);
         app.on_player_next(move || {
             playback_ui::send_queue_command(&c.borrow().shared, Command::Next);
-        });
-
-        let c = Rc::clone(ctrl);
-        app.on_player_stop(move || {
-            playback_ui::send_queue_command(&c.borrow().shared, Command::Stop);
         });
 
         let c = Rc::clone(ctrl);
@@ -960,6 +976,7 @@ impl Controller {
                 } else {
                     target_sub
                 };
+                ctx.cursor = None;
             }
             ctrl.sync_context_menu_ui();
         });
@@ -1343,11 +1360,19 @@ impl Controller {
         });
 
         let c = Rc::clone(ctrl);
-        app.on_settings_set_preamp_db(move |db| {
+        app.on_settings_set_preamp_db(move |db, save| {
             let ctrl = c.borrow();
             let mut cfg = config::playback();
             cfg.replay_gain_preamp_db = db;
-            let _ = config::set_playback(cfg);
+            if !save {
+                config::preview_playback(cfg);
+            } else if let Err(e) = config::set_playback(cfg) {
+                ctrl.shared.show_popup(Popup {
+                    title: "Couldn't save setting".into(),
+                    detail: e.to_string(),
+                    playback: false,
+                });
+            }
             if let Some(player) = ctrl.shared.player() {
                 player.send(Command::SetReplayGain(cfg.replay_gain_config()));
             }
@@ -1457,6 +1482,7 @@ impl Controller {
                 match res {
                     Ok(Ok(())) => {
                         offline::refresh_saved(&shared).await;
+                        shared.notify(dirty::PAGES);
                         offline::refresh_usage_now(&shared).await;
                         shared.show_toast("Downloads removed");
                     }
@@ -1543,18 +1569,16 @@ impl Controller {
     }
 
     fn submit_login(&mut self) {
-        if self.login_busy {
-            return;
-        }
         let Some(app) = self.window.upgrade() else {
             return;
         };
+        if app.get_login_busy() {
+            return;
+        }
         let server: String = app.get_login_server().into();
         let username: String = app.get_login_username().into();
         let password: String = app.get_login_password().into();
 
-        self.login_busy = true;
-        self.login_error.clear();
         app.set_login_busy(true);
         app.set_login_error(SharedString::new());
 
@@ -1619,8 +1643,23 @@ impl Controller {
         if bits & (dirty::CATALOG | dirty::SERVER | dirty::SYNC) != 0 {
             self.sync_toolbar();
         }
-        if bits & dirty::CATALOG != 0 && self.active_session_gen.is_some() {
+        if bits & dirty::PAGES != 0 && self.active_session_gen.is_some() {
             self.refresh_remixers();
+            self.album_stash.clear();
+            self.artist_stash.clear();
+            self.reload_pages();
+        }
+        if bits & dirty::PLAYLISTS != 0 {
+            self.reload_playlist_page();
+        }
+        if bits & dirty::FAVOURITES != 0
+            && self.view != View::Playlist(PlaylistId::Favourites)
+            && self
+                .playlist_page
+                .as_ref()
+                .is_some_and(|p| p.id == PlaylistId::Favourites)
+        {
+            self.playlist_page = None;
         }
         let view_dirty = bits
             & (dirty::CATALOG
@@ -1634,10 +1673,6 @@ impl Controller {
         if view_dirty {
             if self.now_playing_open {
                 self.library_view_stale = true;
-            } else if bits & dirty::PLAYLISTS != 0
-                && let View::Playlist(id) = self.view.clone()
-            {
-                self.start_playlist_load(id);
             } else {
                 self.sync_current_library_view();
             }
@@ -1745,7 +1780,6 @@ impl Controller {
         } else {
             self.stop_session_tasks();
             self.active_session_gen = None;
-            self.login_busy = false;
             self.view = View::Albums;
             self.history.clear();
             self.album_page = None;
@@ -1761,7 +1795,6 @@ impl Controller {
             self.palette_open = false;
             self.palette_query.clear();
             self.palette_selected = 0;
-            self.help_scroll_y = 0.0;
             self.g_pressed_at = None;
             self.now_playing_open = false;
             self.last_timeline = None;
@@ -1770,7 +1803,6 @@ impl Controller {
             self.confirm_remove_downloads = false;
             self.cover_cache_bytes = None;
             self.remixers = None;
-            self.remixers_gen = None;
             self.playback_ui = PlaybackUiState::default();
             self.sync_context_menu_ui();
             self.sync_playlist_dialog_ui();
@@ -1802,7 +1834,6 @@ impl Controller {
         self.album_stash.clear();
         self.artist_stash.clear();
         self.remixers = None;
-        self.remixers_gen = None;
         self.sync_view_props();
         if let Some(app) = self.window.upgrade() {
             app.set_albums_scroll_y(0.0);
@@ -1893,12 +1924,36 @@ impl Controller {
         self.sync_current_library_view();
     }
 
+    /// Loads the page shown again, as what it was loaded from changed, and
+    /// forgets the others, to load when they're next opened.
+    fn reload_pages(&mut self) {
+        match self.view.clone() {
+            View::Album(id) => self.start_album_load(id),
+            _ => self.album_page = None,
+        }
+        match self.view.clone() {
+            View::Artist(id) => self.start_artist_load(id),
+            _ => self.artist_page = None,
+        }
+        self.reload_playlist_page();
+    }
+
+    fn reload_playlist_page(&mut self) {
+        match self.view.clone() {
+            View::Playlist(id) => self.start_playlist_load(id),
+            _ => self.playlist_page = None,
+        }
+    }
+
     fn ensure_active_view_loaded(&mut self) {
         match &self.view {
             // A loaded page being replaced is stashed rather than dropped, so
             // that going back to it later needs no reload.
             View::Album(id) => {
-                let need = self.album_page.as_ref().is_none_or(|p| &p.id != id);
+                let need = self
+                    .album_page
+                    .as_ref()
+                    .is_none_or(|p| &p.id != id || matches!(p.status, PageStatus::Failed));
                 if need {
                     let id = id.clone();
                     if let Some(old) = self.album_page.take()
@@ -1913,7 +1968,10 @@ impl Controller {
                 }
             }
             View::Artist(id) => {
-                let need = self.artist_page.as_ref().is_none_or(|p| &p.id != id);
+                let need = self
+                    .artist_page
+                    .as_ref()
+                    .is_none_or(|p| &p.id != id || matches!(p.status, PageStatus::Failed));
                 if need {
                     let id = id.clone();
                     if let Some(old) = self.artist_page.take()
@@ -1933,7 +1991,10 @@ impl Controller {
                 }
             }
             View::Playlist(id) => {
-                let need = self.playlist_page.as_ref().is_none_or(|p| &p.id != id);
+                let need = self
+                    .playlist_page
+                    .as_ref()
+                    .is_none_or(|p| &p.id != id || matches!(p.status, PageStatus::Failed));
                 if need {
                     self.start_playlist_load(id.clone());
                 }
@@ -1969,12 +2030,20 @@ impl Controller {
         self.view_req_seq += 1;
         let seq = self.view_req_seq;
         let gen_id = self.shared.generation();
-        self.album_page = Some(AlbumPageState {
-            id: id.clone(),
-            req_seq: seq,
-            status: PageStatus::Loading,
-            selected_track: None,
-        });
+        // A page loaded again shows what it had, with its cursor, meanwhile.
+        match self.album_page.as_mut() {
+            Some(page) if page.id == id && matches!(page.status, PageStatus::Ready(_)) => {
+                page.req_seq = seq;
+            }
+            _ => {
+                self.album_page = Some(AlbumPageState {
+                    id: id.clone(),
+                    req_seq: seq,
+                    status: PageStatus::Loading,
+                    selected_track: None,
+                });
+            }
+        }
         let shared = Arc::clone(&self.shared);
         crate::runtime::spawn(async move {
             let res = library_ui::fetch_album_page(shared, client, id.clone()).await;
@@ -1989,7 +2058,13 @@ impl Controller {
                     return;
                 }
                 match res {
-                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Ok(loaded) => {
+                        page.selected_track =
+                            page.selected_track.filter(|&i| i < loaded.data.song.len());
+                        page.status = PageStatus::Ready(loaded);
+                    }
+                    // Loading it again failed: what's shown is better than nothing.
+                    Err(_) if matches!(page.status, PageStatus::Ready(_)) => {}
                     Err(_) => page.status = PageStatus::Failed,
                 }
                 ctrl.sync_current_library_view();
@@ -2004,14 +2079,22 @@ impl Controller {
         self.view_req_seq += 1;
         let seq = self.view_req_seq;
         let gen_id = self.shared.generation();
-        self.artist_page = Some(ArtistPageState {
-            id: id.clone(),
-            req_seq: seq,
-            status: PageStatus::Loading,
-            filter: None,
-            selected_album: None,
-            selected_remix: None,
-        });
+        // A page loaded again shows what it had, with its cursor, meanwhile.
+        match self.artist_page.as_mut() {
+            Some(page) if page.id == id && matches!(page.status, PageStatus::Ready(_)) => {
+                page.req_seq = seq;
+            }
+            _ => {
+                self.artist_page = Some(ArtistPageState {
+                    id: id.clone(),
+                    req_seq: seq,
+                    status: PageStatus::Loading,
+                    filter: None,
+                    selected_album: None,
+                    selected_remix: None,
+                });
+            }
+        }
         let shared = Arc::clone(&self.shared);
         crate::runtime::spawn(async move {
             let res = library_ui::fetch_artist_page(shared, client, id.clone()).await;
@@ -2026,7 +2109,14 @@ impl Controller {
                     return;
                 }
                 match res {
-                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Ok(loaded) => {
+                        page.selected_remix = page
+                            .selected_remix
+                            .filter(|&i| i < loaded.data.remixes.len());
+                        page.status = PageStatus::Ready(loaded);
+                    }
+                    // Loading it again failed: what's shown is better than nothing.
+                    Err(_) if matches!(page.status, PageStatus::Ready(_)) => {}
                     Err(_) => page.status = PageStatus::Failed,
                 }
                 ctrl.sync_current_library_view();
@@ -2039,7 +2129,6 @@ impl Controller {
             return;
         };
         let offline = self.shared.offline();
-        self.remixers_gen = Some(gen_id);
         crate::runtime::spawn(async move {
             let map = library_ui::fetch_album_remixers(offline).await;
             post_to_ui(move |ctrl| {
@@ -2082,6 +2171,7 @@ impl Controller {
                         &app,
                         &self.shared,
                         &self.covers,
+                        &self.artist_grid,
                         page,
                         self.grid_columns,
                     );
@@ -2211,56 +2301,17 @@ impl Controller {
         let info = &data.artist.artist;
         match active {
             Some(Filter::Remixed) => {
-                let sorted = artist::sort_remixed_tracks(&data.remixes);
-                let songs: Vec<_> = sorted.iter().map(|r| r.song.clone()).collect();
-                let files: Vec<_> = sorted
-                    .iter()
-                    .map(|r| {
-                        data.remixes
-                            .iter()
-                            .position(|x| x.song.id == r.song.id)
-                            .and_then(|i| loaded.remix_files.get(i).cloned().unwrap_or(None))
-                    })
-                    .collect();
-                let tracks = offline::tracks_from(&client, &songs, &files);
                 queues::play(
                     &self.shared,
-                    tracks,
+                    remix_tracks(&client, loaded),
                     0,
                     Some(shuffle),
                     &info.name,
                     Some(format!("artist:{}", info.id)),
                 );
             }
-            Some(Filter::All) => {
-                let ids: Vec<String> = artist::all_newest_first(&data.artist.album)
-                    .into_iter()
-                    .map(|a| a.id.clone())
-                    .collect();
-                library_ui::play_artist_releases(
-                    Arc::clone(&self.shared),
-                    info.name.clone(),
-                    info.id.clone(),
-                    ids,
-                    shuffle,
-                );
-            }
-            Some(Filter::Group(g)) => {
-                let ids: Vec<String> = sections
-                    .iter()
-                    .find(|s| s.group == g)
-                    .map(|s| s.albums.iter().map(|a| a.id.clone()).collect())
-                    .unwrap_or_default();
-                library_ui::play_artist_releases(
-                    Arc::clone(&self.shared),
-                    info.name.clone(),
-                    info.id.clone(),
-                    ids,
-                    shuffle,
-                );
-            }
-            Some(Filter::AppearsOn) => {
-                let ids: Vec<String> = artist::sort_appearances(&data.appears_on)
+            Some(_) => {
+                let ids: Vec<String> = library_ui::artist_grid_albums(data, active)
                     .into_iter()
                     .map(|a| a.id.clone())
                     .collect();
@@ -2294,19 +2345,7 @@ impl Controller {
             .iter()
             .position(|r| r.song.id == target.song.id)
             .unwrap_or(0);
-        let songs: Vec<_> = sorted.iter().map(|r| r.song.clone()).collect();
-        let files: Vec<_> = sorted
-            .iter()
-            .map(|r| {
-                loaded
-                    .data
-                    .remixes
-                    .iter()
-                    .position(|x| x.song.id == r.song.id)
-                    .and_then(|i| loaded.remix_files.get(i).cloned().unwrap_or(None))
-            })
-            .collect();
-        let tracks = offline::tracks_from(&client, &songs, &files);
+        let tracks = remix_tracks(&client, loaded);
         let info = &loaded.data.artist.artist;
         queues::play(
             &self.shared,
@@ -2318,30 +2357,34 @@ impl Controller {
         );
     }
 
+    /// The remix shown at `row`, as its index in what was loaded.
+    pub(crate) fn remix_at_row(&self, row: usize) -> Option<usize> {
+        let PageStatus::Ready(loaded) = &self.artist_page.as_ref()?.status else {
+            return None;
+        };
+        let remixes = &loaded.data.remixes;
+        let id = &artist::sort_remixed_tracks(remixes).get(row)?.song.id;
+        remixes.iter().position(|r| r.song.id == *id)
+    }
+
+    pub(crate) fn remix_target(&self, orig_idx: usize) -> Option<Target> {
+        let client = self.shared.client()?;
+        let PageStatus::Ready(loaded) = &self.artist_page.as_ref()?.status else {
+            return None;
+        };
+        let song = &loaded.data.remixes.get(orig_idx)?.song;
+        let file = loaded.remix_files.get(orig_idx).cloned().flatten();
+        Some(Target::Tracks {
+            tracks: offline::tracks_from(&client, std::slice::from_ref(song), &[file]),
+            name: song.title.clone(),
+            from: None,
+        })
+    }
+
     fn enqueue_loaded_artist_remix(&self, orig_idx: usize) {
-        let Some(client) = self.shared.client() else {
-            return;
-        };
-        let Some(page) = self.artist_page.as_ref() else {
-            return;
-        };
-        let PageStatus::Ready(loaded) = &page.status else {
-            return;
-        };
-        let Some(item) = loaded.data.remixes.get(orig_idx) else {
-            return;
-        };
-        let file = loaded.remix_files.get(orig_idx).cloned().unwrap_or(None);
-        let tracks = offline::tracks_from(&client, std::slice::from_ref(&item.song), &[file]);
-        queue::enqueue(
-            Arc::clone(&self.shared),
-            client,
-            Target::Tracks {
-                tracks,
-                name: item.song.title.clone(),
-                from: None,
-            },
-        );
+        if let (Some(client), Some(target)) = (self.shared.client(), self.remix_target(orig_idx)) {
+            queue::enqueue(Arc::clone(&self.shared), client, target);
+        }
     }
 
     pub(crate) fn open_album_context_menu(&mut self, id: String, x: f32, y: f32) {
@@ -2390,6 +2433,7 @@ impl Controller {
             artist_id,
             fav: Some((StarKind::Album, id, None)),
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2430,12 +2474,13 @@ impl Controller {
             artist_id,
             fav: Some((StarKind::Song, song.id.clone(), Some(aid))),
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
 
-    fn open_artist_remix_context_menu(&mut self, orig_idx: usize, x: f32, y: f32) {
-        let Some(client) = self.shared.client() else {
+    pub(crate) fn open_artist_remix_context_menu(&mut self, orig_idx: usize, x: f32, y: f32) {
+        let Some(target) = self.remix_target(orig_idx) else {
             return;
         };
         let Some(page) = self.artist_page.as_ref() else {
@@ -2447,8 +2492,6 @@ impl Controller {
         let Some(item) = loaded.data.remixes.get(orig_idx) else {
             return;
         };
-        let file = loaded.remix_files.get(orig_idx).cloned().unwrap_or(None);
-        let tracks = offline::tracks_from(&client, std::slice::from_ref(&item.song), &[file]);
         let artist_id = item
             .song
             .artist_id
@@ -2458,11 +2501,7 @@ impl Controller {
             menu: Menu {
                 x: x as f64,
                 y: y as f64,
-                target: Target::Tracks {
-                    tracks,
-                    name: item.song.title.clone(),
-                    from: None,
-                },
+                target,
                 submenu: None,
             },
             album_id: Some(item.album.id.clone()),
@@ -2473,6 +2512,7 @@ impl Controller {
                 Some(item.album.id.clone()),
             )),
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2514,6 +2554,7 @@ impl Controller {
             artist_id,
             fav: Some((StarKind::Song, sid, album_id)),
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2540,6 +2581,7 @@ impl Controller {
             artist_id: None,
             fav: None,
             picker: Some(h),
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2633,12 +2675,20 @@ impl Controller {
         self.view_req_seq += 1;
         let seq = self.view_req_seq;
         let gen_id = self.shared.generation();
-        self.playlist_page = Some(PlaylistPageState {
-            id: id.clone(),
-            req_seq: seq,
-            status: PageStatus::Loading,
-            selected_track: None,
-        });
+        // A page loaded again shows what it had, with its cursor, meanwhile.
+        match self.playlist_page.as_mut() {
+            Some(page) if page.id == id && matches!(page.status, PageStatus::Ready(_)) => {
+                page.req_seq = seq;
+            }
+            _ => {
+                self.playlist_page = Some(PlaylistPageState {
+                    id: id.clone(),
+                    req_seq: seq,
+                    status: PageStatus::Loading,
+                    selected_track: None,
+                });
+            }
+        }
         let shared = Arc::clone(&self.shared);
         crate::runtime::spawn(async move {
             let res = playlists_ui::fetch_playlist_page(shared, client, id.clone()).await;
@@ -2653,7 +2703,16 @@ impl Controller {
                     return;
                 }
                 match res {
-                    Ok(loaded) => page.status = PageStatus::Ready(loaded),
+                    Ok(loaded) => {
+                        // Removing the last track leaves the cursor on the one before.
+                        page.selected_track = match (page.selected_track, loaded.data.entry.len()) {
+                            (Some(i), len) if len > 0 => Some(i.min(len - 1)),
+                            _ => None,
+                        };
+                        page.status = PageStatus::Ready(loaded);
+                    }
+                    // Loading it again failed: what's shown is better than nothing.
+                    Err(_) if matches!(page.status, PageStatus::Ready(_)) => {}
                     Err(_) => page.status = PageStatus::Failed,
                 }
                 ctrl.sync_current_library_view();
@@ -2734,6 +2793,7 @@ impl Controller {
             artist_id: None,
             fav: None,
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2796,30 +2856,35 @@ impl Controller {
         );
     }
 
-    pub(crate) fn move_loaded_playlist_track(&mut self, from: usize, to: usize) {
+    /// Returns whether the track moved.
+    pub(crate) fn move_loaded_playlist_track(&mut self, from: usize, to: usize) -> bool {
         let Some(client) = self.shared.client() else {
-            return;
+            return false;
         };
         let Some(page) = self.playlist_page.as_mut() else {
-            return;
+            return false;
         };
         let PlaylistId::Server(pid) = page.id.clone() else {
-            return;
+            return false;
         };
         let PageStatus::Ready(loaded) = &mut page.status else {
-            return;
+            return false;
         };
         if !playlists::move_entry(&mut loaded.data.entry, from, to) {
-            return;
+            return false;
         }
         playlists::move_entry(&mut loaded.files, from, to);
         playlists::move_entry(&mut loaded.tracks, from, to);
+        // A load underway has the list from before this change.
+        self.view_req_seq += 1;
+        page.req_seq = self.view_req_seq;
         let song_ids: Vec<String> = loaded.data.entry.iter().map(|s| s.id.clone()).collect();
         self.sync_current_library_view();
         let shared = Arc::clone(&self.shared);
         crate::runtime::spawn_local(move || async move {
             playlists::reorder_playlist_songs(shared, client, pid, song_ids).await;
         });
+        true
     }
 
     pub(crate) fn remove_loaded_playlist_track(&mut self, idx: usize) {
@@ -2845,6 +2910,13 @@ impl Controller {
         if idx < loaded.tracks.len() {
             loaded.tracks.remove(idx);
         }
+        let last = loaded.data.entry.len().checked_sub(1);
+        page.selected_track = page
+            .selected_track
+            .and_then(|i| last.map(|last| i.min(last)));
+        // A load underway has the list from before this change.
+        self.view_req_seq += 1;
+        page.req_seq = self.view_req_seq;
         self.sync_current_library_view();
         let shared = Arc::clone(&self.shared);
         crate::runtime::spawn_local(move || async move {
@@ -2878,6 +2950,7 @@ impl Controller {
             artist_id,
             fav: Some((StarKind::Song, song.id.clone(), album_id)),
             picker: None,
+            cursor: None,
         });
         self.sync_context_menu_ui();
     }
@@ -2933,12 +3006,10 @@ impl Controller {
             app.set_sync_active(active);
             app.set_sync_failed(failed);
             app.set_sync_label(phase.label().into());
-            app.set_sync_progress(phase.progress().unwrap_or(-1.0) as f32);
         } else {
             app.set_sync_active(false);
             app.set_sync_failed(false);
             app.set_sync_label(SharedString::new());
-            app.set_sync_progress(-1.0);
         }
     }
 

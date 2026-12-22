@@ -1,7 +1,7 @@
 import { ListView } from "scroll.slint";
 import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
-import { AlbumRowData, ArtistSectionData, ArtistTabData, TrackRowData } from "models.slint";
+import { AlbumRowData, ArtistTabData, TrackRowData } from "models.slint";
 import { CoverImage, NytraButton, IconButton, LinkLabel, RowAction } from "widgets.slint";
 import { AlbumCard } from "albums.slint";
 import { CreditRun } from "album.slint";
@@ -197,7 +197,6 @@ component RemixTrackRow inherits Rectangle {
 
 export component ArtistView inherits Rectangle {
     in property <string> status: "loading"; // "loading" | "failed" | "ready"
-    in property <string> artist-id: "";
     in property <string> artist-name: "";
     in property <image> avatar;
     in property <bool> has-avatar: false;
@@ -208,7 +207,10 @@ export component ArtistView inherits Rectangle {
     in property <bool> remixed-active: false;
     in property <bool> show-card-kind: false;
     in property <int> columns: 5;
-    in property <[ArtistSectionData]> sections;
+    // The albums' heading, when they aren't all of the artist's own.
+    in property <string> heading: "";
+    in property <int> heading-count: 0;
+    in property <[AlbumRowData]> album-rows;
     in property <[TrackRowData]> remix-tracks;
     in property <bool> offline-mode: false;
 
@@ -314,17 +316,12 @@ export component ArtistView inherits Rectangle {
                 alignment: center;
                 spacing: 8px;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-
-                    Text {
-                        text: root.artist-name;
-                        color: Theme.text;
-                        font-size: 26px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
+                Text {
+                    text: root.artist-name;
+                    color: Theme.text;
+                    font-size: 26px;
+                    font-weight: 600;
+                    overflow: elide;
                 }
 
                 if root.summary-line != "": Text {
@@ -395,10 +392,11 @@ export component ArtistView inherits Rectangle {
             }
         }
 
-        // Release-type filter chips
-        if root.tabs.length > 0: HorizontalLayout {
+        // Release-type filter chips, wrapping onto further lines
+        if root.tabs.length > 0: FlexboxLayout {
             spacing: 6px;
             alignment: start;
+            cross-axis-alignment: start;
 
             for tab in root.tabs: Rectangle {
                 height: 30px;
@@ -477,83 +475,83 @@ export component ArtistView inherits Rectangle {
             }
         }
 
-        // Discography sections grid
+        // Discography grid
+        if !root.remixed-active && root.heading != "": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            Text {
+                text: root.heading;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: root.heading-count;
+                color: Theme.muted;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+        }
+
         if !root.remixed-active: grid := ListView {
             vertical-stretch: 1;
 
-            for sec in root.sections: sec-box := VerticalLayout {
-                spacing: 8px;
-                padding-bottom: 16px;
+            // Follow the keyboard's cursor (see `Steer`).
+            property <int> reveal: Steer.reveal-tick;
+            changed reveal => {
+                if Steer.reveal-list == "main" {
+                    if Steer.anchor {
+                        Steer.settle(root.album-rows.length, self.content-height, self.visible-height, self.content-y);
+                    } else {
+                        self.content-y = Steer.reveal-y(root.album-rows.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+            }
 
-                // A raised card draws over what is around it, so its row and
-                // section stack above theirs (see `AlbumCard.stacking`).
+            for row in root.album-rows: row-box := HorizontalLayout {
+                spacing: Theme.card-gap;
+                padding-bottom: 6px;
+                padding-right: 4px;
+
+                // A raised card draws over the rows around it (see `AlbumCard.stacking`).
                 property <int> raised: 0;
                 property <int> lifted: 0;
                 z: self.raised > 0 ? 2 : (self.lifted > 0 ? 1 : 0);
 
-                if sec.heading != "": HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
+                property <length> card-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns);
 
-                    Text {
-                        text: sec.heading;
-                        color: Theme.text;
-                        font-size: 17px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                for card in row.items: AlbumCard {
+                    width: card-w;
+                    card: card;
+                    view-origin: grid.absolute-position;
+                    view-width: grid.visible-width;
+                    view-height: grid.visible-height;
+                    offline-mode: root.offline-mode;
+                    show-kind: root.show-card-kind;
+                    open-album(id) => {
+                        root.open-album(id);
                     }
-
-                    Text {
-                        text: sec.count;
-                        color: Theme.muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
+                    play-album(id) => {
+                        root.play-album(id);
                     }
-                }
-
-                for row in sec.rows: row-box := HorizontalLayout {
-                    spacing: Theme.card-gap;
-                    padding-bottom: 6px;
-                    padding-right: 4px;
-
-                    property <int> raised: 0;
-                    property <int> lifted: 0;
-                    z: self.raised > 0 ? 2 : (self.lifted > 0 ? 1 : 0);
-
-                    property <length> card-w: (root.width - 4px - Math.max(0, root.columns - 1) * Theme.card-gap) / Math.max(1, root.columns);
-
-                    for card in row.items: AlbumCard {
-                        width: card-w;
-                        card: card;
-                        view-origin: grid.absolute-position;
-                        view-width: grid.visible-width;
-                        view-height: grid.visible-height;
-                        offline-mode: root.offline-mode;
-                        show-kind: root.show-card-kind;
-                        open-album(id) => {
-                            root.open-album(id);
-                        }
-                        play-album(id) => {
-                            root.play-album(id);
-                        }
-                        enqueue-album(id) => {
-                            root.enqueue-album(id);
-                        }
-                        toggle-fav(id) => {
-                            root.toggle-album-fav(id);
-                        }
-                        open-artist(id) => {
-                            root.open-artist(id);
-                        }
-                        context-menu(id, x, y) => {
-                            root.album-context-menu(id, x, y);
-                        }
-                        stacking(raised, lifted) => {
-                            row-box.raised += raised;
-                            row-box.lifted += lifted;
-                            sec-box.raised += raised;
-                            sec-box.lifted += lifted;
-                        }
+                    enqueue-album(id) => {
+                        root.enqueue-album(id);
+                    }
+                    toggle-fav(id) => {
+                        root.toggle-album-fav(id);
+                    }
+                    open-artist(id) => {
+                        root.open-artist(id);
+                    }
+                    context-menu(id, x, y) => {
+                        root.album-context-menu(id, x, y);
+                    }
+                    stacking(raised, lifted) => {
+                        row-box.raised += raised;
+                        row-box.lifted += lifted;
                     }
                 }
             }

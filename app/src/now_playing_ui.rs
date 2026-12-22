@@ -105,8 +105,6 @@ impl Model for UpNextModel {
         Some(QueueTrackData {
             entry_id: entry.id.to_string().into(),
             index: row as i32,
-            song_id: song.id.clone().into(),
-            album_id: song.album_id.as_deref().unwrap_or("").into(),
             title: song.title.clone().into(),
             artist: song
                 .display_artist
@@ -114,13 +112,8 @@ impl Model for UpNextModel {
                 .or(song.artist.as_deref())
                 .unwrap_or("")
                 .into(),
-            artist_id: song.artist_id.as_deref().unwrap_or("").into(),
-            artist_parts: ModelRc::default(),
-            album_name: song.album.as_deref().unwrap_or("").into(),
             duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
             current: false,
-            playing: false,
-            starred: false,
             selected: snap.selected_entry == Some(entry.id),
             cover: cover_opt.unwrap_or_default(),
         })
@@ -143,7 +136,6 @@ fn segment_to_slint(seg: &Segment, index: i32, cur_progress: f32) -> TimelineSeg
         Standing::Current => "current",
         Standing::Upcoming => "upcoming",
     };
-    let is_ellipsis = matches!(seg.kind, SegmentKind::Ellipsis { .. });
     let is_album = matches!(seg.kind, SegmentKind::Album { .. });
     TimelineSegmentData {
         index,
@@ -151,7 +143,6 @@ fn segment_to_slint(seg: &Segment, index: i32, cur_progress: f32) -> TimelineSeg
         subtitle: seg.subtitle().into(),
         badge: seg.ellipsis_badge().unwrap_or("").into(),
         standing: standing.into(),
-        is_ellipsis,
         is_album,
         group_start: seg.group_start,
         weight: seg.weight.max(1) as f32,
@@ -192,17 +183,12 @@ pub fn sync_now_playing_overlay(
     let starred = shared.starred();
     let pos_secs = shared.position().as_secs_f64();
 
-    let (queue_name, queue_source) = shared.with_queues(|q| {
-        let s = q.active_slot();
-        (s.name.clone(), s.source.clone())
-    });
+    let queue_source = shared.with_queues(|q| q.active_slot().source.clone());
 
-    app.set_np_queue_name(queue_name.into());
     app.set_np_playing(matches!(
         np.state,
         PlaybackState::Playing | PlaybackState::Loading
     ));
-    app.set_np_has_next(np.has_next());
     app.set_np_shuffle(np.queue.shuffle());
     app.set_np_repeat_mode(repeat_mode_str(np.queue.repeat()).into());
     app.set_np_volume(vol.level);

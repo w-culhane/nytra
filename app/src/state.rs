@@ -30,6 +30,9 @@ pub mod dirty {
     pub const COVERS: u32 = 1 << 9;
     pub const TOAST: u32 = 1 << 10;
     pub const PLAYLISTS: u32 = 1 << 11;
+    /// The saved albums, songs or their files changed: pages loaded from them
+    /// are out of date.
+    pub const PAGES: u32 = 1 << 12;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -152,7 +155,6 @@ pub struct Shared {
     toast_seq: AtomicU64,
 
     playlists: RwLock<Option<Vec<subsonic::Playlist>>>,
-    playlist_revision: AtomicU64,
 
     player: OnceLock<PlayerHandle>,
     #[cfg(target_os = "linux")]
@@ -196,7 +198,6 @@ impl Shared {
             toast: Mutex::new(None),
             toast_seq: AtomicU64::new(0),
             playlists: RwLock::new(None),
-            playlist_revision: AtomicU64::new(0),
             player: OnceLock::new(),
             #[cfg(target_os = "linux")]
             mpris: Mutex::new(None),
@@ -232,10 +233,6 @@ impl Shared {
         });
     }
 
-    pub fn take_dirty(&self) -> u32 {
-        self.dirty.swap(0, Ordering::AcqRel)
-    }
-
     // ---- Session & Generation ----
 
     pub fn generation(&self) -> u64 {
@@ -248,6 +245,12 @@ impl Shared {
 
     pub fn client(&self) -> Option<Client> {
         self.session.read().unwrap().clone()
+    }
+
+    /// Whether `client`'s session is still the one signed in: work that
+    /// outlived it must not touch the next one's.
+    pub fn is_session(&self, client: &Client) -> bool {
+        self.session.read().unwrap().as_ref() == Some(client)
     }
 
     pub fn set_session(self: &Arc<Self>, client: Option<Client>) {
@@ -606,15 +609,5 @@ impl Shared {
     pub fn set_playlists(self: &Arc<Self>, list: Option<Vec<subsonic::Playlist>>) {
         *self.playlists.write().unwrap() = list;
         self.notify(dirty::PLAYLISTS);
-    }
-
-    pub fn bump_playlist_revision(self: &Arc<Self>) -> u64 {
-        let rev = self.playlist_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.notify(dirty::PLAYLISTS);
-        rev
-    }
-
-    pub fn playlist_revision(&self) -> u64 {
-        self.playlist_revision.load(Ordering::Acquire)
     }
 }

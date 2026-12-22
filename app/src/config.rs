@@ -190,7 +190,18 @@ pub fn update(change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
 }
 
 pub(crate) fn update_in(dir: &Path, change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
-    let mut config = read_from(dir);
+    // Unlike `read_from`, never take a file that can't be read for an empty
+    // one: writing that back would drop everything in it.
+    let mut config = match std::fs::read_to_string(dir.join("config.toml")) {
+        Ok(text) => toml::from_str(&text).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("config.toml has a mistake in it, so it was left as it is: {e}"),
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(e),
+    };
     change(&mut config);
     write_to(dir, &config)
 }
@@ -220,6 +231,11 @@ static PLAYBACK: LazyLock<RwLock<PlaybackConfig>> =
 
 pub fn playback() -> PlaybackConfig {
     *PLAYBACK.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Uses `settings` from now on without saving them, as a slider is dragged.
+pub fn preview_playback(settings: PlaybackConfig) {
+    *PLAYBACK.write().unwrap_or_else(|e| e.into_inner()) = settings.checked();
 }
 
 /// Uses `settings` from now on and saves them. Refuses to change them when
@@ -257,10 +273,13 @@ pub(crate) fn write_to(dir: &Path, config: &Config) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     let text = toml::to_string_pretty(config).map_err(std::io::Error::other)?;
-    // Write then rename, so a crash never leaves a half-written file.
-    let tmp = dir.join("config.toml.tmp");
+    // Write then rename, so a crash never leaves a half-written file. A
+    // symlink (from a dotfile manager) stays one: its target is replaced.
+    let path = dir.join("config.toml");
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let tmp = path.with_extension("toml.tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, dir.join("config.toml"))
+    std::fs::rename(tmp, path)
 }
 
 #[cfg(test)]
@@ -269,6 +288,41 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("nytra-config-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_is_not_overwritten() {
+        let dir = temp_dir("mistake");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let text = "# mine\n[offline]\nkbps = \"128\"\n";
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(read_from(&dir), Config::default());
+        let err = update_in(&dir, |c| c.offline.auto_sync = false).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_stays_one() {
+        let dir = temp_dir("symlink");
+        let dotfiles = dir.join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let target = dotfiles.join("nytra.toml");
+        std::fs::write(&target, "").unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        update_in(&dir, |c| c.offline.auto_sync = false).unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(!read_from(&dotfiles.join("..")).offline.auto_sync);
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains("auto_sync")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

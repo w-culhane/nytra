@@ -184,6 +184,7 @@ pub async fn forget(login: &SavedLogin) {
     }
     let deleted = async {
         let keyring = oo7::Keyring::new().await?;
+        keyring.unlock().await?;
         keyring
             .delete(&attributes(&login.server, &login.username))
             .await

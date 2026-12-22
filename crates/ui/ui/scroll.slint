@@ -18,8 +18,6 @@ export component ScrollBar {
     in property <length> maximum;
     in property <length> page-size;
 
-    callback scrolled();
-
     property <length> track: root.horizontal ? root.width : root.height;
     property <length> min-thumb: 24px;
     property <length> thumb-len: root.maximum <= 0px ? 0px : Math.max(Math.min(root.min-thumb, root.track), root.track * root.page-size / (root.maximum + root.page-size));
@@ -38,7 +36,6 @@ export component ScrollBar {
 
     function set-value(v: length) {
         root.value = Math.clamp(v, -root.maximum, 0px);
-        root.scrolled();
     }
 
     // One page toward the pointer, until the thumb reaches it.
@@ -133,8 +130,6 @@ export component ScrollView {
     in-out property <length> content-x <=> flickable.content-x;
     in-out property <length> content-y <=> flickable.content-y;
 
-    callback scrolled <=> flickable.flicked;
-
     min-height: 50px;
     min-width: 50px;
     horizontal-stretch: 1;
@@ -160,9 +155,6 @@ export component ScrollView {
         horizontal: false;
         maximum: flickable.content-height - flickable.height;
         page-size: flickable.height;
-        scrolled => {
-            root.scrolled();
-        }
     }
 
     horizontal-bar := ScrollBar {
@@ -173,9 +165,6 @@ export component ScrollView {
         horizontal: true;
         maximum: flickable.content-width - flickable.width;
         page-size: flickable.width;
-        scrolled => {
-            root.scrolled();
-        }
     }
 }
 

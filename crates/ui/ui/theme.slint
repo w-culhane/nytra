@@ -83,7 +83,6 @@ export global Theme {
     // Spacing & metrics
     out property <length> edge: 12px;
     out property <length> section: 10px;
-    out property <length> gap: 4px;
     out property <length> control-h: 31px;
     out property <length> card-pad: 6px;
     out property <length> card-min: 182px;
@@ -114,6 +113,7 @@ export global Steer {
 
     // Set by Rust to scroll a list until its cursor's row is in view: the
     // list ("main", "queue" or "up-next"), the row, and a tick to announce it.
+    // Settings has no rows: "settings" scrolls it by `reveal-row` pixels.
     in-out property <string> reveal-list;
     in-out property <int> reveal-row: -1;
     in-out property <int> reveal-tick: 0;
@@ -128,8 +128,13 @@ export global Steer {
     // `content` and `visible` are its viewport and visible heights, `y` its
     // viewport-y.
     pure public function reveal-y(rows: int, content: length, visible: length, y: length) -> length {
+        return root.row-y(root.reveal-row, rows, content, visible, y);
+    }
+
+    // The same, to show `row`.
+    pure public function row-y(row: int, rows: int, content: length, visible: length, y: length) -> length {
         let h = content / Math.max(1, rows);
-        let top = root.reveal-row * h;
+        let top = row * h;
         if top < -y {
             return -top;
         }

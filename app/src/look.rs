@@ -52,16 +52,6 @@ impl Look {
         }
     }
 
-    /// Native window/webview background, painted before the page (no flash on resize).
-    /// Must match `Theme.bg` in theme.slint for each theme.
-    pub fn background(self) -> (u8, u8, u8, u8) {
-        if self.dark {
-            (0x12, 0x13, 0x17, 0xff)
-        } else {
-            (0xff, 0xff, 0xff, 0xff)
-        }
-    }
-
     /// Foreground color for text/icons on the accent (`#ffffff` or `#000000`).
     pub fn on_accent(self) -> [u8; 3] {
         if contrast_with_white(self.accent) >= MIN_CONTRAST {

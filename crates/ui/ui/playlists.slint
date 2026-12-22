@@ -219,6 +219,7 @@ component PlaylistListRow inherits Rectangle {
 }
 
 export component PlaylistsView inherits Rectangle {
+    in property <bool> offline-mode: false;
     in property <string> status: "loading"; // "loading" | "failed" | "ready"
     in property <[PlaylistCardData]> playlists;
     in property <string> empty-text: "";
@@ -296,6 +297,7 @@ export component PlaylistsView inherits Rectangle {
                 kind: "primary";
                 icon: Icons.plus;
                 has-icon: true;
+                enabled: !root.offline-mode;
                 clicked => {
                     root.create-playlist();
                 }
@@ -487,6 +489,7 @@ component PlaylistTrackRow inherits Rectangle {
         }
 
         HorizontalLayout {
+            width: root.can-edit ? 3 * 22px + 2 * self.spacing : 0px;
             horizontal-stretch: 0;
             spacing: 2px;
             visible: root.can-edit && root.hovered;
@@ -681,7 +684,7 @@ export component PlaylistView inherits Rectangle {
         spacing: 24px;
 
         ScrollView {
-            width: Math.min(280px, Math.max(220px, root.width * 0.28));
+            width: Math.clamp(root.width * 0.28, 240px, 280px);
             horizontal-stretch: 0;
 
             VerticalLayout {

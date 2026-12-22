@@ -167,7 +167,7 @@ impl Saved {
 
 /// `<smoke dir>/state/<name>` in smoke runs, else
 /// `$XDG_STATE_HOME/nytra/<name>` (default `~/.local/state`).
-fn path_of(name: &str) -> Option<PathBuf> {
+pub fn path_of(name: &str) -> Option<PathBuf> {
     if let Some(smoke) = crate::smoke::dir() {
         return Some(smoke.join("state").join(name));
     }
@@ -195,9 +195,17 @@ fn write(saved: &Saved) -> Result<(), String> {
 }
 
 fn read() -> Option<Saved> {
-    if let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
+    let path = path()?;
+    if let Ok(text) = std::fs::read_to_string(&path) {
         return serde_json::from_str(&text)
-            .inspect_err(|e| tracing::warn!("ignoring the saved queues: {e}"))
+            .inspect_err(|e| {
+                // Kept aside: the next save would replace it.
+                let aside = path.with_extension("json.bad");
+                tracing::warn!("the saved queues can't be read, moving them to {aside:?}: {e}");
+                if let Err(e) = std::fs::rename(&path, &aside) {
+                    tracing::warn!("couldn't move the saved queues: {e}");
+                }
+            })
             .ok();
     }
     let text = std::fs::read_to_string(path_of("queue.json")?).ok()?;

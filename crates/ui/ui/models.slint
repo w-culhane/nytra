@@ -49,14 +49,7 @@ export struct ArtistTabData {
     key: string,
     label: string,
     count: int,
-    auxiliary: bool,
     selected: bool,
-}
-
-export struct ArtistSectionData {
-    heading: string,
-    count: int,
-    rows: [AlbumRowData],
 }
 
 export struct QueueSlotData {
@@ -70,17 +63,10 @@ export struct QueueSlotData {
 export struct QueueTrackData {
     entry-id: string,
     index: int,
-    song-id: string,
-    album-id: string,
     title: string,
     artist: string,
-    artist-id: string,
-    artist-parts: [CreditPartData],
-    album-name: string,
     duration: string,
     current: bool,
-    playing: bool,
-    starred: bool,
     selected: bool,
     cover: image,
 }
@@ -109,7 +95,6 @@ export struct TimelineSegmentData {
     subtitle: string,
     badge: string,
     standing: string, // "played" | "current" | "upcoming"
-    is-ellipsis: bool,
     is-album: bool,
     group-start: bool,
     weight: float,

@@ -336,7 +336,7 @@ impl Mpris {
                 let _ = changes.changed().await;
             }
         };
-        // zbus dispatches calls on its async-io executor, outside Dioxus's runtime.
+        // zbus dispatches calls on its async-io executor, outside the app's Tokio runtime.
         let deadline = async_io::Timer::after(Duration::from_secs(2));
         match select(std::pin::pin!(wait), deadline).await {
             Either::Left((result, _)) => result,

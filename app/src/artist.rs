@@ -9,6 +9,7 @@ use library::RemixedTrack;
 use subsonic::{Album, ArtistRef, Song};
 
 use crate::album;
+use crate::catalog::{fold, released};
 
 /// One piece of a formatted artist credit: either a clickable artist link or
 /// joining text (e.g. `" & "`, `" feat. "`, `", "`).
@@ -450,9 +451,6 @@ pub struct Tab {
     pub filter: Filter,
     pub label: &'static str,
     pub count: usize,
-    /// True for auxiliary tabs (`Remixed`, `Appears on`), separated from the
-    /// artist's own discography tabs.
-    pub auxiliary: bool,
 }
 
 /// Builds the filter tabs for an artist page and picks the default active tab.
@@ -467,7 +465,6 @@ pub fn tabs(sections: &[Section<'_>], remixed: usize, appears_on: usize) -> Vec<
             filter: Filter::All,
             label: "All",
             count: own_total,
-            auxiliary: false,
         });
     }
     for sec in sections {
@@ -475,7 +472,6 @@ pub fn tabs(sections: &[Section<'_>], remixed: usize, appears_on: usize) -> Vec<
             filter: Filter::Group(sec.group),
             label: sec.heading,
             count: sec.albums.len(),
-            auxiliary: false,
         });
     }
     if remixed > 0 {
@@ -483,7 +479,6 @@ pub fn tabs(sections: &[Section<'_>], remixed: usize, appears_on: usize) -> Vec<
             filter: Filter::Remixed,
             label: "Remixed",
             count: remixed,
-            auxiliary: true,
         });
     }
     if appears_on > 0 {
@@ -491,7 +486,6 @@ pub fn tabs(sections: &[Section<'_>], remixed: usize, appears_on: usize) -> Vec<
             filter: Filter::AppearsOn,
             label: "Appears on",
             count: appears_on,
-            auxiliary: true,
         });
     }
     out
@@ -504,17 +498,6 @@ pub fn all_newest_first(albums: &[Album]) -> Vec<&Album> {
     list
 }
 
-/// When the music first came out: original release date, else edition date,
-/// else bare year. Unknown month/day counts as 0.
-fn released(album: &Album) -> Option<(u32, u32, u32)> {
-    let (o, r) = (album.original_release_date, album.release_date);
-    let d = if o.year.is_some() { o } else { r };
-    match d.year {
-        Some(y) => Some((y, d.month.unwrap_or(0), d.day.unwrap_or(0))),
-        None => album.year.map(|y| (y, 0, 0)),
-    }
-}
-
 /// Newest first, undated last, ties by sort name A–Z.
 fn newest_first(a: &Album, b: &Album) -> Ordering {
     match (released(a), released(b)) {
@@ -522,9 +505,8 @@ fn newest_first(a: &Album, b: &Album) -> Ordering {
         (da, db) => db.is_some().cmp(&da.is_some()),
     }
     .then_with(|| {
-        let na = a.sort_name.as_deref().unwrap_or(&a.name).to_lowercase();
-        let nb = b.sort_name.as_deref().unwrap_or(&b.name).to_lowercase();
-        na.cmp(&nb)
+        let name = |x: &Album| fold(x.sort_name.as_deref().unwrap_or(&x.name));
+        name(a).cmp(&name(b))
     })
 }
 
@@ -683,10 +665,8 @@ mod tests {
         let secs = sections(&single_type);
         let t = tabs(&secs, 0, 2);
         assert_eq!(
-            t.iter()
-                .map(|t| (t.label, t.count, t.auxiliary))
-                .collect::<Vec<_>>(),
-            vec![("Albums", 1, false), ("Appears on", 2, true)]
+            t.iter().map(|t| (t.label, t.count)).collect::<Vec<_>>(),
+            vec![("Albums", 1), ("Appears on", 2)]
         );
 
         let multi_type = vec![
@@ -697,15 +677,13 @@ mod tests {
         let secs = sections(&multi_type);
         let t = tabs(&secs, 1, 0);
         assert_eq!(
-            t.iter()
-                .map(|t| (t.label, t.count, t.auxiliary))
-                .collect::<Vec<_>>(),
+            t.iter().map(|t| (t.label, t.count)).collect::<Vec<_>>(),
             vec![
-                ("All", 3, false),
-                ("Albums", 1, false),
-                ("EPs", 1, false),
-                ("Singles", 1, false),
-                ("Remixed", 1, true),
+                ("All", 3),
+                ("Albums", 1),
+                ("EPs", 1),
+                ("Singles", 1),
+                ("Remixed", 1),
             ]
         );
         let newest: Vec<_> = all_newest_first(&multi_type)

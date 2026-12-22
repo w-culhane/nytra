@@ -1,5 +1,5 @@
 import { ScrollView } from "scroll.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ActiveDownloadData } from "models.slint";
 import { NytraButton, NytraSlider, SegmentedControl, ToggleSwitch } from "widgets.slint";
@@ -143,7 +143,8 @@ export component SettingsView inherits Rectangle {
 
     // Callbacks
     callback set-replay-gain-mode(int);
-    callback set-preamp-db(float);
+    // The level, and whether to keep it (not while the slider is dragged).
+    callback set-preamp-db(float, bool);
     callback set-prevent-clipping(bool);
     callback start-sync();
     callback convert-downloads();
@@ -164,6 +165,14 @@ export component SettingsView inherits Rectangle {
         width: 100%;
         height: 100%;
         content-width: root.width;
+
+        // The keys scroll the page (see `Steer`).
+        property <int> reveal: Steer.reveal-tick;
+        changed reveal => {
+            if Steer.reveal-list == "settings" {
+                self.content-y = Math.clamp(self.content-y - Steer.reveal-row * 1px, Math.min(0px, self.visible-height - self.content-height), 0px);
+            }
+        }
 
         VerticalLayout {
             // A window taller than the page leaves its room at the bottom.
@@ -212,8 +221,8 @@ export component SettingsView inherits Rectangle {
 
                 SettingRow {
                     first: true;
-                    label: "Volume levelling";
-                    note: root.replay-gain-index == 0 ? "ReplayGain by album when playing one in order, else by track" : root.replay-gain-index == 1 ? "ReplayGain by album, keeping its quiet and loud tracks apart" : root.replay-gain-index == 2 ? "ReplayGain by track, so every track is about as loud" : "Tracks play as loud as they were mastered";
+                    label: "Volume levelling (ReplayGain)";
+                    note: root.replay-gain-index == 0 ? "By album when playing one in order, else by track" : root.replay-gain-index == 1 ? "By album, keeping quiet and loud tracks apart" : root.replay-gain-index == 2 ? "By track, so each is about as loud" : "Tracks play as loud as they were mastered";
 
                     SegmentedControl {
                         options: ["Auto", "Album", "Track", "Off"];
@@ -251,10 +260,10 @@ export component SettingsView inherits Rectangle {
                             enabled: !root.config-read-only && root.replay-gain-index != 3;
                             opacity: self.enabled ? 1.0 : 0.45;
                             moved(v) => {
-                                root.set-preamp-db(v);
+                                root.set-preamp-db(v, false);
                             }
                             committed(v) => {
-                                root.set-preamp-db(v);
+                                root.set-preamp-db(v, true);
                             }
                         }
                     }

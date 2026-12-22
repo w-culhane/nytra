@@ -203,20 +203,12 @@ pub fn sync_playlists_view(
     let unreachable = shared.unreachable();
 
     let Some(list) = list_opt else {
-        if unreachable && !playlists::matches_favourites(query) {
-            app.set_playlists_status("failed".into());
-            return;
-        }
-        // Still loading server playlists; show virtual Favourites if available or loading
-        if list_opt.is_none() && shared.playlists().is_none() {
-            app.set_playlists_status("loading".into());
-            return;
-        }
-        app.set_playlists_status("failed".into());
+        app.set_playlists_status(if unreachable { "failed" } else { "loading" }.into());
         return;
     };
 
     app.set_playlists_status("ready".into());
+    covers.make_room(list.len());
     let mut cards = Vec::new();
 
     if playlists::matches_favourites(query) {
@@ -413,6 +405,7 @@ pub fn play_playlist_by_key(
     crate::runtime::spawn(async move {
         let offline = shared.offline();
         match offline::load_playlist_by_id(&client, &offline, Some(&shared), &id).await {
+            _ if !shared.is_session(&client) => {}
             Ok(pl) => {
                 let tracks = offline::to_tracks(&client, &offline, &pl.entry);
                 let title = if name.is_empty() {

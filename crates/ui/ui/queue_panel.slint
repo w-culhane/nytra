@@ -208,7 +208,6 @@ export component QueuePanel inherits Rectangle {
     in property <[QueueTrackData]> tracks;
     in property <bool> clearable: false;
 
-    callback close-panel();
     callback select-slot(string);
     callback remove-slot(string);
     callback save-as-playlist();
@@ -216,7 +215,6 @@ export component QueuePanel inherits Rectangle {
     callback jump-entry(string);
     callback move-entry(string, int);
     callback remove-entry(string);
-    callback open-artist(string);
     callback context-menu(string, length, length);
 
     property <bool> dragging: false;

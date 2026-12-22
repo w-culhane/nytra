@@ -17,8 +17,8 @@ use crate::covers::{CoverCache, Shown};
 use crate::offline::{self, ArtistPageData, Offline};
 use crate::state::{Popup, Shared};
 use crate::{
-    AlbumCardData, AlbumRowData, ArtistSectionData, ArtistTabData, CreditPartData, MainWindow,
-    TrackRowData, album, fmt_duration, queues,
+    AlbumCardData, AlbumRowData, ArtistTabData, CreditPartData, MainWindow, TrackRowData, album,
+    fmt_duration, queues,
 };
 
 /// Default number of cards per row when viewport width isn't known yet.
@@ -118,9 +118,11 @@ struct GridSnapshot {
     order: Vec<usize>,
     columns: usize,
     selected_id: Option<String>,
+    /// Say what each release is (an EP, a single) on its card.
+    show_kind: bool,
 }
 
-/// Virtualized row model for [`crate::AlbumsView`], chunking arranged albums
+/// Virtualized row model for the album grids (Albums, an artist's), chunking arranged albums
 /// into grid rows and tracking which rows are waiting on cover art.
 pub struct AlbumGridModel {
     shared: Arc<Shared>,
@@ -155,11 +157,13 @@ impl AlbumGridModel {
         order: Vec<usize>,
         columns: usize,
         selected_id: Option<&str>,
+        show_kind: bool,
     ) {
         let columns = columns.max(1);
         let structural_change = {
             let snap = self.snapshot.borrow();
             snap.columns != columns
+                || snap.show_kind != show_kind
                 || snap.order != order
                 || snap.albums.len() != albums.len()
                 || snap
@@ -174,6 +178,7 @@ impl AlbumGridModel {
             snap.order = order;
             snap.columns = columns;
             snap.selected_id = selected_id.map(str::to_owned);
+            snap.show_kind = show_kind;
         }
         if structural_change {
             self.pending_cover_rows.borrow_mut().clear();
@@ -246,7 +251,7 @@ impl AlbumGridModel {
             let (card, missing) = album_card_data(
                 a,
                 CardFlags {
-                    kind: None,
+                    kind: snap.show_kind.then(|| Group::of(a).card_kind()).flatten(),
                     starred: is_starred,
                     saved: is_saved,
                     selected: is_selected,
@@ -509,7 +514,7 @@ pub fn sync_albums_view(
                 ""
             };
             app.set_albums_empty_text(empty.into());
-            grid.update(&albums, order, columns, selected_id);
+            grid.update(&albums, order, columns, selected_id, false);
         }
     }
 }
@@ -685,10 +690,10 @@ pub fn sync_artist_view(
     app: &MainWindow,
     shared: &Arc<Shared>,
     covers: &Arc<CoverCache>,
+    grid: &AlbumGridModel,
     state: &ArtistPageState,
     columns: usize,
 ) {
-    app.set_artist_id(state.id.clone().into());
     app.set_offline_mode(shared.unreachable());
     let columns = columns.max(1);
 
@@ -705,7 +710,6 @@ pub fn sync_artist_view(
             let data = &loaded.data;
             let info = &data.artist.artist;
             let starred = shared.starred();
-            let saved = shared.saved();
             let offline_mode = shared.unreachable();
             let playing_id =
                 shared.with_now_playing(|np| np.track.as_ref().map(|t| t.song.id.clone()));
@@ -755,7 +759,6 @@ pub fn sync_artist_view(
                     key: filter_to_key(t.filter).into(),
                     label: t.label.into(),
                     count: t.count as i32,
-                    auxiliary: t.auxiliary,
                     selected: active == Some(t.filter),
                 })
                 .collect();
@@ -763,7 +766,6 @@ pub fn sync_artist_view(
 
             let remixed_active = active == Some(Filter::Remixed);
             app.set_artist_remixed_active(remixed_active);
-            app.set_artist_show_card_kind(matches!(active, Some(Filter::All | Filter::AppearsOn)));
 
             if remixed_active {
                 let sorted = artist::sort_remixed_tracks(&data.remixes);
@@ -841,99 +843,50 @@ pub fn sync_artist_view(
                     app.get_artist_remix_tracks(),
                     remix_rows,
                 ));
-                app.set_artist_sections(ModelRc::default());
+                covers.make_room(data.remixes.len());
+                grid.update(&[], Vec::new(), columns, None, false);
             } else {
                 app.set_artist_remix_tracks(ModelRc::default());
-                let build_rows =
-                    |albums_slice: &[&Album], with_kind: bool| -> Vec<Vec<AlbumCardData>> {
-                        albums_slice
-                            .chunks(columns)
-                            .map(|chunk| {
-                                let items: Vec<AlbumCardData> = chunk
-                                    .iter()
-                                    .map(|a| {
-                                        let kind = if with_kind {
-                                            Group::of(a).card_kind()
-                                        } else {
-                                            None
-                                        };
-                                        let (card, _) = album_card_data(
-                                            a,
-                                            CardFlags {
-                                                kind,
-                                                starred: crate::favourites::has(
-                                                    &starred,
-                                                    StarKind::Album,
-                                                    &a.id,
-                                                ),
-                                                saved: saved.contains(&a.id),
-                                                selected: state.selected_album.as_deref()
-                                                    == Some(a.id.as_str()),
-                                            },
-                                            covers,
-                                            shared,
-                                            library::PINNED_COVER_SIZE,
-                                        );
-                                        card
-                                    })
-                                    .collect();
-                                items
-                            })
-                            .collect()
-                    };
-
-                let mut out_sections = Vec::new();
-                match active {
-                    Some(Filter::All) => {
-                        let newest = artist::all_newest_first(&data.artist.album);
-                        out_sections.push((
-                            SharedString::new(),
-                            newest.len() as i32,
-                            build_rows(&newest, true),
-                        ));
-                    }
-                    Some(Filter::Group(g)) => {
-                        if let Some(sec) = sections.iter().find(|s| s.group == g) {
-                            let hide_heading = tabs.len() <= 1;
-                            out_sections.push((
-                                if hide_heading {
-                                    SharedString::new()
-                                } else {
-                                    sec.heading.into()
-                                },
-                                sec.albums.len() as i32,
-                                build_rows(&sec.albums, false),
-                            ));
-                        }
-                    }
-                    Some(Filter::AppearsOn) => {
-                        let sorted = artist::sort_appearances(&data.appears_on);
-                        out_sections.push((
-                            "Appears on".into(),
-                            sorted.len() as i32,
-                            build_rows(&sorted, true),
-                        ));
-                    }
-                    Some(Filter::Remixed) | None => {}
-                }
-                // Each section's grid goes into the one shown at its place, so
-                // its cards keep their instances (see `rows`).
-                let shown = app.get_artist_sections();
-                let out_sections = out_sections
+                let shown: Vec<Album> = artist_grid_albums(data, active)
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, (heading, count, cards))| ArtistSectionData {
-                        heading,
-                        count,
-                        rows: crate::rows::sync_grid(
-                            shown.row_data(i).map(|s| s.rows).unwrap_or_default(),
-                            cards,
-                        ),
-                    })
+                    .cloned()
                     .collect();
-                app.set_artist_sections(crate::rows::sync(shown, out_sections));
+                let order = (0..shown.len()).collect();
+                let show_kind = matches!(active, Some(Filter::All | Filter::AppearsOn));
+                app.set_artist_show_card_kind(show_kind);
+                let heading = match active {
+                    Some(Filter::Group(group)) if tabs.len() > 1 => sections
+                        .iter()
+                        .find(|s| s.group == group)
+                        .map_or("", |s| s.heading),
+                    Some(Filter::AppearsOn) => "Appears on",
+                    _ => "",
+                };
+                app.set_artist_heading(heading.into());
+                app.set_artist_heading_count(shown.len() as i32);
+                grid.update(
+                    &shown,
+                    order,
+                    columns,
+                    state.selected_album.as_deref(),
+                    show_kind,
+                );
             }
         }
+    }
+}
+
+/// The albums in an artist page's grid with `active` chosen, as shown.
+pub fn artist_grid_albums(data: &ArtistPageData, active: Option<Filter>) -> Vec<&Album> {
+    match active {
+        Some(Filter::All) => artist::all_newest_first(&data.artist.album),
+        Some(Filter::Group(group)) => artist::sections(&data.artist.album)
+            .into_iter()
+            .find(|s| s.group == group)
+            .map(|s| s.albums)
+            .unwrap_or_default(),
+        Some(Filter::AppearsOn) => artist::sort_appearances(&data.appears_on),
+        Some(Filter::Remixed) | None => Vec::new(),
     }
 }
 
@@ -950,6 +903,7 @@ pub fn play_album_by_id(
     crate::runtime::spawn(async move {
         let offline = shared.offline();
         match offline::load_album(&client, &offline, Some(&shared), &id).await {
+            _ if !shared.is_session(&client) => {}
             Ok(album) => {
                 let tracks = offline::to_tracks(&client, &offline, &album.song);
                 let title = if name.is_empty() {
@@ -988,6 +942,7 @@ pub fn play_artist_releases(
         let mut tracks = Vec::new();
         for id in album_ids {
             match offline::load_album(&client, &offline, Some(&shared), &id).await {
+                _ if !shared.is_session(&client) => return,
                 Ok(album) => {
                     tracks.extend(offline::to_tracks(&client, &offline, &album.song));
                 }

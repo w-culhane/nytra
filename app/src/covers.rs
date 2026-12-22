@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use image::RgbaImage;
@@ -13,7 +13,9 @@ use crate::offline;
 use crate::perf;
 use crate::state::{Shared, dirty};
 
-const MAX_CACHED_COVERS: usize = 256;
+/// Decoded covers kept, unless a list shows more at once (see
+/// [`CoverCache::make_room`]).
+const MIN_CACHED_COVERS: usize = 256;
 const SAMPLE_SIZE: u32 = 16;
 const WASH_SIZE: u32 = 64;
 const SATURATE: f32 = 2.4;
@@ -47,9 +49,9 @@ impl UiImageCache {
         }
     }
 
-    fn insert_image(&mut self, key: CoverKey, img: Image) {
+    fn insert_image(&mut self, key: CoverKey, img: Image, capacity: usize) {
         if !self.images.contains_key(&key) {
-            if self.images.len() >= MAX_CACHED_COVERS
+            while self.images.len() >= capacity
                 && let Some(oldest) = self.order.pop_front()
             {
                 self.images.remove(&oldest);
@@ -205,6 +207,7 @@ pub struct CoverCache {
     entries: Mutex<LruEntries>,
     in_flight: Mutex<HashSet<CoverKey>>,
     epoch: AtomicU64,
+    capacity: AtomicUsize,
 }
 
 struct LruEntries {
@@ -222,18 +225,21 @@ impl LruEntries {
         Some(val)
     }
 
-    fn insert(&mut self, key: CoverKey, val: DecodedCover) {
-        if self.map.contains_key(&key) {
-            if let Some(pos) = self.order.iter().position(|k| k == &key) {
-                self.order.remove(pos);
-            }
-        } else if self.map.len() >= MAX_CACHED_COVERS
+    fn insert(&mut self, key: CoverKey, val: DecodedCover, capacity: usize) {
+        self.remove(&key);
+        while self.map.len() >= capacity
             && let Some(oldest) = self.order.pop_front()
         {
             self.map.remove(&oldest);
         }
         self.order.push_back(key.clone());
         self.map.insert(key, val);
+    }
+
+    fn remove(&mut self, key: &CoverKey) {
+        if self.map.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
     }
 }
 
@@ -252,7 +258,20 @@ impl CoverCache {
             }),
             in_flight: Mutex::new(HashSet::new()),
             epoch: AtomicU64::new(1),
+            capacity: AtomicUsize::new(MIN_CACHED_COVERS),
         }
+    }
+
+    /// Makes room for a list that asks for `rows` covers at once, on screen or
+    /// not. With less, each cover loaded would push out another one of the
+    /// list's, which would then load again, without end.
+    pub fn make_room(&self, rows: usize) {
+        self.capacity
+            .store(MIN_CACHED_COVERS + rows, Ordering::Release);
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity.load(Ordering::Acquire)
     }
 
     pub fn clear(&self) {
@@ -315,7 +334,7 @@ impl CoverCache {
             UI_IMAGE_CACHE.with(|cell| {
                 let mut ui = cell.borrow_mut();
                 ui.sync_epoch(epoch);
-                ui.insert_image(key, img.clone());
+                ui.insert_image(key, img.clone(), self.capacity());
             });
             return Some(img);
         }
@@ -331,7 +350,7 @@ impl CoverCache {
                     return existing.clone();
                 }
                 let built = fb_decoded.to_image();
-                ui.insert_image(fb_key, built.clone());
+                ui.insert_image(fb_key, built.clone(), self.capacity());
                 built
             });
             return Some(img);
@@ -417,7 +436,8 @@ impl CoverCache {
             if let Some(decoded) = result
                 && shared.generation() == session_gen
             {
-                cache.entries.lock().unwrap().insert(key, decoded);
+                let capacity = cache.capacity();
+                cache.entries.lock().unwrap().insert(key, decoded, capacity);
                 shared.notify(dirty::COVERS);
             }
         });
@@ -436,7 +456,18 @@ impl CoverCache {
             let shared = Arc::clone(shared);
             let key = key.clone();
             Arc::new(move || {
-                cache.entries.lock().unwrap().map.remove(&key);
+                // Every size decoded from the stand-in.
+                let mut entries = cache.entries.lock().unwrap();
+                let stale: Vec<CoverKey> = entries
+                    .order
+                    .iter()
+                    .filter(|k| k.id == key.id && k.size == key.size)
+                    .cloned()
+                    .collect();
+                for key in &stale {
+                    entries.remove(key);
+                }
+                drop(entries);
                 cache.epoch.fetch_add(1, Ordering::Release);
                 shared.notify(dirty::COVERS);
             }) as Arc<dyn Fn() + Send + Sync>
@@ -547,17 +578,6 @@ fn luminance(rgb: [f32; 3]) -> f32 {
 
 /// Computes the 64x64 soft gradient wash image (5 radial lobes + base tint,
 /// WCAG-bounded contrast against text & muted foregrounds) and halo glow color.
-#[cfg(test)]
-pub fn compute_wash(img: &RgbaImage, dark: bool) -> WashResult {
-    let sample = image::imageops::resize(
-        img,
-        SAMPLE_SIZE,
-        SAMPLE_SIZE,
-        image::imageops::FilterType::Triangle,
-    );
-    compute_wash_from_sample(&sample, dark)
-}
-
 fn compute_wash_from_sample(sample: &RgbaImage, dark: bool) -> WashResult {
     let (bright, alpha) = if dark { (0.6, 0.7) } else { (1.1, 0.4) };
     let tone = |c: [f32; 3]| -> [f32; 3] {
@@ -748,9 +768,39 @@ mod tests {
     }
 
     #[test]
+    fn the_least_recently_used_cover_goes_first() {
+        let cover = || DecodedCover {
+            buffer: SharedPixelBuffer::new(1, 1),
+            sample: Arc::new(RgbaImage::new(1, 1)),
+        };
+        let key = |id: &str| CoverKey::new(id, 300, None);
+        let mut entries = LruEntries {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        };
+        entries.insert(key("a"), cover(), 2);
+        entries.insert(key("b"), cover(), 2);
+        assert!(entries.get(&key("a")).is_some());
+        entries.insert(key("c"), cover(), 2);
+        assert!(entries.get(&key("b")).is_none());
+        assert!(entries.get(&key("a")).is_some());
+
+        // One removed leaves nothing behind to push out others early.
+        entries.remove(&key("a"));
+        entries.insert(key("a"), cover(), 2);
+        assert_eq!(entries.order.len(), entries.map.len());
+
+        // Room shrinks back once a long list is gone.
+        entries.insert(key("d"), cover(), 9);
+        assert_eq!(entries.map.len(), 3);
+        entries.insert(key("e"), cover(), 2);
+        assert_eq!(entries.map.len(), 2);
+    }
+
+    #[test]
     fn wash_maintains_contrast_on_bright_cover() {
         let bright = RgbaImage::from_pixel(32, 32, image::Rgba([255, 240, 200, 255]));
-        let wash = compute_wash(&bright, true);
+        let wash = compute_wash_from_sample(&bright, true);
         assert_eq!(wash.pixels.len(), (WASH_SIZE * WASH_SIZE * 4) as usize);
         // Dark mode wash must stay dark enough for readable light text.
         assert!(wash.pixels[0] < 130);

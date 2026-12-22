@@ -13,7 +13,7 @@ use crate::catalog::{self, Catalog};
 use crate::controller::Controller;
 use crate::library_ui::{self, PageStatus};
 use crate::offline::{self, SyncTrigger};
-use crate::playback_ui;
+use crate::playback_ui::{self, ContextMenuState, MenuItem};
 use crate::playlists::{self, PlaylistId};
 use crate::playlists_ui;
 use crate::queue::{Dest, MenuSubmenu, Target};
@@ -118,40 +118,6 @@ pub fn build_state(ctrl: &Controller) -> keys::State {
         .shared
         .with_queues(|q| (q.clearable(active_len), q.slots().len() > 1));
 
-    // Selection shortcuts act on a cursor the user can see: it is drawn while
-    // the keys steer, and not once the pointer does.
-    let shown = cursor_shown(ctrl);
-    let track_selected = shown
-        && match &ctrl.view {
-            View::Album(_) => ctrl
-                .album_page
-                .as_ref()
-                .and_then(|p| p.selected_track)
-                .is_some(),
-            View::Playlist(_) => ctrl
-                .playlist_page
-                .as_ref()
-                .and_then(|p| p.selected_track)
-                .is_some(),
-            View::Artist(_) => ctrl
-                .artist_page
-                .as_ref()
-                .and_then(|p| p.selected_remix)
-                .is_some(),
-            _ => false,
-        };
-
-    let album_selected = shown
-        && match &ctrl.view {
-            View::Albums => ctrl.selected_album_id.is_some(),
-            View::Artist(_) => ctrl
-                .artist_page
-                .as_ref()
-                .and_then(|p| p.selected_album.as_ref())
-                .is_some(),
-            _ => false,
-        };
-
     let playlist_editable = match (&ctrl.view, ctrl.playlist_page.as_ref()) {
         (View::Playlist(PlaylistId::Server(_)), Some(page)) => {
             if let PageStatus::Ready(loaded) = &page.status {
@@ -177,18 +143,56 @@ pub fn build_state(ctrl: &Controller) -> keys::State {
         queues,
         several_queues,
         queue_open: ctrl.queue_open,
-        queue_song: ctrl.playback_ui.selected_entry.is_some(),
+        queue_song: selected_queue_entry(ctrl).is_some(),
         now_playing: ctrl.now_playing_open,
         up_next_song: ctrl.np_selected_entry.is_some(),
         help: ctrl.help_open,
         palette: ctrl.palette_open,
         popup: ctrl.shared.popup().is_some(),
-        album_selected,
-        playlist_selected: shown && ctrl.selected_playlist_key.is_some(),
+        album_selected: selected_album(ctrl).is_some(),
+        playlist_selected: selected_playlist(ctrl).is_some(),
         playlist_editable,
-        track_selected,
+        track_selected: selected_track(ctrl).is_some(),
         favourites_only: ctrl.shared.library().favourites,
     }
+}
+
+// The selection, for shortcuts to act on: only while its cursor is drawn (see
+// `cursor_shown`), so that they never act on something the user can't see.
+
+/// The song selected in the queue panel.
+fn selected_queue_entry(ctrl: &Controller) -> Option<player::EntryId> {
+    ctrl.playback_ui
+        .selected_entry
+        .filter(|_| ctrl.queue_open && !ctrl.now_playing_open)
+}
+
+/// The album selected in the page's grid.
+fn selected_album(ctrl: &Controller) -> Option<String> {
+    let id = match &ctrl.view {
+        View::Albums => ctrl.selected_album_id.clone(),
+        View::Artist(_) => ctrl.artist_page.as_ref()?.selected_album.clone(),
+        _ => None,
+    };
+    id.filter(|_| cursor_shown(ctrl))
+}
+
+/// The playlist selected on the Playlists page.
+fn selected_playlist(ctrl: &Controller) -> Option<String> {
+    ctrl.selected_playlist_key
+        .clone()
+        .filter(|_| ctrl.view == View::Playlists && cursor_shown(ctrl))
+}
+
+/// The track selected on the page: its index in what was loaded.
+fn selected_track(ctrl: &Controller) -> Option<usize> {
+    let index = match &ctrl.view {
+        View::Album(_) => ctrl.album_page.as_ref()?.selected_track,
+        View::Playlist(_) => ctrl.playlist_page.as_ref()?.selected_track,
+        View::Artist(_) => ctrl.remix_at_row(ctrl.artist_page.as_ref()?.selected_remix?),
+        _ => None,
+    };
+    index.filter(|_| cursor_shown(ctrl))
 }
 
 pub fn sync_help_overlay(app: &MainWindow, ctrl: &Controller) {
@@ -205,13 +209,14 @@ pub fn sync_help_overlay(app: &MainWindow, ctrl: &Controller) {
         })
         .collect();
     app.set_help_rows(ModelRc::new(VecModel::from(rows)));
-    app.set_help_scroll_y(ctrl.help_scroll_y);
+    app.set_help_scroll_y(0.0);
 }
 
 pub fn sync_palette(app: &MainWindow, ctrl: &mut Controller) {
     app.set_palette_open(ctrl.palette_open);
     if !ctrl.palette_open {
         app.set_palette_items(ModelRc::default());
+        ctrl.palette_commands.clear();
         return;
     }
     let state = build_state(ctrl);
@@ -221,6 +226,7 @@ pub fn sync_palette(app: &MainWindow, ctrl: &mut Controller) {
     } else if ctrl.palette_selected >= matches.len() {
         ctrl.palette_selected = matches.len() - 1;
     }
+    ctrl.palette_commands = matches.iter().map(|entry| entry.0).collect();
     let items: Vec<PaletteItemData> = matches
         .into_iter()
         .enumerate()
@@ -236,9 +242,8 @@ pub fn sync_palette(app: &MainWindow, ctrl: &mut Controller) {
 }
 
 pub fn run_palette_index(ctrl: &mut Controller, idx: usize) {
-    let state = build_state(ctrl);
-    let matches = keys::palette_commands(&state, &ctrl.palette_query);
-    let cmd = matches.get(idx).map(|(c, _, _)| *c);
+    // From the list as shown: what's on offer may have changed since.
+    let cmd = ctrl.palette_commands.get(idx).copied();
     ctrl.palette_open = false;
     ctrl.palette_query.clear();
     ctrl.palette_selected = 0;
@@ -295,16 +300,25 @@ pub fn dispatch(ctrl: &mut Controller, stroke: keys::Stroke, app: &MainWindow) -
             true
         }
         keys::Action::ScrollHelp(dy) => {
-            ctrl.help_scroll_y = (ctrl.help_scroll_y + dy as f32).max(0.0);
-            app.set_help_scroll_y(ctrl.help_scroll_y);
+            app.set_help_scroll_y(app.get_help_scroll_y() - dy as f32);
             true
         }
         keys::Action::ScrollHelpTo(top) => {
-            ctrl.help_scroll_y = if top { 0.0 } else { 10000.0 };
-            app.set_help_scroll_y(ctrl.help_scroll_y);
+            app.set_help_scroll_y(if top { 0.0 } else { -10000.0 });
             true
         }
-        keys::Action::MoveInMenu(_) | keys::Action::JumpInMenu(_) => true,
+        keys::Action::MoveInMenu(delta) => {
+            move_menu_cursor(ctrl, app, delta);
+            true
+        }
+        keys::Action::JumpInMenu(first) => {
+            move_menu_cursor(ctrl, app, if first { i32::MIN } else { i32::MAX });
+            true
+        }
+        keys::Action::ActivateInMenu => {
+            activate_in_menu(ctrl, app);
+            true
+        }
         keys::Action::MenuBack => {
             // The picker alone has no menu behind it to go back to.
             if ctrl
@@ -315,25 +329,114 @@ pub fn dispatch(ctrl: &mut Controller, stroke: keys::Stroke, app: &MainWindow) -
             {
                 ctrl.dismiss_context_menu();
             } else if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() {
-                ctx.menu.submenu = None;
+                ctx.close_submenu();
                 ctrl.sync_context_menu_ui();
             }
             true
         }
         keys::Action::MenuForward => {
             if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut()
-                && ctx.picker.is_none()
+                && ctx.menu.submenu.is_none()
             {
-                ctx.menu.submenu = Some(MenuSubmenu::Queues);
+                let on = ctx.cursor.and_then(|i| ctx.items().get(i).copied());
+                ctx.open_submenu(match on {
+                    Some(MenuItem::Playlists) => MenuSubmenu::Playlists,
+                    _ => MenuSubmenu::Queues,
+                });
                 ctrl.sync_context_menu_ui();
             }
             true
         }
+        // Down leaves the search field, whatever there is to go down to.
         keys::Action::Run(cmd) => {
-            run_command(ctrl, cmd);
+            let leaves_search = stroke.search && cmd == keys::Command::Down;
+            if leaves_search || keys::available(&state, cmd) {
+                run_command(ctrl, cmd);
+            }
             true
         }
     }
+}
+
+/// How many items the open menu's cursor moves among.
+fn menu_len(ctx: &ContextMenuState, app: &MainWindow) -> usize {
+    match ctx.menu.submenu {
+        None => ctx.items().len(),
+        // After the "+ New" item.
+        Some(MenuSubmenu::Queues) => 1 + app.get_context_menu_queues().row_count(),
+        Some(MenuSubmenu::Playlists) => 1 + app.get_context_menu_playlists().row_count(),
+    }
+}
+
+fn move_menu_cursor(ctrl: &mut Controller, app: &MainWindow, delta: i32) {
+    if let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() {
+        let len = menu_len(ctx, app);
+        ctx.move_cursor(delta, len);
+        ctrl.sync_context_menu_ui();
+    }
+}
+
+/// Does what clicking the menu item under the cursor does.
+fn activate_in_menu(ctrl: &mut Controller, app: &MainWindow) {
+    let Some(ctx) = ctrl.playback_ui.context_menu.as_mut() else {
+        return;
+    };
+    let Some(cursor) = ctx.cursor else {
+        return;
+    };
+    let run: Box<dyn FnOnce(&MainWindow)> = match ctx.menu.submenu {
+        None => match ctx.items().get(cursor) {
+            Some(MenuItem::Queues) => {
+                ctx.open_submenu(MenuSubmenu::Queues);
+                ctrl.sync_context_menu_ui();
+                return;
+            }
+            Some(MenuItem::Playlists) => {
+                ctx.open_submenu(MenuSubmenu::Playlists);
+                ctrl.sync_context_menu_ui();
+                return;
+            }
+            Some(MenuItem::PlayNext) => Box::new(|app| app.invoke_context_menu_play_next()),
+            Some(MenuItem::AddToQueue) => Box::new(|app| app.invoke_context_menu_add_to_queue()),
+            Some(MenuItem::PlayFromHere) => {
+                Box::new(|app| app.invoke_context_menu_play_from_here())
+            }
+            Some(MenuItem::GoAlbum) => Box::new(|app| app.invoke_context_menu_go_album()),
+            Some(MenuItem::GoArtist) => Box::new(|app| app.invoke_context_menu_go_artist()),
+            Some(MenuItem::Favourite) => Box::new(|app| app.invoke_context_menu_toggle_fav()),
+            None => return,
+        },
+        Some(submenu) => {
+            let dests = match submenu {
+                MenuSubmenu::Queues => app.get_context_menu_queues(),
+                MenuSubmenu::Playlists => app.get_context_menu_playlists(),
+            };
+            let dest = cursor.checked_sub(1).map(|i| dests.row_data(i));
+            match (submenu, dest) {
+                (MenuSubmenu::Queues, None) => {
+                    Box::new(|app| app.invoke_context_menu_add_to_new_queue())
+                }
+                (MenuSubmenu::Playlists, None) => {
+                    Box::new(|app| app.invoke_context_menu_new_playlist())
+                }
+                (MenuSubmenu::Queues, Some(Some(d))) if d.enabled => {
+                    Box::new(move |app| app.invoke_context_menu_add_to_parked_queue(d.id))
+                }
+                (MenuSubmenu::Playlists, Some(Some(d))) if d.enabled => {
+                    Box::new(move |app| app.invoke_context_menu_add_to_playlist(d.id))
+                }
+                _ => return,
+            }
+        }
+    };
+    // The callbacks borrow the controller, which is borrowed until this key
+    // has been handled.
+    let weak = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(app) = weak.upgrade() {
+            run(&app);
+        }
+    });
 }
 
 /// Whether the keyboard's cursor is drawn, and so can be acted on. It is while
@@ -347,18 +450,17 @@ fn cursor_shown(ctrl: &Controller) -> bool {
 /// Whether the cursor is in the queue panel or the now playing view, not in
 /// the page's own list.
 fn cursor_in_panel(ctrl: &Controller) -> bool {
-    ctrl.now_playing_open || (ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some())
+    ctrl.now_playing_open || selected_queue_entry(ctrl).is_some()
 }
 
 /// The list holding the cursor, as `Steer.reveal-list` names it, and the
-/// cursor's row there. The artist page's sections are not a list of equal
-/// rows, so a cursor among them has no row.
+/// cursor's row there.
 fn cursor_row(ctrl: &Controller, app: &MainWindow) -> Option<(&'static str, usize)> {
     if ctrl.now_playing_open {
         let row = app.get_np_up_next().iter().position(|r| r.selected)?;
         return Some(("up-next", row));
     }
-    if ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some() {
+    if selected_queue_entry(ctrl).is_some() {
         let row = app.get_queue_tracks().iter().position(|r| r.selected)?;
         return Some(("queue", row));
     }
@@ -371,10 +473,16 @@ fn cursor_row(ctrl: &Controller, app: &MainWindow) -> Option<(&'static str, usiz
         View::Playlists => app.get_playlist_cards().iter().position(|r| r.selected)?,
         View::Album(_) => app.get_album_tracks().iter().position(|r| r.selected)?,
         View::Playlist(_) => app.get_playlist_tracks().iter().position(|r| r.selected)?,
-        View::Artist(_) => app
-            .get_artist_remix_tracks()
-            .iter()
-            .position(|r| r.selected)?,
+        View::Artist(_) => {
+            let page = ctrl.artist_page.as_ref()?;
+            match artist_list(ctrl)? {
+                ArtistList::Remixes(_) => page.selected_remix?,
+                ArtistList::Albums(ids) => {
+                    let id = page.selected_album.as_ref()?;
+                    ids.iter().position(|x| x == id)? / ctrl.grid_columns.max(1)
+                }
+            }
+        }
         View::Settings => return None,
     };
     Some(("main", row))
@@ -431,7 +539,28 @@ pub fn place_cursor(ctrl: &mut Controller, app: &MainWindow, row: usize) -> bool
                 _ => false,
             }
         }
-        View::Artist(_) | View::Settings => false,
+        View::Artist(_) => {
+            let cols = ctrl.grid_columns.max(1);
+            let list = artist_list(ctrl);
+            match (list, ctrl.artist_page.as_mut()) {
+                (Some(ArtistList::Remixes(len)), Some(page)) if len > 0 => {
+                    page.selected_remix = Some(row.min(len - 1));
+                    true
+                }
+                (Some(ArtistList::Albums(ids)), Some(page)) if !ids.is_empty() => {
+                    let column = page
+                        .selected_album
+                        .as_ref()
+                        .and_then(|id| ids.iter().position(|x| x == id))
+                        .map_or(0, |index| index % cols);
+                    let index = (row * cols + column).min(ids.len() - 1);
+                    page.selected_album = Some(ids[index].clone());
+                    true
+                }
+                _ => false,
+            }
+        }
+        View::Settings => false,
     };
     if placed {
         ctrl.sync_current_library_view();
@@ -457,6 +586,12 @@ fn announce(app: &MainWindow, list: &str, row: i32, anchor: bool) {
 
 /// An arrow key: move the cursor, and keep it in view.
 fn steer_cursor(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow) {
+    if ctrl.view == View::Settings && !cursor_in_panel(ctrl) {
+        // Nothing to select there: scroll, by about a line or a screen.
+        let step = if dy.abs() > 1 { 80 } else { 70 };
+        announce(app, "settings", dy as i32 * step, false);
+        return;
+    }
     let shown = app.global::<Steer>().get_keys();
     let row = cursor_row(ctrl, app);
     // The first press only brings back a cursor that was not being drawn. The
@@ -464,7 +599,7 @@ fn steer_cursor(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow) {
     // page's list then puts it on what is in view, through `place_cursor`.
     let listed = matches!(
         ctrl.view,
-        View::Albums | View::Playlists | View::Album(_) | View::Playlist(_)
+        View::Albums | View::Playlists | View::Album(_) | View::Playlist(_) | View::Artist(_)
     );
     if !shown && listed && !cursor_in_panel(ctrl) {
         announce(app, "main", row.map_or(-1, |(_, row)| row as i32), true);
@@ -478,8 +613,11 @@ fn steer_cursor(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow) {
 
 pub fn run_command(ctrl: &mut Controller, cmd: keys::Command) {
     carry_out(ctrl, cmd);
-    // The keys steer now: the cursor is drawn, and hover is not.
-    if let Some(app) = ctrl.window.upgrade() {
+    // The keys steer now: the cursor is drawn, and hover is not. Not yet for
+    // the palette, whose commands are for the selection as it was before it.
+    if cmd != keys::Command::Palette
+        && let Some(app) = ctrl.window.upgrade()
+    {
         app.global::<Steer>().set_keys(true);
     }
 }
@@ -513,7 +651,6 @@ fn carry_out(ctrl: &mut Controller, cmd: keys::Command) {
         }
         Help => {
             ctrl.help_open = !ctrl.help_open;
-            ctrl.help_scroll_y = 0.0;
             sync_help_overlay(&app, ctrl);
             if !ctrl.help_open {
                 app.invoke_focus_root();
@@ -645,22 +782,19 @@ fn carry_out(ctrl: &mut Controller, cmd: keys::Command) {
                 .update_library(|lib| lib.favourites = !lib.favourites);
         }
         PlaySong => {
-            if let Some(eid) = ctrl.playback_ui.selected_entry {
+            if let Some(eid) = selected_queue_entry(ctrl) {
                 playback_ui::send_queue_command(&ctrl.shared, PlayerCommand::Jump(eid));
             }
         }
         RemoveSong => {
-            if let Some(eid) = ctrl.playback_ui.selected_entry {
+            if let Some(eid) = selected_queue_entry(ctrl) {
                 remove_queue_entry_and_advance(ctrl, eid);
-            } else if let (View::Playlist(_), Some(page)) =
-                (&ctrl.view, ctrl.playlist_page.as_ref())
-                && let Some(idx) = page.selected_track
-            {
+            } else if let (View::Playlist(_), Some(idx)) = (&ctrl.view, selected_track(ctrl)) {
                 ctrl.remove_loaded_playlist_track(idx);
             }
         }
         RemoveRest => {
-            if let Some(eid) = ctrl.playback_ui.selected_entry {
+            if let Some(eid) = selected_queue_entry(ctrl) {
                 let ids: Vec<player::EntryId> = ctrl.shared.with_now_playing(|np| {
                     let entries = np.queue.entries();
                     entries
@@ -698,6 +832,10 @@ fn carry_out(ctrl: &mut Controller, cmd: keys::Command) {
         }
         PageUp => steer_cursor(ctrl, 0, -5, &app),
         PageDown => steer_cursor(ctrl, 0, 5, &app),
+        First | Last if ctrl.view == View::Settings && !cursor_in_panel(ctrl) => {
+            let all = if cmd == First { -1_000_000 } else { 1_000_000 };
+            announce(&app, "settings", all, false);
+        }
         First => {
             jump_selection(ctrl, true, &app);
             reveal_cursor(ctrl, &app);
@@ -707,8 +845,8 @@ fn carry_out(ctrl: &mut Controller, cmd: keys::Command) {
             reveal_cursor(ctrl, &app);
         }
         Open => activate_selection(ctrl),
-        Play => play_selection(ctrl, Some(false)),
-        ShuffleAlbum => play_selection(ctrl, Some(true)),
+        Play => play_selection(ctrl, false),
+        ShuffleAlbum => play_selection(ctrl, true),
         Sort => {
             ctrl.shared.update_library(|lib| {
                 let all = crate::catalog::Sort::ALL;
@@ -806,13 +944,42 @@ fn arranged_playlist_keys(ctrl: &Controller) -> Vec<String> {
     keys
 }
 
+/// What the artist page lists under the tab chosen, in the order shown.
+enum ArtistList {
+    /// How many tracks.
+    Remixes(usize),
+    /// The albums' ids.
+    Albums(Vec<String>),
+}
+
+fn artist_list(ctrl: &Controller) -> Option<ArtistList> {
+    let page = ctrl.artist_page.as_ref()?;
+    let PageStatus::Ready(loaded) = &page.status else {
+        return None;
+    };
+    let data = &loaded.data;
+    let sections = artist::sections(&data.artist.album);
+    let tabs = artist::tabs(&sections, data.remixes.len(), data.appears_on.len());
+    let active = library_ui::active_artist_filter(page.filter, &tabs);
+    Some(if active == Some(Filter::Remixed) {
+        ArtistList::Remixes(data.remixes.len())
+    } else {
+        ArtistList::Albums(
+            library_ui::artist_grid_albums(data, active)
+                .into_iter()
+                .map(|a| a.id.clone())
+                .collect(),
+        )
+    })
+}
+
 fn move_selection(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow) {
     if ctrl.now_playing_open {
-        move_entry_selection(&ctrl.shared, &mut ctrl.np_selected_entry, dy);
+        move_up_next_selection(ctrl, dy);
         ctrl.sync_now_playing_ui();
         return;
     }
-    if ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some() {
+    if selected_queue_entry(ctrl).is_some() {
         move_entry_selection(&ctrl.shared, &mut ctrl.playback_ui.selected_entry, dy);
         playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.queue_model, &ctrl.playback_ui);
         return;
@@ -884,57 +1051,30 @@ fn move_selection(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow)
         }
         View::Artist(_) => {
             let cols = ctrl.grid_columns.max(1) as isize;
-            if let Some(page) = ctrl.artist_page.as_mut()
-                && let PageStatus::Ready(loaded) = &page.status
-            {
-                let data = &loaded.data;
-                let sections = artist::sections(&data.artist.album);
-                let tabs = artist::tabs(&sections, data.remixes.len(), data.appears_on.len());
-                let active = library_ui::active_artist_filter(page.filter, &tabs);
-                if active == Some(Filter::Remixed) {
-                    let len = data.remixes.len();
-                    if len > 0 {
-                        let next = match page.selected_remix {
-                            Some(i) => (i as isize + dy).clamp(0, len as isize - 1) as usize,
-                            None => 0,
-                        };
-                        page.selected_remix = Some(next);
-                        ctrl.sync_current_library_view();
-                    }
-                } else {
-                    let ids: Vec<String> = match active {
-                        Some(Filter::All) => artist::all_newest_first(&data.artist.album)
-                            .into_iter()
-                            .map(|a| a.id.clone())
-                            .collect(),
-                        Some(Filter::Group(g)) => sections
-                            .iter()
-                            .find(|s| s.group == g)
-                            .map(|s| s.albums.iter().map(|a| a.id.clone()).collect())
-                            .unwrap_or_default(),
-                        Some(Filter::AppearsOn) => artist::sort_appearances(&data.appears_on)
-                            .into_iter()
-                            .map(|a| a.id.clone())
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    if !ids.is_empty() {
-                        let delta = dy * cols + dx;
-                        let cur = page
-                            .selected_album
-                            .as_deref()
-                            .and_then(|id| ids.iter().position(|x| x == id));
-                        let next = match cur {
-                            Some(i) => {
-                                (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
-                            }
-                            None => 0,
-                        };
-                        page.selected_album = Some(ids[next].clone());
-                        ctrl.sync_current_library_view();
-                    }
+            let list = artist_list(ctrl);
+            let Some(page) = ctrl.artist_page.as_mut() else {
+                return;
+            };
+            match list {
+                Some(ArtistList::Remixes(len)) if len > 0 => {
+                    page.selected_remix = Some(match page.selected_remix {
+                        Some(i) => (i as isize + dy).clamp(0, len as isize - 1) as usize,
+                        None => 0,
+                    });
                 }
+                Some(ArtistList::Albums(ids)) if !ids.is_empty() => {
+                    let cur = page
+                        .selected_album
+                        .as_deref()
+                        .and_then(|id| ids.iter().position(|x| x == id));
+                    let next = cur.map_or(0, |i| {
+                        (i as isize + dy * cols + dx).clamp(0, ids.len() as isize - 1) as usize
+                    });
+                    page.selected_album = Some(ids[next].clone());
+                }
+                _ => return,
             }
+            ctrl.sync_current_library_view();
         }
         View::Settings => {}
     }
@@ -942,27 +1082,14 @@ fn move_selection(ctrl: &mut Controller, dx: isize, dy: isize, app: &MainWindow)
 
 fn jump_selection(ctrl: &mut Controller, first: bool, app: &MainWindow) {
     if ctrl.now_playing_open {
-        let len = ctrl.shared.with_now_playing(|np| np.queue.len());
-        if len > 0 {
-            move_entry_selection(
-                &ctrl.shared,
-                &mut ctrl.np_selected_entry,
-                if first { -(len as isize) } else { len as isize },
-            );
-            ctrl.sync_now_playing_ui();
-        }
+        move_up_next_selection(ctrl, if first { isize::MIN } else { isize::MAX });
+        ctrl.sync_now_playing_ui();
         return;
     }
-    if ctrl.queue_open && ctrl.playback_ui.selected_entry.is_some() {
-        let len = ctrl.shared.with_now_playing(|np| np.queue.len());
-        if len > 0 {
-            move_entry_selection(
-                &ctrl.shared,
-                &mut ctrl.playback_ui.selected_entry,
-                if first { -(len as isize) } else { len as isize },
-            );
-            playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.queue_model, &ctrl.playback_ui);
-        }
+    if selected_queue_entry(ctrl).is_some() {
+        let delta = if first { isize::MIN } else { isize::MAX };
+        move_entry_selection(&ctrl.shared, &mut ctrl.playback_ui.selected_entry, delta);
+        playback_ui::sync_queue_panel(app, &ctrl.shared, &ctrl.queue_model, &ctrl.playback_ui);
         return;
     }
     match &ctrl.view {
@@ -1010,8 +1137,45 @@ fn jump_selection(ctrl: &mut Controller, first: bool, app: &MainWindow) {
                 ctrl.sync_current_library_view();
             }
         }
-        View::Artist(_) | View::Settings => {}
+        View::Artist(_) => {
+            let list = artist_list(ctrl);
+            let Some(page) = ctrl.artist_page.as_mut() else {
+                return;
+            };
+            match list {
+                Some(ArtistList::Remixes(len)) if len > 0 => {
+                    page.selected_remix = Some(if first { 0 } else { len - 1 });
+                }
+                Some(ArtistList::Albums(ids)) if !ids.is_empty() => {
+                    page.selected_album = if first { ids.first() } else { ids.last() }.cloned();
+                }
+                _ => return,
+            }
+            ctrl.sync_current_library_view();
+        }
+        View::Settings => {}
     }
+}
+
+/// Moves the now playing view's cursor through the songs it lists.
+fn move_up_next_selection(ctrl: &mut Controller, delta: isize) {
+    let ids: Vec<player::EntryId> = ctrl.shared.with_now_playing(|np| {
+        let (upcoming, _) = crate::now_playing::up_next_window(&np.queue);
+        upcoming.iter().map(|e| e.id).collect()
+    });
+    ctrl.np_selected_entry = step_through(&ids, ctrl.np_selected_entry, delta);
+}
+
+/// The one of `ids` that is `delta` from `cur`, stopping at the ends. Without
+/// a `cur` among them, the first, or the last for a jump to the end.
+fn step_through<T: Copy + PartialEq>(ids: &[T], cur: Option<T>, delta: isize) -> Option<T> {
+    let last = ids.len().checked_sub(1)?;
+    let next = match cur.and_then(|cur| ids.iter().position(|&id| id == cur)) {
+        Some(i) => i.saturating_add_signed(delta).min(last),
+        None if delta == isize::MAX => last,
+        None => 0,
+    };
+    Some(ids[next])
 }
 
 fn move_entry_selection(
@@ -1019,129 +1183,71 @@ fn move_entry_selection(
     slot: &mut Option<player::EntryId>,
     delta: isize,
 ) {
-    shared.with_now_playing(|np| {
-        let entries = np.queue.entries();
-        if entries.is_empty() {
-            *slot = None;
-            return;
-        }
-        let cur = slot.and_then(|eid| entries.iter().position(|e| e.id == eid));
-        let next = match cur {
-            Some(i) => (i as isize + delta).clamp(0, entries.len() as isize - 1) as usize,
-            None => 0,
-        };
-        *slot = Some(entries[next].id);
-    });
+    let ids: Vec<player::EntryId> =
+        shared.with_now_playing(|np| np.queue.entries().iter().map(|e| e.id).collect());
+    *slot = step_through(&ids, *slot, delta);
 }
 
 fn activate_selection(ctrl: &mut Controller) {
-    match ctrl.view.clone() {
-        View::Albums => {
-            if let Some(id) = ctrl.selected_album_id.clone() {
-                ctrl.navigate_to(View::Album(id));
-            }
+    if let Some(id) = selected_album(ctrl) {
+        ctrl.navigate_to(View::Album(id));
+    } else if let Some(key) = selected_playlist(ctrl) {
+        if let Some(id) = PlaylistId::from_dom_key(&key) {
+            ctrl.navigate_to(View::Playlist(id));
         }
-        View::Playlists => {
-            if let Some(key) = ctrl.selected_playlist_key.clone()
-                && let Some(id) = PlaylistId::from_dom_key(&key)
-            {
-                ctrl.navigate_to(View::Playlist(id));
-            }
+    } else if let Some(i) = selected_track(ctrl) {
+        match ctrl.view {
+            View::Album(_) => ctrl.play_loaded_album(i, None),
+            View::Playlist(_) => ctrl.play_loaded_playlist(i, None),
+            View::Artist(_) => ctrl.play_loaded_artist_remix(i),
+            _ => {}
         }
-        View::Album(_) => {
-            let idx = ctrl.album_page.as_ref().and_then(|p| p.selected_track);
-            if let Some(i) = idx {
-                ctrl.play_loaded_album(i, None);
-            }
-        }
-        View::Playlist(_) => {
-            let idx = ctrl.playlist_page.as_ref().and_then(|p| p.selected_track);
-            if let Some(i) = idx {
-                ctrl.play_loaded_playlist(i, None);
-            }
-        }
-        View::Artist(_) => {
-            let album_id = ctrl
-                .artist_page
-                .as_ref()
-                .and_then(|p| p.selected_album.clone());
-            let remix_idx = ctrl.artist_page.as_ref().and_then(|p| p.selected_remix);
-            if let Some(id) = album_id {
-                ctrl.navigate_to(View::Album(id));
-            } else if let Some(i) = remix_idx {
-                ctrl.play_loaded_artist_remix(i);
-            }
-        }
-        View::Settings => {}
     }
 }
 
-fn play_selection(ctrl: &Controller, shuffle: Option<bool>) {
-    match &ctrl.view {
-        View::Albums => {
-            if let Some(id) = ctrl.selected_album_id.clone() {
-                let name = ctrl.album_name_for(&id);
-                library_ui::play_album_by_id(
-                    Arc::clone(&ctrl.shared),
-                    id,
-                    name,
-                    shuffle.unwrap_or(false),
-                    0,
-                );
-            }
+fn play_selection(ctrl: &Controller, shuffle: bool) {
+    if let Some(id) = selected_album(ctrl) {
+        let name = ctrl.album_name_for(&id);
+        library_ui::play_album_by_id(Arc::clone(&ctrl.shared), id, name, shuffle, 0);
+    } else if let Some(key) = selected_playlist(ctrl) {
+        let name = ctrl.playlist_name_for_key(&key);
+        playlists_ui::play_playlist_by_key(Arc::clone(&ctrl.shared), &key, name, shuffle, 0);
+    } else {
+        let start = selected_track(ctrl).unwrap_or(0);
+        match ctrl.view {
+            View::Album(_) => ctrl.play_loaded_album(start, Some(shuffle)),
+            View::Playlist(_) => ctrl.play_loaded_playlist(start, Some(shuffle)),
+            View::Artist(_) => ctrl.play_loaded_artist(shuffle),
+            _ => {}
         }
-        View::Playlists => {
-            if let Some(key) = ctrl.selected_playlist_key.as_deref() {
-                let name = ctrl.playlist_name_for_key(key);
-                playlists_ui::play_playlist_by_key(
-                    Arc::clone(&ctrl.shared),
-                    key,
-                    name,
-                    shuffle.unwrap_or(false),
-                    0,
-                );
-            }
-        }
-        View::Album(_) => {
-            let start = ctrl
-                .album_page
-                .as_ref()
-                .and_then(|p| p.selected_track)
-                .unwrap_or(0);
-            ctrl.play_loaded_album(start, shuffle);
-        }
-        View::Playlist(_) => {
-            let start = ctrl
-                .playlist_page
-                .as_ref()
-                .and_then(|p| p.selected_track)
-                .unwrap_or(0);
-            ctrl.play_loaded_playlist(start, shuffle);
-        }
-        View::Artist(_) => ctrl.play_loaded_artist(shuffle.unwrap_or(false)),
-        View::Settings => {}
     }
 }
 
 fn add_selection_to(ctrl: &Controller, dest: Dest) {
     let target = match &ctrl.view {
-        View::Albums => ctrl.selected_album_id.as_ref().map(|id| Target::Album {
-            id: id.clone(),
-            name: ctrl.album_name_for(id),
+        View::Albums => selected_album(ctrl).map(|id| Target::Album {
+            name: ctrl.album_name_for(&id),
+            id,
         }),
-        View::Playlists => ctrl.selected_playlist_key.as_deref().and_then(|key| {
-            let id = PlaylistId::from_dom_key(key)?;
+        View::Playlists => selected_playlist(ctrl).and_then(|key| {
             Some(Target::Playlist {
-                id,
-                name: ctrl.playlist_name_for_key(key),
+                id: PlaylistId::from_dom_key(&key)?,
+                name: ctrl.playlist_name_for_key(&key),
             })
         }),
+        View::Artist(_) => match selected_album(ctrl) {
+            Some(id) => Some(Target::Album {
+                name: ctrl.album_name_for(&id),
+                id,
+            }),
+            None => selected_track(ctrl).and_then(|i| ctrl.remix_target(i)),
+        },
         View::Album(_) => ctrl.album_page.as_ref().and_then(|page| {
             let PageStatus::Ready(loaded) = &page.status else {
                 return None;
             };
             let client = ctrl.shared.client()?;
-            if let Some(idx) = page.selected_track
+            if let Some(idx) = selected_track(ctrl)
                 && let Some(song) = loaded.data.song.get(idx)
             {
                 let file = loaded.files.get(idx).cloned().unwrap_or(None);
@@ -1163,7 +1269,7 @@ fn add_selection_to(ctrl: &Controller, dest: Dest) {
             let PageStatus::Ready(loaded) = &page.status else {
                 return None;
             };
-            if let Some(idx) = page.selected_track
+            if let Some(idx) = selected_track(ctrl)
                 && let Some(song) = loaded.data.entry.get(idx)
             {
                 return Some(playlists::track_target(&loaded.tracks, idx, song, &page.id));
@@ -1173,7 +1279,7 @@ fn add_selection_to(ctrl: &Controller, dest: Dest) {
                 name: loaded.data.playlist.name.clone(),
             })
         }),
-        View::Artist(_) | View::Settings => None,
+        View::Settings => None,
     };
     if let Some(target) = target {
         playback_ui::add_target_to_dest(&ctrl.shared, target, dest);
@@ -1181,34 +1287,20 @@ fn add_selection_to(ctrl: &Controller, dest: Dest) {
 }
 
 fn open_menu_for_selection(ctrl: &mut Controller) {
-    if ctrl.queue_open
-        && let Some(eid) = ctrl.playback_ui.selected_entry
-    {
-        ctrl.open_queue_context_menu(&eid.to_string(), 240.0, 200.0);
-        return;
-    }
-    match ctrl.view.clone() {
-        View::Albums => {
-            if let Some(id) = ctrl.selected_album_id.clone() {
-                ctrl.open_album_context_menu(id, 240.0, 200.0);
-            }
+    const AT: (f32, f32) = (240.0, 200.0);
+    if let Some(eid) = selected_queue_entry(ctrl) {
+        ctrl.open_queue_context_menu(&eid.to_string(), AT.0, AT.1);
+    } else if let Some(id) = selected_album(ctrl) {
+        ctrl.open_album_context_menu(id, AT.0, AT.1);
+    } else if let Some(key) = selected_playlist(ctrl) {
+        ctrl.open_playlist_context_menu(&key, AT.0, AT.1);
+    } else if let Some(idx) = selected_track(ctrl) {
+        match ctrl.view {
+            View::Album(_) => ctrl.open_album_track_context_menu(idx, AT.0, AT.1),
+            View::Playlist(_) => ctrl.open_playlist_track_context_menu(idx, AT.0, AT.1),
+            View::Artist(_) => ctrl.open_artist_remix_context_menu(idx, AT.0, AT.1),
+            _ => {}
         }
-        View::Playlists => {
-            if let Some(key) = ctrl.selected_playlist_key.clone() {
-                ctrl.open_playlist_context_menu(&key, 240.0, 200.0);
-            }
-        }
-        View::Album(_) => {
-            if let Some(idx) = ctrl.album_page.as_ref().and_then(|p| p.selected_track) {
-                ctrl.open_album_track_context_menu(idx, 240.0, 200.0);
-            }
-        }
-        View::Playlist(_) => {
-            if let Some(idx) = ctrl.playlist_page.as_ref().and_then(|p| p.selected_track) {
-                ctrl.open_playlist_track_context_menu(idx, 240.0, 200.0);
-            }
-        }
-        View::Artist(_) | View::Settings => {}
     }
 }
 
@@ -1224,9 +1316,7 @@ fn toggle_favourite_selection(ctrl: &Controller) {
         }
         return;
     }
-    if ctrl.queue_open
-        && let Some(eid) = ctrl.playback_ui.selected_entry
-    {
+    if let Some(eid) = selected_queue_entry(ctrl) {
         let info = ctrl.shared.with_now_playing(|np| {
             np.queue
                 .entries()
@@ -1241,14 +1331,14 @@ fn toggle_favourite_selection(ctrl: &Controller) {
     }
     match &ctrl.view {
         View::Albums => {
-            if let Some(id) = ctrl.selected_album_id.clone() {
+            if let Some(id) = selected_album(ctrl) {
                 crate::favourites::toggle(&ctrl.shared, StarKind::Album, id, None);
             }
         }
         View::Album(id) => {
             if let Some(page) = ctrl.album_page.as_ref()
                 && let PageStatus::Ready(loaded) = &page.status
-                && let Some(idx) = page.selected_track
+                && let Some(idx) = selected_track(ctrl)
                 && let Some(song) = loaded.data.song.get(idx)
             {
                 crate::favourites::toggle(
@@ -1262,12 +1352,27 @@ fn toggle_favourite_selection(ctrl: &Controller) {
             }
         }
         View::Artist(id) => {
-            crate::favourites::toggle(&ctrl.shared, StarKind::Artist, id.clone(), None);
+            if let Some(album) = selected_album(ctrl) {
+                crate::favourites::toggle(&ctrl.shared, StarKind::Album, album, None);
+            } else if let Some(PageStatus::Ready(loaded)) =
+                ctrl.artist_page.as_ref().map(|p| &p.status)
+                && let Some(idx) = selected_track(ctrl)
+                && let Some(remix) = loaded.data.remixes.get(idx)
+            {
+                crate::favourites::toggle(
+                    &ctrl.shared,
+                    StarKind::Song,
+                    remix.song.id.clone(),
+                    Some(remix.album.id.clone()),
+                );
+            } else {
+                crate::favourites::toggle(&ctrl.shared, StarKind::Artist, id.clone(), None);
+            }
         }
         View::Playlist(_) => {
             if let Some(page) = ctrl.playlist_page.as_ref()
                 && let PageStatus::Ready(loaded) = &page.status
-                && let Some(idx) = page.selected_track
+                && let Some(idx) = selected_track(ctrl)
                 && let Some(song) = loaded.data.entry.get(idx)
             {
                 crate::favourites::toggle(
@@ -1297,7 +1402,7 @@ fn remove_queue_entry_and_advance(ctrl: &mut Controller, eid: player::EntryId) {
 }
 
 fn move_selected_song(ctrl: &mut Controller, delta: isize) {
-    if let Some(eid) = ctrl.playback_ui.selected_entry {
+    if let Some(eid) = selected_queue_entry(ctrl) {
         let to = ctrl.shared.with_now_playing(|np| {
             let entries = np.queue.entries();
             let pos = entries.iter().position(|e| e.id == eid)?;
@@ -1312,54 +1417,78 @@ fn move_selected_song(ctrl: &mut Controller, delta: isize) {
         }
         return;
     }
-    if let (View::Playlist(_), Some(page)) = (&ctrl.view, ctrl.playlist_page.as_ref())
-        && let Some(idx) = page.selected_track
+    if let (View::Playlist(_), Some(idx)) = (&ctrl.view, selected_track(ctrl))
+        && let Some(next) = idx.checked_add_signed(delta)
+        && ctrl.move_loaded_playlist_track(idx, next)
     {
-        let next = idx as isize + delta;
-        if next >= 0 {
-            ctrl.move_loaded_playlist_track(idx, next as usize);
-            if let Some(p) = ctrl.playlist_page.as_mut() {
-                p.selected_track = Some(next as usize);
-            }
-            ctrl.sync_current_library_view();
+        if let Some(p) = ctrl.playlist_page.as_mut() {
+            p.selected_track = Some(next);
         }
+        ctrl.sync_current_library_view();
     }
+}
+
+/// The song the album and artist shortcuts go by: the one selected in the
+/// queue panel, else the one playing.
+fn song_for_nav(ctrl: &Controller) -> Option<subsonic::Song> {
+    let selected = selected_queue_entry(ctrl);
+    ctrl.shared.with_now_playing(|np| match selected {
+        Some(eid) => np
+            .queue
+            .entries()
+            .iter()
+            .find(|e| e.id == eid)
+            .map(|e| e.track.song.clone()),
+        None => np.track.as_ref().map(|t| t.song.clone()),
+    })
 }
 
 fn resolve_album_id_for_nav(ctrl: &Controller) -> Option<String> {
-    if ctrl.queue_open
-        && let Some(eid) = ctrl.playback_ui.selected_entry
-    {
-        return ctrl.shared.with_now_playing(|np| {
-            np.queue
-                .entries()
-                .iter()
-                .find(|e| e.id == eid)
-                .and_then(|e| e.track.song.album_id.clone())
-        });
-    }
-    ctrl.shared
-        .with_now_playing(|np| np.track.as_ref().and_then(|t| t.song.album_id.clone()))
+    song_for_nav(ctrl)?.album_id
 }
 
 fn resolve_artist_id_for_nav(ctrl: &Controller) -> Option<String> {
-    if let View::Album(_) = &ctrl.view
-        && let Some(page) = ctrl.album_page.as_ref()
-        && let PageStatus::Ready(loaded) = &page.status
-    {
-        return loaded
-            .data
-            .album
-            .artist_id
+    let of_album = |a: &subsonic::Album| {
+        a.artist_id
             .clone()
-            .or_else(|| loaded.data.album.artists.first().map(|a| a.id.clone()));
+            .or_else(|| a.artists.first().map(|a| a.id.clone()))
+    };
+    // The page's own, unless the queue or the now playing view has the keys.
+    if !cursor_in_panel(ctrl) {
+        if ctrl.view == View::Albums
+            && let Some(id) = selected_album(ctrl)
+            && let Catalog::Ready(albums) = ctrl.shared.catalog()
+        {
+            return of_album(albums.iter().find(|a| a.id == id)?);
+        }
+        if let View::Album(_) = &ctrl.view
+            && let Some(page) = ctrl.album_page.as_ref()
+            && let PageStatus::Ready(loaded) = &page.status
+        {
+            return of_album(&loaded.data.album);
+        }
     }
-    ctrl.shared.with_now_playing(|np| {
-        np.track.as_ref().and_then(|t| {
-            t.song
-                .artist_id
-                .clone()
-                .or_else(|| t.song.artists.first().map(|a| a.id.clone()))
-        })
-    })
+    let song = song_for_nav(ctrl)?;
+    song.artist_id
+        .or_else(|| song.artists.first().map(|a| a.id.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_through;
+
+    #[test]
+    fn stepping_stops_at_the_ends() {
+        let ids = [10, 20, 30];
+        assert_eq!(step_through(&ids, None, 1), Some(10));
+        assert_eq!(step_through(&ids, Some(10), 1), Some(20));
+        assert_eq!(step_through(&ids, Some(30), 1), Some(30));
+        assert_eq!(step_through(&ids, Some(20), -5), Some(10));
+        assert_eq!(step_through(&ids, Some(10), isize::MAX), Some(30));
+        assert_eq!(step_through(&ids, None, isize::MAX), Some(30));
+        assert_eq!(step_through(&ids, Some(30), isize::MIN), Some(10));
+        // One no longer listed starts over.
+        assert_eq!(step_through(&ids, Some(99), 1), Some(10));
+        assert_eq!(step_through(&[], Some(1), 1), None);
+    }
 }

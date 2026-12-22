@@ -1,20 +1,15 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CreditPartData } from "models.slint";
 import { CoverImage, IconButton, NytraSlider } from "widgets.slint";
 
 export component PlayerBar inherits Rectangle {
     in property <bool> has-track: false;
     in property <string> track-title: "";
     in property <string> track-subtitle: "";
-    in property <[CreditPartData]> artist-parts;
-    in property <string> album-id: "";
     in property <string> song-id: "";
     in property <image> cover;
     in property <bool> starred: false;
     in property <bool> playing: false;
-    in property <bool> loading: false;
-    in property <bool> has-next: false;
     in property <bool> shuffle: false;
     in property <string> repeat-mode: "off"; // "off" | "all" | "one"
     in-out property <float> seek-secs: 0.0;
@@ -27,14 +22,11 @@ export component PlayerBar inherits Rectangle {
     out property <bool> seek-dragging: seek-slider.dragging;
 
     callback open-now-playing();
-    callback open-album(string);
-    callback open-artist(string);
     callback toggle-fav();
     callback add-to-playlist(length, length, length);
     callback toggle-pause();
     callback prev-track();
     callback next-track();
-    callback stop-playback();
     callback toggle-shuffle();
     callback cycle-repeat();
     callback seek-preview(float);
@@ -177,7 +169,7 @@ export component PlayerBar inherits Rectangle {
                     }
                 }
 
-                // Play/Pause primary square button (31x31, 2px radius, accent)
+                // Play/Pause primary button
                 Rectangle {
                     width: Theme.control-h;
                     height: Theme.control-h;

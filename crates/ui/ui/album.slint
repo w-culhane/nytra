@@ -1,4 +1,4 @@
-import { ListView } from "scroll.slint";
+import { ListView, ScrollView } from "scroll.slint";
 import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, TrackRowData } from "models.slint";
@@ -279,7 +279,6 @@ component AlbumTrackRow inherits Rectangle {
 
 export component AlbumView inherits Rectangle {
     in property <string> status: "loading"; // "loading" | "failed" | "ready"
-    in property <string> album-id: "";
     in property <string> album-title: "";
     in property <[CreditPartData]> credits;
     in property <string> release-label: "";
@@ -289,8 +288,6 @@ export component AlbumView inherits Rectangle {
     in property <string> summary-line: "";
     in property <[string]> genres;
     in property <image> cover;
-    in property <image> wash-image;
-    in property <bool> has-wash: false;
     in property <bool> starred: false;
     in property <bool> saved: false;
     in property <bool> offline-mode: false;
@@ -312,7 +309,7 @@ export component AlbumView inherits Rectangle {
     background: transparent;
 
     property <color> badge-color: root.release-kind == "ep" ? Theme.type-ep : root.release-kind == "single" ? Theme.type-single : root.release-kind == "remix" ? Theme.type-remix : root.release-kind == "compilation" ? Theme.type-compilation : root.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
-    property <length> side-width: Math.clamp(root.width * 0.24, 260px, 380px);
+    property <length> side-width: Math.clamp(root.width * 0.24, Math.min(260px, root.width * 0.42), 380px);
     property <length> cover-size: Math.min(root.side-width, Math.max(140px, root.height - 290px));
     changed cover-size => {
         CoverSizes.set-album-page(self.cover-size);
@@ -367,9 +364,11 @@ export component AlbumView inherits Rectangle {
         spacing: Theme.section;
 
         // Left metadata & artwork column
-        VerticalLayout {
+        ScrollView {
             width: root.side-width;
             horizontal-stretch: 0;
+
+        VerticalLayout {
             spacing: 14px;
             alignment: start;
 
@@ -590,6 +589,8 @@ export component AlbumView inherits Rectangle {
                     }
                 }
             }
+        }
+
         }
 
         // Right column: translucent tracks panel sized to its rows up to page height

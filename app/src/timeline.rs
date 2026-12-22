@@ -16,9 +16,6 @@ use player::{Entry, EntryId, Queue};
 /// Above this many tracks, a multi-album queue collapses non-current albums
 /// into single blocks so the current album stays detailed and readable.
 const COLLAPSE_THRESHOLD: usize = 30;
-/// Above this many segments, the rail scrolls horizontally with a minimum
-/// segment width rather than squeezing segments into unclickable slivers.
-const SCROLL_THRESHOLD: usize = 36;
 /// Minimum and maximum segments shown in a windowed timeline so duration
 /// proportionality stays readable across narrow and ultrawide windows.
 pub const MIN_WINDOW_SEGMENTS: usize = 9;
@@ -193,7 +190,6 @@ pub struct Timeline {
     pub current_track_secs: u32,
     pub total_secs: u64,
     pub label: String,
-    pub scrollable: bool,
 }
 
 impl Timeline {
@@ -357,7 +353,6 @@ impl Timeline {
         } else {
             (None, None)
         };
-        let scrollable = segments.len() > SCROLL_THRESHOLD;
 
         Some(Self {
             kind,
@@ -368,7 +363,6 @@ impl Timeline {
             current_track_secs,
             total_secs,
             label,
-            scrollable,
         })
     }
 }
@@ -631,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn shuffled_or_mixed_queue_stays_flat_and_enables_scroll_when_large() {
+    fn shuffled_or_mixed_queue_stays_flat() {
         let tracks: Vec<Track> = (0..40)
             .map(|i| song(&format!("s{i}"), Some(&format!("a{i}")), None, Some(180)))
             .collect();
@@ -639,7 +633,6 @@ mod tests {
         let tl = Timeline::from_queue(&q).unwrap();
         assert_eq!(tl.kind, TimelineKind::Queue);
         assert_eq!(tl.segments.len(), 40);
-        assert!(tl.scrollable);
         assert!(!tl.segments.iter().any(|s| s.group_start));
         assert_eq!(tl.label, "11 of 40");
     }

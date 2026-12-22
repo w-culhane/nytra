@@ -76,9 +76,7 @@ pub async fn refresh(shared: Arc<Shared>, client: Client) {
     let result = match shared.offline().0 {
         Some(store) => {
             shared.begin_sync();
-            match crate::offline::sync_metadata(Arc::clone(&shared), client.clone(), store, true)
-                .await
-            {
+            match crate::offline::sync_metadata(Arc::clone(&shared), client.clone(), store).await {
                 Some(result) => result.map(drop),
                 None => {
                     tracing::info!("refresh stopped");
@@ -223,7 +221,7 @@ fn known_first<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering
 /// When the music first came out, as far as known: the original release's
 /// date, else this edition's, else the bare year. An unknown month or day
 /// counts as 0, so it comes before the dated releases of its year.
-fn released(album: &Album) -> Option<(u32, u32, u32)> {
+pub fn released(album: &Album) -> Option<(u32, u32, u32)> {
     let (o, r) = (album.original_release_date, album.release_date);
     let d = if o.year.is_some() { o } else { r };
     match d.year {
@@ -232,10 +230,10 @@ fn released(album: &Album) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Text as search compares it: lowercased, without accents (`rufus` finds
+/// Text as search and sorting compare it: lowercased, without accents (`rufus` finds
 /// `RÜFÜS`), and with typographic apostrophes as the one on the keyboard
 /// (`n'to` finds `N’to`).
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     let decomposed = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text);
     let mut out = String::with_capacity(decomposed.len());
     for c in decomposed.chars().flat_map(char::to_lowercase) {
@@ -298,15 +296,15 @@ pub fn arrange(
         })
         .collect();
 
-    // Lowercased once per album, not per comparison.
+    // Folded once per album, not per comparison.
     let names: Vec<String> = albums
         .iter()
-        .map(|a| a.sort_name.as_deref().unwrap_or(&a.name).to_lowercase())
+        .map(|a| fold(a.sort_name.as_deref().unwrap_or(&a.name)))
         .collect();
     let artists: Vec<String> = match order.by {
         Sort::Artist => albums
             .iter()
-            .map(|a| a.artist.as_deref().unwrap_or("").to_lowercase())
+            .map(|a| fold(a.artist.as_deref().unwrap_or("")))
             .collect(),
         _ => Vec::new(),
     };

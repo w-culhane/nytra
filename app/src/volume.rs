@@ -30,13 +30,8 @@ fn enabled() -> bool {
     crate::smoke::dir().is_none()
 }
 
-/// `$XDG_STATE_HOME/nytra/volume`, else `~/.local/state/nytra/volume`.
 fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("nytra").join("volume"))
+    crate::queue_store::path_of("volume")
 }
 
 fn parse(text: &str) -> Option<f32> {

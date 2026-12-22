@@ -1,5 +1,5 @@
 import { ListView } from "scroll.slint";
-import { Theme } from "theme.slint";
+import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { HelpRowData, MenuDestItem, PaletteItemData } from "models.slint";
 import { IconButton, NytraButton, NytraInput, ToggleSwitch } from "widgets.slint";
@@ -15,8 +15,10 @@ export component PopupModal inherits Rectangle {
 
     background: Theme.bg;
 
-    // Consume clicks so underlying UI is blocked.
-    TouchArea { }
+    // Consume clicks and scrolling so underlying UI is blocked.
+    TouchArea {
+        scroll-event => { accept }
+    }
 
     VerticalLayout {
         Toolbar {
@@ -89,11 +91,15 @@ component ContextMenuAction inherits Rectangle {
     in property <bool> has-arrow: false;
     in property <bool> active: false;
     in property <bool> enabled: true;
+    // The keyboard's cursor is on it.
+    in property <bool> cursor: false;
     callback triggered();
+
+    property <bool> lit: root.enabled && (ta.has-hover || root.active || root.cursor);
 
     height: 32px;
     border-radius: Theme.r-inner;
-    background: root.enabled && (ta.has-hover || root.active) ? Theme.accent : transparent;
+    background: root.lit ? Theme.accent : transparent;
     opacity: root.enabled ? 1.0 : 0.45;
 
     ta := TouchArea {
@@ -113,7 +119,7 @@ component ContextMenuAction inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.label;
-            color: root.enabled && (ta.has-hover || root.active) ? Theme.on-accent : Theme.text;
+            color: root.lit ? Theme.on-accent : Theme.text;
             font-size: 14px;
             vertical-alignment: center;
             overflow: elide;
@@ -122,7 +128,7 @@ component ContextMenuAction inherits Rectangle {
         if root.has-arrow: Text {
             horizontal-stretch: 0;
             text: "›";
-            color: root.enabled && (ta.has-hover || root.active) ? Theme.on-accent : Theme.muted;
+            color: root.lit ? Theme.on-accent : Theme.muted;
             font-size: 15px;
             vertical-alignment: center;
         }
@@ -144,6 +150,10 @@ export component ContextMenu inherits Rectangle {
     in property <string> open-submenu: ""; // "" | "queues" | "playlists"
     in property <[MenuDestItem]> queue-dests;
     in property <[MenuDestItem]> playlist-dests;
+    // The keyboard's cursor: the item's name in the menu, or its place in the
+    // open submenu (0 is the "+ New" item).
+    in property <string> cursor: "";
+    in property <int> sub-cursor: -1;
 
     callback dismiss();
     callback play-next();
@@ -167,6 +177,7 @@ export component ContextMenu inherits Rectangle {
                 root.dismiss();
             }
         }
+        scroll-event => { accept }
     }
 
     property <length> base-x: Math.clamp(root.menu-x, 8px, Math.max(8px, root.width - 236px));
@@ -195,6 +206,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "Play next";
+                cursor: root.cursor == "play-next";
                 triggered => {
                     root.play-next();
                 }
@@ -202,6 +214,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "Add to queue";
+                cursor: root.cursor == "add-to-queue";
                 triggered => {
                     root.add-to-queue();
                 }
@@ -209,6 +222,7 @@ export component ContextMenu inherits Rectangle {
 
             if root.show-play-from: ContextMenuAction {
                 label: "Play from here";
+                cursor: root.cursor == "play-from-here";
                 triggered => {
                     root.play-from-here();
                 }
@@ -221,6 +235,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "Add to queue…";
+                cursor: root.cursor == "queues";
                 has-arrow: true;
                 active: root.open-submenu == "queues";
                 triggered => {
@@ -230,6 +245,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "Add to playlist…";
+                cursor: root.cursor == "playlists";
                 has-arrow: true;
                 active: root.open-submenu == "playlists";
                 triggered => {
@@ -244,6 +260,7 @@ export component ContextMenu inherits Rectangle {
 
             if root.show-go-album: ContextMenuAction {
                 label: "Go to album";
+                cursor: root.cursor == "go-album";
                 triggered => {
                     root.go-album();
                 }
@@ -251,6 +268,7 @@ export component ContextMenu inherits Rectangle {
 
             if root.show-go-artist: ContextMenuAction {
                 label: "Go to artist";
+                cursor: root.cursor == "go-artist";
                 triggered => {
                     root.go-artist();
                 }
@@ -258,6 +276,7 @@ export component ContextMenu inherits Rectangle {
 
             if root.show-fav: ContextMenuAction {
                 label: root.is-fav ? "Remove favourite" : "Favourite";
+                cursor: root.cursor == "fav";
                 triggered => {
                     root.toggle-fav();
                 }
@@ -290,6 +309,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "+ New queue";
+                cursor: root.sub-cursor == 0;
                 triggered => {
                     root.add-to-new-queue();
                 }
@@ -298,7 +318,15 @@ export component ContextMenu inherits Rectangle {
             queue-dest-list := ListView {
                 vertical-stretch: 1;
 
-                for dest in root.queue-dests: ContextMenuAction {
+                property <int> cursor: root.sub-cursor;
+                changed cursor => {
+                    if self.cursor > 0 {
+                        self.content-y = Steer.row-y(self.cursor - 1, root.queue-dests.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+
+                for dest[i] in root.queue-dests: ContextMenuAction {
+                    cursor: root.sub-cursor == i + 1;
                     width: Theme.row-width(queue-dest-list.visible-width, queue-dest-list.content-height, queue-dest-list.visible-height);
                     label: dest.label;
                     enabled: dest.enabled;
@@ -334,6 +362,7 @@ export component ContextMenu inherits Rectangle {
 
             ContextMenuAction {
                 label: "+ New playlist…";
+                cursor: root.sub-cursor == 0;
                 triggered => {
                     root.new-playlist-with-target();
                 }
@@ -342,7 +371,15 @@ export component ContextMenu inherits Rectangle {
             playlist-dest-list := ListView {
                 vertical-stretch: 1;
 
-                for dest in root.playlist-dests: ContextMenuAction {
+                property <int> cursor: root.sub-cursor;
+                changed cursor => {
+                    if self.cursor > 0 {
+                        self.content-y = Steer.row-y(self.cursor - 1, root.playlist-dests.length, self.content-height, self.visible-height, self.content-y);
+                    }
+                }
+
+                for dest[i] in root.playlist-dests: ContextMenuAction {
+                    cursor: root.sub-cursor == i + 1;
                     width: Theme.row-width(playlist-dest-list.visible-width, playlist-dest-list.content-height, playlist-dest-list.visible-height);
                     label: dest.label;
                     enabled: dest.enabled;
@@ -402,6 +439,7 @@ export component PlaylistDialog inherits Rectangle {
                 root.dismiss();
             }
         }
+        scroll-event => { accept }
     }
 
     Rectangle {
@@ -447,6 +485,10 @@ export component PlaylistDialog inherits Rectangle {
                 }
 
                 NytraInput {
+                    init => {
+                        self.focus-field();
+                        self.select-all();
+                    }
                     text <=> root.name-value;
                     placeholder: "Playlist name";
                     enabled: !root.busy;
@@ -533,6 +575,7 @@ export component PlaylistDialog inherits Rectangle {
 
 export component HelpOverlay inherits Rectangle {
     in property <[HelpRowData]> rows;
+    // The list's offset: 0 at the top, below it further down.
     in-out property <length> scroll-y: 0px;
 
     callback close-help();
@@ -543,6 +586,7 @@ export component HelpOverlay inherits Rectangle {
         clicked => {
             root.close-help();
         }
+        scroll-event => { accept }
     }
 
     Rectangle {
@@ -593,7 +637,11 @@ export component HelpOverlay inherits Rectangle {
             Flickable {
                 vertical-stretch: 1;
                 content-height: help-list.preferred-height;
-                content-y: -Math.clamp(root.scroll-y, 0px, Math.max(0px, help-list.preferred-height - self.height));
+                content-y <=> root.scroll-y;
+                // The keyboard scrolls by setting it, past the end too.
+                changed content-y => {
+                    self.content-y = Math.clamp(self.content-y, Math.min(0px, self.height - self.content-height), 0px);
+                }
 
                 help-list := VerticalLayout {
                     width: parent.width;
@@ -665,6 +713,7 @@ export component CommandPalette inherits Rectangle {
         clicked => {
             root.dismiss();
         }
+        scroll-event => { accept }
     }
 
     Rectangle {

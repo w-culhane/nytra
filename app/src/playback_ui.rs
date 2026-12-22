@@ -11,9 +11,7 @@ use library::StarKind;
 use player::{Command, EntryId, PlaybackState, Queue, Repeat};
 use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
-use crate::artist;
 use crate::covers::{CoverCache, Shown};
-use crate::library_ui::credit_parts_to_slint;
 use crate::offline::{load_album, load_playlist_by_id};
 use crate::perf;
 use crate::playlists::{self, PlaylistDialog};
@@ -109,8 +107,6 @@ impl Model for QueueTrackModel {
         Some(QueueTrackData {
             entry_id: entry.id.to_string().into(),
             index: row as i32,
-            song_id: song.id.clone().into(),
-            album_id: song.album_id.as_deref().unwrap_or("").into(),
             title: song.title.clone().into(),
             artist: song
                 .display_artist
@@ -118,13 +114,8 @@ impl Model for QueueTrackModel {
                 .or(song.artist.as_deref())
                 .unwrap_or("")
                 .into(),
-            artist_id: song.artist_id.as_deref().unwrap_or("").into(),
-            artist_parts: ModelRc::default(),
-            album_name: song.album.as_deref().unwrap_or("").into(),
             duration: song.duration.map(fmt_duration).unwrap_or_default().into(),
             current: is_current,
-            playing: is_current && snap.is_playing,
-            starred: false,
             selected: snap.selected_entry == Some(entry.id),
             cover: cover_opt.unwrap_or_default(),
         })
@@ -144,6 +135,87 @@ pub struct ContextMenuState {
     /// `Some(h)`: only the playlist picker shows, hung from a button `h` tall
     /// whose top centre is at the menu's position.
     pub picker: Option<f32>,
+    /// The keyboard's cursor: the item it's on, in the submenu if one is open.
+    pub cursor: Option<usize>,
+}
+
+/// An item of the context menu, in [`ContextMenuState::items`] order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    PlayNext,
+    AddToQueue,
+    PlayFromHere,
+    Queues,
+    Playlists,
+    GoAlbum,
+    GoArtist,
+    Favourite,
+}
+
+impl MenuItem {
+    /// Its name in `ContextMenu.cursor` (overlays.slint).
+    fn key(self) -> &'static str {
+        match self {
+            Self::PlayNext => "play-next",
+            Self::AddToQueue => "add-to-queue",
+            Self::PlayFromHere => "play-from-here",
+            Self::Queues => "queues",
+            Self::Playlists => "playlists",
+            Self::GoAlbum => "go-album",
+            Self::GoArtist => "go-artist",
+            Self::Favourite => "fav",
+        }
+    }
+}
+
+impl ContextMenuState {
+    /// The items shown, from top to bottom.
+    pub fn items(&self) -> Vec<MenuItem> {
+        let some = |id: &Option<String>| id.as_deref().is_some_and(|s| !s.is_empty());
+        let play_from = matches!(&self.menu.target, Target::Tracks { from: Some(_), .. });
+        [
+            (MenuItem::PlayNext, true),
+            (MenuItem::AddToQueue, true),
+            (MenuItem::PlayFromHere, play_from),
+            (MenuItem::Queues, true),
+            (MenuItem::Playlists, true),
+            (MenuItem::GoAlbum, some(&self.album_id)),
+            (MenuItem::GoArtist, some(&self.artist_id)),
+            (MenuItem::Favourite, self.fav.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(item, shown)| shown.then_some(item))
+        .collect()
+    }
+
+    /// Moves the cursor by `delta` among `len` items, stopping at the ends.
+    /// Without one yet, down starts at the first and up at the last.
+    pub fn move_cursor(&mut self, delta: i32, len: usize) {
+        let Some(last) = len.checked_sub(1) else {
+            return;
+        };
+        self.cursor = Some(match self.cursor {
+            Some(i) => i.saturating_add_signed(delta as isize).min(last),
+            None if delta == i32::MAX || (delta < 0 && delta != i32::MIN) => last,
+            None => 0,
+        });
+    }
+
+    /// Opens `submenu` with the cursor on its first item.
+    pub fn open_submenu(&mut self, submenu: MenuSubmenu) {
+        self.menu.submenu = Some(submenu);
+        self.cursor = Some(0);
+    }
+
+    /// Closes the submenu, with the cursor on the item it opened from.
+    pub fn close_submenu(&mut self) {
+        let from = match self.menu.submenu.take() {
+            Some(MenuSubmenu::Queues) => MenuItem::Queues,
+            Some(MenuSubmenu::Playlists) => MenuItem::Playlists,
+            None => return,
+        };
+        self.cursor = self.items().iter().position(|&item| item == from);
+    }
 }
 
 #[derive(Default)]
@@ -183,14 +255,10 @@ pub fn sync_player_bar(
     let pos_secs = shared.position().as_secs_f64();
 
     let playing = matches!(np.state, PlaybackState::Playing | PlaybackState::Loading);
-    let loading = np.state == PlaybackState::Loading;
-    let has_next = np.has_next();
     let shuffle = np.queue.shuffle();
     let repeat = np.queue.repeat();
 
     app.set_player_playing(playing);
-    app.set_player_loading(loading);
-    app.set_player_has_next(has_next);
     app.set_player_shuffle(shuffle);
     app.set_player_repeat_mode(repeat_mode_str(repeat).into());
     app.set_player_volume(vol.level);
@@ -225,8 +293,6 @@ pub fn sync_player_bar(
         app.set_player_has_track(true);
         app.set_player_title(song.title.clone().into());
         app.set_player_subtitle(subtitle.into());
-        app.set_player_artist_parts(credit_parts_to_slint(&artist::song_credits(song)));
-        app.set_player_album_id(song.album_id.as_deref().unwrap_or("").into());
         app.set_player_song_id(song.id.clone().into());
         app.set_player_cover(cover);
         app.set_player_starred(crate::favourites::has(&starred, StarKind::Song, &song.id));
@@ -240,8 +306,6 @@ pub fn sync_player_bar(
         app.set_player_has_track(false);
         app.set_player_title(SharedString::new());
         app.set_player_subtitle(SharedString::new());
-        app.set_player_artist_parts(ModelRc::default());
-        app.set_player_album_id(SharedString::new());
         app.set_player_song_id(SharedString::new());
         app.set_player_cover(slint::Image::default());
         app.set_player_starred(false);
@@ -377,10 +441,17 @@ pub fn sync_context_menu(
     app.set_context_menu_x(ctx.menu.x as f32);
     app.set_context_menu_y(ctx.menu.y as f32);
 
-    let show_play_from = matches!(&ctx.menu.target, Target::Tracks { from: Some(_), .. });
-    app.set_context_menu_show_play_from(show_play_from);
-    app.set_context_menu_show_go_album(ctx.album_id.as_deref().is_some_and(|s| !s.is_empty()));
-    app.set_context_menu_show_go_artist(ctx.artist_id.as_deref().is_some_and(|s| !s.is_empty()));
+    let items = ctx.items();
+    app.set_context_menu_show_play_from(items.contains(&MenuItem::PlayFromHere));
+    app.set_context_menu_show_go_album(items.contains(&MenuItem::GoAlbum));
+    app.set_context_menu_show_go_artist(items.contains(&MenuItem::GoArtist));
+    let (cursor, sub_cursor) = match (ctx.cursor, ctx.menu.submenu) {
+        (Some(i), None) => (items.get(i).map_or("", |item| item.key()), -1),
+        (Some(i), Some(_)) => ("", i as i32),
+        (None, _) => ("", -1),
+    };
+    app.set_context_menu_cursor(cursor.into());
+    app.set_context_menu_sub_cursor(sub_cursor);
 
     let starred = shared.starred();
     if let Some((kind, id, _)) = &ctx.fav {
