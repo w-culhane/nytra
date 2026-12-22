@@ -476,6 +476,8 @@ export component NowPlayingOverlay inherits Rectangle {
     in property <image> cover;
     // Which picture `cover` and the wash are of; "" for none.
     in property <string> cover-of;
+    // Whether `cover` is at its full size, not a smaller one standing in.
+    in property <bool> cover-settled: true;
     in property <image> wash-image;
     in property <bool> has-wash: false;
     in property <color> halo-color: Theme.accent;
@@ -584,6 +586,8 @@ export component NowPlayingOverlay inherits Rectangle {
         of: root.cover-of;
         source: root.wash-image;
         ready: root.has-wash;
+        // Together with the cover.
+        settled: root.cover-settled;
         blank: Theme.bg;
     }
 
@@ -686,6 +690,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                 height: 100%;
                                 of: root.cover-of;
                                 source: root.cover;
+                                settled: root.cover-settled;
                             }
                         }
                     }

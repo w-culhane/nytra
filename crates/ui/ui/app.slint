@@ -210,6 +210,7 @@ export component MainWindow inherits Window {
     in property <string> np-song-id: "";
     in property <image> np-cover;
     in property <string> np-cover-of;
+    in property <bool> np-cover-settled: true;
     in property <image> np-wash;
     in property <bool> np-has-wash: false;
     in property <color> np-halo: Theme.accent;
@@ -1053,6 +1054,7 @@ export component MainWindow inherits Window {
         song-id: root.np-song-id;
         cover: root.np-cover;
         cover-of: root.np-cover-of;
+        cover-settled: root.np-cover-settled;
         wash-image: root.np-wash;
         has-wash: root.np-has-wash;
         halo-color: root.np-halo;

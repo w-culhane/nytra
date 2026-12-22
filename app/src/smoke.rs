@@ -1003,19 +1003,35 @@ fn check_cover_crossfade(app: &MainWindow, session: &mut SmokeSession) -> Result
     draw_after(session, settled);
     expect(session, "first", RED)?;
 
-    // The next one is still loading: the last stays.
+    // The next one is still loading, then has a stand-in: the last stays.
     app.set_np_cover(slint::Image::default());
     app.set_np_cover_of("smoke-green".into());
     draw_after(session, Duration::from_millis(60));
     expect(session, "held while the next loads", RED)?;
+    app.set_np_cover(plain(BLUE));
+    app.set_np_cover_settled(false);
+    draw_after(session, Duration::from_millis(60));
+    expect(session, "held over a stand-in", RED)?;
 
     app.set_np_cover(plain(GREEN));
+    app.set_np_cover_settled(true);
     draw_after(session, Duration::from_millis(150));
     if blends(session) < 100 * 100 {
         return Err("now playing cover didn't fade to the next".to_owned());
     }
     draw_after(session, settled);
     expect(session, "after the fade", GREEN)?;
+
+    // A stand-in shows once its picture takes too long, until it comes.
+    app.set_np_cover(plain(BLUE));
+    app.set_np_cover_of("smoke-slow".into());
+    app.set_np_cover_settled(false);
+    draw_after(session, Duration::from_millis(1100));
+    expect(session, "a stand-in after the wait", BLUE)?;
+    app.set_np_cover(plain(RED));
+    app.set_np_cover_settled(true);
+    draw_after(session, settled);
+    expect(session, "in place of its stand-in", RED)?;
 
     theme.set_reduced_motion(true);
     app.set_np_cover(plain(BLUE));

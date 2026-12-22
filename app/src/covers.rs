@@ -293,6 +293,45 @@ impl CoverCache {
         album: Option<&str>,
         shown: Shown,
     ) -> Option<Image> {
+        self.get_or_stand_in(shared, id, size, album, shown)
+            .map(|(image, _)| image)
+    }
+
+    /// Decodes a cover ahead of when it's shown, so that [`Self::get_or_load`]
+    /// has it at once.
+    pub fn preload(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        id: &str,
+        size: u32,
+        album: Option<&str>,
+        shown: Shown,
+    ) {
+        let px = shown.px();
+        // Not drawn yet, so the size to decode it at isn't known.
+        if px == 0 {
+            return;
+        }
+        let key = CoverKey {
+            px,
+            ..CoverKey::new(id, size, album.map(str::to_owned))
+        };
+        // Looking it up also keeps it from being pushed out.
+        if self.entries.lock().unwrap().get(&key).is_none() {
+            self.spawn_load(shared, key);
+        }
+    }
+
+    /// [`Self::get_or_load`], with whether the image is the one asked for
+    /// rather than another size standing in while that loads.
+    pub fn get_or_stand_in(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        id: Option<&str>,
+        size: u32,
+        album: Option<&str>,
+        shown: Shown,
+    ) -> Option<(Image, bool)> {
         let id = id.filter(|s| !s.is_empty())?;
         let key = CoverKey {
             px: shown.px(),
@@ -308,7 +347,7 @@ impl CoverCache {
         });
         if let Some(img) = cached {
             perf::record_cache_hit();
-            return Some(img);
+            return Some((img, true));
         }
 
         // Check decoded pixel cache; if missing, look for any already-decoded size as placeholder.
@@ -336,7 +375,7 @@ impl CoverCache {
                 ui.sync_epoch(epoch);
                 ui.insert_image(key, img.clone(), self.capacity());
             });
-            return Some(img);
+            return Some((img, true));
         }
 
         perf::record_cache_miss();
@@ -353,7 +392,7 @@ impl CoverCache {
                 ui.insert_image(fb_key, built.clone(), self.capacity());
                 built
             });
-            return Some(img);
+            return Some((img, false));
         }
 
         None

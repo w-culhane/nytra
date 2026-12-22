@@ -12,7 +12,6 @@ use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecM
 use crate::artist;
 use crate::covers::{CoverCache, Shown};
 use crate::library_ui::credit_parts_to_slint;
-use crate::offline;
 use crate::perf;
 use crate::playback_ui::{PlaybackUiState, repeat_mode_str};
 use crate::state::Shared;
@@ -224,8 +223,8 @@ pub fn sync_now_playing_overlay(
         app.set_np_duration_text(fmt_duration(dur_u32).into());
 
         let large_size = crate::now_playing::cover_size();
-        let cover = covers
-            .get_or_load(
+        let (cover, settled) = covers
+            .get_or_stand_in(
                 shared,
                 song.cover_art.as_deref(),
                 large_size,
@@ -234,6 +233,7 @@ pub fn sync_now_playing_overlay(
             )
             .unwrap_or_default();
         app.set_np_cover(cover);
+        app.set_np_cover_settled(settled);
         app.set_np_cover_of(song.cover_art.as_deref().unwrap_or("").into());
 
         if let Some((wash, halo)) = covers.wash_or_load(
@@ -255,22 +255,27 @@ pub fn sync_now_playing_overlay(
             ));
         }
 
-        // Prefetch up to 2 upcoming distinct covers at full Now Playing resolution
-        if let (Some(client), Some(cur_idx)) = (shared.client(), np.queue.current_index()) {
-            let offline = shared.offline();
-            let unreachable = shared.unreachable();
-            let entries = np.queue.entries();
-            let mut seen = Vec::new();
-            for e in entries.iter().skip(cur_idx + 1) {
-                if let Some(cid) = e.track.song.cover_art.as_deref()
+        // Decode up to 2 upcoming distinct covers at the size shown here, so
+        // the next song's is ready to fade in.
+        if let Some(cur_idx) = np.queue.current_index() {
+            let mut seen: Vec<&str> = song.cover_art.as_deref().into_iter().collect();
+            for e in np.queue.entries().iter().skip(cur_idx + 1) {
+                if seen.len() > 2 {
+                    break;
+                }
+                let next = &e.track.song;
+                if let Some(cid) = next.cover_art.as_deref()
                     && !cid.is_empty()
-                    && !seen.contains(&cid.to_owned())
+                    && !seen.contains(&cid)
                 {
-                    seen.push(cid.to_owned());
-                    offline::prefetch_cover(&client, &offline, unreachable, cid, large_size);
-                    if seen.len() >= 2 {
-                        break;
-                    }
+                    seen.push(cid);
+                    covers.preload(
+                        shared,
+                        cid,
+                        large_size,
+                        next.album_id.as_deref(),
+                        Shown::NowPlaying,
+                    );
                 }
             }
         }

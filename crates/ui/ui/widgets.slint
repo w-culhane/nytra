@@ -846,6 +846,8 @@ export component CrossFade inherits Rectangle {
     in property <image> source;
     // Whether `source` is that picture yet, not still loading.
     in property <bool> ready: root.source.width > 0;
+    // Whether it's the picture to end on, not a blurry one standing in for it.
+    in property <bool> settled: true;
     // Shown in place of a picture.
     in property <color> blank: Theme.tile;
 
@@ -863,8 +865,11 @@ export component CrossFade inherits Rectangle {
         easing: ease-in-out;
     }
     property <bool> waited: false;
+    // The picture showing is a stand-in.
+    property <bool> rough: false;
 
     function put(b: bool) {
+        root.rough = root.ready && !root.settled;
         if b {
             root.image-b = root.source;
             root.of-b = root.of;
@@ -883,19 +888,20 @@ export component CrossFade inherits Rectangle {
         }
         let same = root.of == (root.showing-b ? root.of-b : root.of-a);
         let full = root.showing-b ? root.full-b : root.full-a;
-        if !root.ready && root.of != "" {
-            if same {
+        if !(root.ready && root.settled) && root.of != "" {
+            if same && (full || !root.ready) {
                 return;
             }
             // Most pictures load within the wait, so the last one fades
-            // straight to the next, not by way of `blank`.
-            if !root.waited {
+            // straight to the next, not by way of `blank` or a stand-in.
+            if !same && !root.waited {
                 hold.running = true;
                 return;
             }
         }
         hold.running = false;
-        if full == root.ready && (same || !full) {
+        // A stand-in fades to its picture, too.
+        if full == root.ready && (same || !full) && !(root.rough && root.settled) {
             root.put(root.showing-b);
         } else {
             root.put(!root.showing-b);
@@ -915,12 +921,15 @@ export component CrossFade inherits Rectangle {
     changed ready => {
         root.take();
     }
+    changed settled => {
+        root.take();
+    }
     changed mix => {
         root.take();
     }
 
     hold := Timer {
-        interval: 250ms;
+        interval: 500ms;
         running: false;
         triggered => {
             self.running = false;
