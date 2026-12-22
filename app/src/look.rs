@@ -1,4 +1,5 @@
-//! Desktop look: the light/dark preference and accent color the system reports
+//! Desktop look: the light/dark preference, accent color and reduced
+//! motion the system reports
 //! (via the XDG desktop portal on Linux), applied live.
 //!
 //! `NYTRA_LOOK=light|dark` and `NYTRA_ACCENT=#rrggbb` override the system, e.g. to
@@ -7,7 +8,7 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use mundy::{ColorScheme, Interest, Preferences};
+use mundy::{ColorScheme, Interest, Preferences, ReducedMotion};
 
 /// How long startup waits for the desktop before falling back to defaults.
 const TIMEOUT: Duration = Duration::from_millis(200);
@@ -21,6 +22,7 @@ const MIN_CONTRAST: f64 = 3.0;
 pub struct Look {
     pub dark: bool,
     pub accent: [u8; 3],
+    pub reduced_motion: bool,
 }
 
 impl Default for Look {
@@ -28,6 +30,7 @@ impl Default for Look {
         Self {
             dark: true,
             accent: DEFAULT_ACCENT,
+            reduced_motion: false,
         }
     }
 }
@@ -86,12 +89,13 @@ impl From<Preferences> for Look {
                 let ch = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                 [ch(c.red), ch(c.green), ch(c.blue)]
             }),
+            reduced_motion: matches!(p.reduced_motion, ReducedMotion::Reduce),
         }
     }
 }
 
 fn interest() -> Interest {
-    Interest::ColorScheme | Interest::AccentColor
+    Interest::ColorScheme | Interest::AccentColor | Interest::ReducedMotion
 }
 
 fn overridden() -> bool {
@@ -129,7 +133,13 @@ mod tests {
     fn accent_text_follows_contrast() {
         // Every stock GNOME accent (red, blue, and yellow at exactly 3:1) takes
         // white text; a pale custom accent needs black.
-        let on = |accent| Look { dark: true, accent }.on_accent();
+        let on = |accent| {
+            Look {
+                accent,
+                ..Look::default()
+            }
+            .on_accent()
+        };
         assert_eq!(on([0xe6, 0x2d, 0x42]), [0xff, 0xff, 0xff]);
         assert_eq!(on([0x35, 0x84, 0xe4]), [0xff, 0xff, 0xff]);
         assert_eq!(on([0xc8, 0x88, 0x00]), [0xff, 0xff, 0xff]);

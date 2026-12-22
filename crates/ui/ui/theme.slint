@@ -2,6 +2,13 @@ export global Theme {
     in-out property <bool> dark: true;
     in-out property <color> accent: #5865f2;
     in-out property <color> on-accent: #ffffff;
+    // The desktop asks for less motion: what would animate changes at once.
+    in-out property <bool> reduced-motion: false;
+
+    // How long an animation of `time` takes, given that.
+    pure public function motion(time: duration) -> duration {
+        return root.reduced-motion ? 0ms : time;
+    }
 
     // Near-black, so cover art is the brightest thing in the window. `panel`
     // and `tile` are the solid surfaces that stand over it: grouped content

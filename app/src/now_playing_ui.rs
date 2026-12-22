@@ -234,6 +234,7 @@ pub fn sync_now_playing_overlay(
             )
             .unwrap_or_default();
         app.set_np_cover(cover);
+        app.set_np_cover_of(song.cover_art.as_deref().unwrap_or("").into());
 
         if let Some((wash, halo)) = covers.wash_or_load(
             shared,
@@ -281,6 +282,7 @@ pub fn sync_now_playing_overlay(
         app.set_np_song_id(SharedString::new());
         app.set_np_starred(false);
         app.set_np_cover(slint::Image::default());
+        app.set_np_cover_of(SharedString::new());
         app.set_np_has_wash(false);
         app.set_np_duration_secs(0.0);
         app.set_np_seek_secs(0.0);

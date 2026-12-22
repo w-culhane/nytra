@@ -15,8 +15,8 @@ GStreamer. Linux only for now.
 - Reports plays to the server, those made offline once it's back.
 - Keyboard-driven: `?` lists the shortcuts that apply where you are, and `:`
   opens a command palette.
-- Follows the desktop's light/dark preference and accent color, and shows up
-  in desktop media controls (MPRIS).
+- Follows the desktop's light/dark preference, accent color and reduced motion
+  setting, and shows up in desktop media controls (MPRIS).
 
 ## Install
 

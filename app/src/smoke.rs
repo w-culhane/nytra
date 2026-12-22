@@ -373,6 +373,14 @@ pub fn run(
             app.invoke_player_open_now_playing();
             session.settle(shared, Duration::from_millis(150));
             session.snapshot(shared, "05-now-playing")?;
+            app.invoke_player_toggle_pause();
+            session.wait_until(shared, "pause", Duration::from_secs(5), || {
+                !app.get_np_playing()
+            })?;
+            session.settle(shared, Duration::from_millis(400));
+            session.snapshot(shared, "05-now-playing-paused")?;
+            app.invoke_player_toggle_pause();
+            check_cover_crossfade(app, &mut session)?;
             app.invoke_np_close();
             session.settle(shared, Duration::from_millis(80));
         }
@@ -933,6 +941,89 @@ fn check_cursor_starts_in_view(
     ctrl.borrow_mut().selected_album_id = None;
     ctrl.borrow().sync_current_library_view();
     steer.set_keys(false);
+    Ok(())
+}
+
+/// Now playing's cover fades to the next song's, holding the last one while
+/// that loads, and changes at once under reduced motion.
+fn check_cover_crossfade(app: &MainWindow, session: &mut SmokeSession) -> Result<(), String> {
+    // Runs the animations for `duration`, then draws one frame: a debug build
+    // draws too slowly to catch a fade frame by frame. The app gets none of
+    // its notifications meanwhile, since a cover arriving for the song playing
+    // would replace the ones set here.
+    let draw_after = |session: &mut SmokeSession, duration: Duration| {
+        let end = Instant::now() + duration;
+        slint::platform::update_timers_and_animations();
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            slint::platform::update_timers_and_animations();
+        }
+        let stride = session.width as usize;
+        let pixels = &mut session.pixels;
+        session.window.request_redraw();
+        session.window.draw_if_needed(|renderer| {
+            renderer.render(pixels, stride);
+        });
+    };
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let plain = |[r, g, b]: [u8; 3]| {
+        let mut buf = slint::SharedPixelBuffer::<Rgb8Pixel>::new(8, 8);
+        buf.make_mut_slice().fill(Rgb8Pixel { r, g, b });
+        slint::Image::from_rgb8(buf)
+    };
+    let expect = |session: &SmokeSession, what: &str, want: [u8; 3]| {
+        let hits = session
+            .pixels
+            .iter()
+            .filter(|p| [p.r, p.g, p.b] == want)
+            .count();
+        // A cover is at least 120 px wide.
+        if hits > 100 * 100 {
+            Ok(())
+        } else {
+            Err(format!("now playing cover: {what}, {hits} px of {want:?}"))
+        }
+    };
+    let blends = |session: &SmokeSession| {
+        session
+            .pixels
+            .iter()
+            .filter(|p| p.r > 20 && p.g > 20 && p.b == 0)
+            .count()
+    };
+    let theme = app.global::<crate::Theme>();
+    let reduced = theme.get_reduced_motion();
+    let settled = Duration::from_millis(700);
+
+    theme.set_reduced_motion(false);
+    app.set_np_cover(plain(RED));
+    app.set_np_cover_of("smoke-red".into());
+    draw_after(session, settled);
+    expect(session, "first", RED)?;
+
+    // The next one is still loading: the last stays.
+    app.set_np_cover(slint::Image::default());
+    app.set_np_cover_of("smoke-green".into());
+    draw_after(session, Duration::from_millis(60));
+    expect(session, "held while the next loads", RED)?;
+
+    app.set_np_cover(plain(GREEN));
+    draw_after(session, Duration::from_millis(150));
+    if blends(session) < 100 * 100 {
+        return Err("now playing cover didn't fade to the next".to_owned());
+    }
+    draw_after(session, settled);
+    expect(session, "after the fade", GREEN)?;
+
+    theme.set_reduced_motion(true);
+    app.set_np_cover(plain(BLUE));
+    app.set_np_cover_of("smoke-blue".into());
+    draw_after(session, Duration::from_millis(40));
+    expect(session, "at once under reduced motion", BLUE)?;
+    theme.set_reduced_motion(reduced);
+    println!("smoke: now playing's cover fades to the next song's");
     Ok(())
 }
 

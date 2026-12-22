@@ -1560,6 +1560,7 @@ impl Controller {
         let on = look.on_accent();
         let theme = app.global::<Theme>();
         theme.set_dark(look.dark);
+        theme.set_reduced_motion(look.reduced_motion);
         theme.set_accent(Color::from_rgb_u8(
             look.accent[0],
             look.accent[1],

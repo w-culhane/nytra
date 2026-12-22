@@ -52,7 +52,7 @@ export component AlbumCard inherits Rectangle {
     property <bool> raised: root.cursor || root.hovered;
     property <float> lift: root.raised ? 1 : 0;
     animate lift {
-        duration: 180ms;
+        duration: Theme.motion(180ms);
         // Ease-out cubic.
         easing: cubic-bezier(0.215, 0.61, 0.355, 1);
     }

@@ -838,6 +838,124 @@ export component CoverImage inherits Rectangle {
     }
 }
 
+// A picture that fades to the next one when what it is `of` changes. The same
+// picture at another size takes its place at once.
+export component CrossFade inherits Rectangle {
+    // What the picture is of; "" for none.
+    in property <string> of;
+    in property <image> source;
+    // Whether `source` is that picture yet, not still loading.
+    in property <bool> ready: root.source.width > 0;
+    // Shown in place of a picture.
+    in property <color> blank: Theme.tile;
+
+    // Two pictures, b over a: showing b fades it in, showing a fades b out.
+    property <image> image-a;
+    property <image> image-b;
+    property <string> of-a;
+    property <string> of-b;
+    property <bool> full-a: false;
+    property <bool> full-b: false;
+    property <bool> showing-b: false;
+    property <float> mix: root.showing-b ? 1 : 0;
+    animate mix {
+        duration: Theme.motion(300ms);
+        easing: ease-in-out;
+    }
+    property <bool> waited: false;
+
+    function put(b: bool) {
+        if b {
+            root.image-b = root.source;
+            root.of-b = root.of;
+            root.full-b = root.ready;
+        } else {
+            root.image-a = root.source;
+            root.of-a = root.of;
+            root.full-a = root.ready;
+        }
+    }
+
+    function take() {
+        // A fade under way ends first, then takes what is current by then.
+        if root.mix != (root.showing-b ? 1 : 0) {
+            return;
+        }
+        let same = root.of == (root.showing-b ? root.of-b : root.of-a);
+        let full = root.showing-b ? root.full-b : root.full-a;
+        if !root.ready && root.of != "" {
+            if same {
+                return;
+            }
+            // Most pictures load within the wait, so the last one fades
+            // straight to the next, not by way of `blank`.
+            if !root.waited {
+                hold.running = true;
+                return;
+            }
+        }
+        hold.running = false;
+        if full == root.ready && (same || !full) {
+            root.put(root.showing-b);
+        } else {
+            root.put(!root.showing-b);
+            root.showing-b = !root.showing-b;
+        }
+    }
+
+    init => {
+        root.put(false);
+    }
+    changed of => {
+        root.take();
+    }
+    changed source => {
+        root.take();
+    }
+    changed ready => {
+        root.take();
+    }
+    changed mix => {
+        root.take();
+    }
+
+    hold := Timer {
+        interval: 250ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.waited = true;
+            root.take();
+            root.waited = false;
+        }
+    }
+
+    background: root.blank;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        visible: root.full-a && root.mix < 1;
+        source: root.image-a;
+        image-fit: cover;
+    }
+
+    Rectangle {
+        visible: !root.full-b && root.mix > 0;
+        background: root.blank;
+        opacity: root.mix;
+    }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        visible: root.full-b && root.mix > 0;
+        source: root.image-b;
+        image-fit: cover;
+        opacity: root.mix;
+    }
+}
+
 // What a page says instead of its content: that it's loading, empty, or
 // couldn't be loaded.
 export component PageNote inherits Rectangle {

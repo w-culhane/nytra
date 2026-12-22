@@ -23,8 +23,8 @@ futures-util = "0.3"
 # until it moves.
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 toml = "1"
-# Desktop light/dark preference and accent color.
-mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color"] }
+# Desktop light/dark preference, accent color and reduced motion.
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme", "accent-color", "reduced-motion"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["time", "fs"] }
 url.workspace = true
