@@ -1,5 +1,75 @@
-import { Theme } from "theme.slint";
+import { Theme, Layers } from "theme.slint";
 import { Icons } from "icons.slint";
+
+// What every button is pressed through: the pointer, Enter or Space once Tab
+// has reached it, or a screen reader, which hears `label`. A button without
+// words shows `tip` when pointed at. The element it lies in draws the button.
+export component Press inherits TouchArea {
+    in property <string> label;
+    in property <string> tip;
+    // See `Layers`.
+    in property <int> layer: 0;
+    in property <bool> tab-stop: true;
+    in property <length> radius: Theme.r-control;
+    in property <color> ring: Theme.accent;
+    in property <bool> checkable: false;
+    in property <bool> checked: false;
+
+    mouse-cursor: root.enabled ? pointer : default;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled && root.tab-stop && Layers.top == root.layer;
+        focus-on-click: false;
+        changed has-focus => {
+            Layers.control-focused = self.has-focus;
+        }
+        key-pressed(event) => {
+            if event.text != Key.Return && event.text != " " {
+                return reject;
+            }
+            if !event.repeat {
+                root.clicked();
+            }
+            accept
+        }
+    }
+
+    if keys.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: root.ring;
+        border-radius: root.radius;
+    }
+
+    if root.tip != "": Tooltip {
+        Rectangle {
+            background: Theme.tile;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.r-inner;
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+
+                Text {
+                    text: root.tip;
+                    color: Theme.text;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+}
 
 export component NytraButton inherits Rectangle {
     in property <string> text;
@@ -7,9 +77,8 @@ export component NytraButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <image> icon;
     in property <bool> has-icon: false;
-    // A default button used as a filter: tinted while the filter is on.
-    in property <bool> checked: false;
     in property <length> font-size: 15px;
+    in property <int> layer: 0;
     callback clicked();
 
     height: Theme.control-h;
@@ -18,13 +87,15 @@ export component NytraButton inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.45;
     property <bool> plain: root.kind != "primary" && root.kind != "danger";
     property <bool> lit: ta.has-hover && root.enabled;
-    background: root.kind == "primary" ? (root.lit ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (root.lit ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : root.checked ? Theme.on : (root.lit ? Theme.surface-hover : Theme.surface);
+    background: root.kind == "primary" ? (root.lit ? Theme.accent-hover : Theme.accent) : root.kind == "danger" ? (root.lit ? Theme.danger-btn.brighter(0.12) : Theme.danger-btn) : (root.lit ? Theme.surface-hover : Theme.surface);
     border-width: root.plain ? 1px : 0px;
-    border-color: root.checked ? Theme.on-border : root.lit ? Theme.hairline-hover : Theme.hairline;
+    border-color: root.lit ? Theme.hairline-hover : Theme.hairline;
 
-    ta := TouchArea {
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.text;
+        layer: root.layer;
+        ring: root.kind == "default" ? Theme.accent : Theme.text;
         clicked => {
             root.clicked();
         }
@@ -41,7 +112,7 @@ export component NytraButton inherits Rectangle {
                 source: root.icon;
                 width: 16px;
                 height: 16px;
-                colorize: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : root.checked ? Theme.accent : Theme.text;
+                colorize: root.kind == "primary" ? Theme.on-accent : root.kind == "danger" ? #ffffff : Theme.text;
             }
         }
         Text {
@@ -56,6 +127,11 @@ export component NytraButton inherits Rectangle {
 
 export component IconButton inherits Rectangle {
     in property <image> icon;
+    // What it does: its tooltip, and its name for screen readers.
+    in property <string> tip;
+    in property <int> layer: 0;
+    in property <bool> tab-stop: true;
+    in property <bool> primary: false;
     in property <length> icon-size: 16px;
     in property <bool> flat: false;
     in property <bool> toggle: false;
@@ -79,13 +155,19 @@ export component IconButton inherits Rectangle {
     // A toggle that is on is tinted with the accent, hovered or not.
     property <bool> is-on: root.toggle && root.pressed;
     property <bool> lit: ta.has-hover && root.enabled;
-    background: root.is-on ? Theme.on : (root.danger-hover && root.lit) ? Theme.danger : root.lit ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
-    border-width: root.flat && !root.is-on ? 0px : 1px;
+    background: root.primary ? (root.lit ? Theme.accent-hover : Theme.accent) : root.is-on ? Theme.on : (root.danger-hover && root.lit) ? Theme.danger : root.lit ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
+    border-width: root.primary || (root.flat && !root.is-on) ? 0px : 1px;
     border-color: root.is-on ? Theme.on-border : (root.danger-hover && root.lit) ? transparent : root.lit ? Theme.hairline-hover : Theme.hairline;
 
-    ta := TouchArea {
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.tip;
+        tip: root.tip;
+        layer: root.layer;
+        tab-stop: root.tab-stop;
+        ring: root.primary ? Theme.text : Theme.accent;
+        checkable: root.toggle;
+        checked: root.pressed;
         clicked => {
             root.clicked();
         }
@@ -97,46 +179,55 @@ export component IconButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.icon;
-        colorize: root.use-active-color ? root.active-color : (root.danger-hover && root.lit) ? #ffffff : (root.is-on || !root.flat || root.lit) ? Theme.text : Theme.muted;
+        colorize: root.primary ? Theme.on-accent : root.use-active-color ? root.active-color : (root.danger-hover && root.lit) ? #ffffff : (root.is-on || !root.flat || root.lit) ? Theme.text : Theme.muted;
     }
 }
 
-// A round icon button in a track row's trailing columns. Its slot keeps its
-// width while the button is hidden, so the columns beside it never move.
+// A round icon button in a row's trailing columns. Its slot keeps its width
+// while the button is hidden, so the columns beside it never move. The rows
+// have the keyboard's cursor and commands for these, so Tab passes them by.
 export component RowAction inherits Rectangle {
     in property <image> icon;
+    in property <string> tip;
     in property <color> tint: Theme.muted;
     in property <bool> shown: true;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <length> size: 26px;
     out property <bool> has-hover: ta.has-hover;
     callback clicked();
 
-    width: 28px;
+    width: root.size + 2px;
     horizontal-stretch: 0;
 
     Rectangle {
         visible: root.shown;
-        width: 26px;
-        height: 26px;
+        width: root.size;
+        height: root.size;
         x: 1px;
         y: (parent.height - self.height) / 2;
-        border-radius: 13px;
-        background: ta.has-hover ? Theme.control : transparent;
+        border-radius: self.width / 2;
+        opacity: root.enabled ? 1.0 : 0.3;
+        background: root.primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : !ta.has-hover || !root.enabled ? transparent : root.danger ? Theme.danger : Theme.control;
 
-        ta := TouchArea {
-            enabled: root.shown;
-            mouse-cursor: pointer;
+        ta := Press {
+            enabled: root.shown && root.enabled;
+            label: root.tip;
+            tip: root.tip;
+            tab-stop: false;
             clicked => {
                 root.clicked();
             }
         }
 
         Image {
-            width: 15px;
-            height: 15px;
-            x: 5.5px;
-            y: 5.5px;
+            width: Math.round(root.size * 0.58 / 1px) * 1px;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             source: root.icon;
-            colorize: root.tint;
+            colorize: root.primary ? Theme.on-accent : root.danger && ta.has-hover ? #ffffff : root.tint;
         }
     }
 }
@@ -171,6 +262,14 @@ export component LinkLabel inherits TouchArea {
         overflow: elide;
     }
 
+    if root.active: Rectangle {
+        accessible-role: AccessibleRole.button;
+        accessible-label: root.text;
+        accessible-action-default => {
+            root.clicked();
+        }
+    }
+
     if root.lit: Rectangle {
         x: root.horizontal-alignment == TextHorizontalAlignment.center ? (root.width - self.width) / 2 : 0px;
         y: Math.round(((root.height + lbl.preferred-height) / 2 - root.font-size * 0.18) / 1px) * 1px;
@@ -183,6 +282,8 @@ export component LinkLabel inherits TouchArea {
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
+    in property <string> label;
+    in property <int> layer: 0;
     callback toggled(bool);
 
     width: 40px;
@@ -191,9 +292,15 @@ export component ToggleSwitch inherits Rectangle {
     background: root.checked ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : (ta.has-hover ? Theme.control-hover : Theme.control);
     opacity: root.enabled ? 1.0 : 0.45;
 
-    ta := TouchArea {
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.label;
+        layer: root.layer;
+        radius: root.border-radius;
+        ring: Theme.text;
+        accessible-role: AccessibleRole.switch;
+        checkable: true;
+        checked: root.checked;
         clicked => {
             root.checked = !root.checked;
             root.toggled(root.checked);
@@ -212,6 +319,8 @@ export component ToggleSwitch inherits Rectangle {
 
 // One choice out of a few, side by side in a shared track.
 export component SegmentedControl inherits Rectangle {
+    // What is being chosen, for screen readers.
+    in property <string> label;
     in property <[string]> options;
     // A second, smaller line for each option, if it has any.
     in property <[string]> details;
@@ -232,9 +341,13 @@ export component SegmentedControl inherits Rectangle {
             border-radius: Theme.r-inner;
             background: root.selected == i ? Theme.accent : segment-ta.has-hover && root.enabled ? Theme.hover : transparent;
 
-            segment-ta := TouchArea {
+            segment-ta := Press {
                 enabled: root.enabled;
-                mouse-cursor: root.enabled ? pointer : default;
+                label: root.label + ": " + option;
+                radius: Theme.r-inner;
+                ring: root.selected == i ? Theme.text : Theme.accent;
+                checkable: true;
+                checked: root.selected == i;
                 clicked => {
                     root.chosen(i);
                 }
@@ -264,11 +377,17 @@ export component SegmentedControl inherits Rectangle {
 export component NytraInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    // Its name for screen readers.
+    in property <string> label: root.placeholder;
     in property <bool> is-password: false;
     in property <bool> enabled: true;
+    // Shows a button that empties it.
+    in property <bool> clearable: false;
+    in property <int> layer: 0;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback accepted();
+    callback down-pressed();
 
     public function focus-field() {
         input.focus();
@@ -284,6 +403,7 @@ export component NytraInput inherits Rectangle {
     background: Theme.text.with-alpha(0.05);
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : (hover.has-hover && root.enabled ? Theme.field-hairline-hover : Theme.field-hairline);
+    property <bool> clear-shown: root.clearable && root.enabled && root.text != "";
 
     hover := TouchArea {
         enabled: root.enabled;
@@ -307,10 +427,10 @@ export component NytraInput inherits Rectangle {
     input := TextInput {
         x: 10px;
         y: 0px;
-        width: parent.width - 20px;
+        width: parent.width - (root.clear-shown ? 38px : 20px);
         height: parent.height;
         text <=> root.text;
-        enabled: root.enabled;
+        enabled: root.enabled && Layers.top == root.layer;
         input-type: root.is-password ? InputType.password : InputType.text;
         font-size: 15px;
         color: Theme.text;
@@ -318,70 +438,17 @@ export component NytraInput inherits Rectangle {
         selection-foreground-color: Theme.on-accent;
         vertical-alignment: center;
         single-line: true;
+        accessible-role: AccessibleRole.text-input;
+        accessible-label: root.label;
+        accessible-value: root.is-password ? "" : root.text;
         edited => {
             root.edited(self.text);
         }
         accepted => {
             root.accepted();
         }
-    }
-}
-
-export component SearchField inherits Rectangle {
-    in-out property <string> text;
-    in property <string> placeholder: "Search…";
-    out property <bool> has-focus: input.has-focus;
-    callback edited(string);
-    callback down-pressed();
-
-    public function focus-field() {
-        input.focus();
-        input.select-all();
-    }
-
-    height: Theme.control-h;
-    min-width: 140px;
-    border-radius: Theme.r-control;
-    // Dimmer than a button, so a field reads as somewhere to type.
-    background: Theme.text.with-alpha(0.05);
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : (hover.has-hover ? Theme.field-hairline-hover : Theme.field-hairline);
-
-    hover := TouchArea {
-        mouse-cursor: MouseCursor.text;
-        clicked => {
-            input.focus();
-        }
-    }
-
-    if root.text == "" && root.placeholder != "": Text {
-        x: 10px;
-        width: parent.width - 20px;
-        height: parent.height;
-        text: root.placeholder;
-        color: Theme.muted;
-        font-size: 15px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    input := TextInput {
-        x: 10px;
-        y: 0px;
-        width: parent.width - (root.text != "" ? 38px : 20px);
-        height: parent.height;
-        text <=> root.text;
-        font-size: 15px;
-        color: Theme.text;
-        selection-background-color: Theme.accent;
-        selection-foreground-color: Theme.on-accent;
-        vertical-alignment: center;
-        single-line: true;
-        edited => {
-            root.edited(self.text);
-        }
         key-pressed(event) => {
-            if event.text == Key.DownArrow || event.text == Key.Return {
+            if event.text == Key.DownArrow {
                 root.down-pressed();
                 return accept;
             }
@@ -389,15 +456,18 @@ export component SearchField inherits Rectangle {
         }
     }
 
-    if root.text != "": Rectangle {
+    if root.clear-shown: Rectangle {
         x: parent.width - 24px;
         y: (parent.height - 18px) / 2;
         width: 18px;
         height: 18px;
         border-radius: Theme.r-inner;
         background: clear-ta.has-hover ? Theme.chip-hover : Theme.chip;
-        clear-ta := TouchArea {
-            mouse-cursor: pointer;
+        clear-ta := Press {
+            label: "Clear";
+            tip: "Clear";
+            // Escape and typing do as much from the keyboard.
+            tab-stop: false;
             clicked => {
                 root.text = "";
                 root.edited("");
@@ -415,11 +485,36 @@ export component SearchField inherits Rectangle {
     }
 }
 
+// The keys of an open popup menu, which has the focus while it's open.
+export component MenuKeys inherits FocusScope {
+    callback move(int);
+    callback choose();
+    callback dismiss();
+
+    init => {
+        self.focus();
+    }
+    key-pressed(event) => {
+        if event.text == Key.DownArrow || event.text == Key.Tab || event.text == "j" {
+            root.move(1);
+        } else if event.text == Key.UpArrow || event.text == Key.Backtab || event.text == "k" {
+            root.move(-1);
+        } else if event.text == Key.Return || event.text == " " {
+            root.choose();
+        } else if event.text == Key.Escape {
+            root.dismiss();
+        }
+        // The page's shortcuts wait until it's closed.
+        accept
+    }
+}
+
 export component Dropdown inherits Rectangle {
     in property <[string]> options;
     in-out property <int> selected: 0;
+    // What is being chosen: its tooltip, and its name for screen readers.
+    in property <string> tip;
     in property <bool> enabled: true;
-    in property <bool> bold: false;
     // Joined to a control on its right, as one control: the corners there are
     // squared, and the two hairlines meet as the divider.
     in property <bool> joined-right: false;
@@ -435,11 +530,21 @@ export component Dropdown inherits Rectangle {
     border-color: (ta.has-hover && root.enabled) ? Theme.hairline-hover : Theme.hairline;
     opacity: root.enabled ? 1.0 : 0.45;
 
-    property <int> highlighted: root.selected;
+    function choose(option: int) {
+        if option != root.selected {
+            root.selected = option;
+            root.selected-changed(option);
+        }
+    }
 
-    ta := TouchArea {
+    // The option pointed at or moved to, else the one chosen.
+    property <int> highlighted: root.selected;
+    property <length> wheel;
+
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.tip + ": " + (root.options[root.selected]);
+        tip: root.tip;
         clicked => {
             root.highlighted = root.selected;
             popup.show();
@@ -448,18 +553,16 @@ export component Dropdown inherits Rectangle {
             if !root.enabled || root.options.length <= 1 {
                 return reject;
             }
-            if event.delta-y < 0 {
-                let next = mod(root.selected + 1, root.options.length);
-                root.selected = next;
-                root.selected-changed(next);
-                return accept;
-            } else if event.delta-y > 0 {
-                let next = mod(root.selected + root.options.length - 1, root.options.length);
-                root.selected = next;
-                root.selected-changed(next);
-                return accept;
+            if event.delta-y == 0 {
+                return reject;
             }
-            reject
+            // A touchpad sends many small turns: a step for each notch's worth.
+            root.wheel = (event.delta-y > 0) == (root.wheel > 0) ? root.wheel + event.delta-y : event.delta-y;
+            if Math.abs(root.wheel) >= 40px {
+                root.choose(Math.clamp(root.selected + (root.wheel < 0 ? 1 : -1), 0, root.options.length - 1));
+                root.wheel = 0px;
+            }
+            accept
         }
     }
 
@@ -471,7 +574,6 @@ export component Dropdown inherits Rectangle {
             text: root.selected >= 0 && root.selected < root.options.length ? root.options[root.selected] : "";
             color: Theme.text;
             font-size: 15px;
-            font-weight: root.bold ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -504,23 +606,43 @@ export component Dropdown inherits Rectangle {
             drop-shadow-offset-y: 6px;
             drop-shadow-color: #00000066;
 
+            MenuKeys {
+                move(by) => {
+                    root.highlighted = Math.clamp(root.highlighted + by, 0, root.options.length - 1);
+                }
+                choose => {
+                    root.choose(root.highlighted);
+                    popup.close();
+                }
+                dismiss => {
+                    popup.close();
+                }
+            }
+
             VerticalLayout {
                 padding: 4px;
                 for opt[idx] in root.options: Rectangle {
                     height: 30px;
                     border-radius: Theme.r-inner;
-                    background: (item-ta.has-hover || idx == root.highlighted) ? Theme.accent : transparent;
+                    background: idx == root.highlighted ? Theme.accent : transparent;
 
-                    item-ta := TouchArea {
+                    TouchArea {
                         mouse-cursor: pointer;
+                        accessible-role: AccessibleRole.button;
+                        accessible-label: opt;
+                        accessible-action-default => {
+                            self.clicked();
+                        }
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.highlighted = idx;
+                            }
+                        }
                         clicked => {
                             // Chosen before the popup closes: closing it
                             // destroys this item, and the rest of the handler
                             // with it.
-                            if idx != root.selected {
-                                root.selected = idx;
-                                root.selected-changed(idx);
-                            }
+                            root.choose(idx);
                             popup.close();
                         }
                     }
@@ -531,7 +653,7 @@ export component Dropdown inherits Rectangle {
                         height: parent.height;
                         text: opt;
                         font-size: 15px;
-                        color: (item-ta.has-hover || idx == root.highlighted) ? Theme.on-accent : Theme.text;
+                        color: idx == root.highlighted ? Theme.on-accent : Theme.text;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -550,6 +672,12 @@ export component NytraSlider inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> fill-color: Theme.accent;
     in property <color> track-color: Theme.control;
+    // Its name for screen readers, what an arrow key moves it by, and
+    // whether the wheel turns it (else it scrolls the page).
+    in property <string> label;
+    in property <float> step: (root.maximum - root.minimum) / 20;
+    in property <bool> wheel: true;
+    in property <int> layer: 0;
     out property <bool> dragging: ta.pressed;
     callback moved(float);
     callback committed(float);
@@ -557,7 +685,51 @@ export component NytraSlider inherits Rectangle {
 
     height: 16px;
     background: transparent;
+    accessible-role: AccessibleRole.slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => {
+        root.nudge(root.step);
+    }
+    accessible-action-decrement => {
+        root.nudge(-root.step);
+    }
 
+    function nudge(by: float) {
+        if root.enabled {
+            root.value = Math.clamp(root.value + by, root.minimum, root.maximum);
+            root.committed(root.value);
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled && Layers.top == root.layer;
+        focus-on-click: false;
+        changed has-focus => {
+            Layers.control-focused = self.has-focus;
+        }
+        key-pressed(event) => {
+            if event.modifiers.shift || event.modifiers.control || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == Key.RightArrow || event.text == Key.UpArrow {
+                root.nudge(root.step);
+                return accept;
+            }
+            if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+                root.nudge(-root.step);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    property <bool> held: false;
+    property <length> wheel-turned;
     property <float> span: Math.max(0.0001, root.maximum - root.minimum);
     property <float> ratio: Math.clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
     property <float> origin-ratio: Math.clamp((root.origin - root.minimum) / root.span, 0.0, 1.0);
@@ -593,13 +765,15 @@ export component NytraSlider inherits Rectangle {
 
     // Thumb (visible when enabled and hovered or pressed)
     Rectangle {
-        visible: root.enabled && (ta.has-hover || ta.pressed);
+        visible: root.enabled && (ta.has-hover || ta.pressed || keys.has-focus);
         x: Math.clamp(parent.width * root.ratio - 6px, 0px, parent.width - 12px);
         y: (parent.height - 12px) / 2;
         width: 12px;
         height: 12px;
         border-radius: 6px;
         background: Theme.text;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
     }
 
     ta := TouchArea {
@@ -614,27 +788,36 @@ export component NytraSlider inherits Rectangle {
             }
         }
         pointer-event(event) => {
+            // A drag taken away (the window lost the pointer) ends where it is.
+            if event.kind == PointerEventKind.cancel && root.held {
+                root.held = false;
+                root.committed(root.value);
+            }
             if event.button == PointerEventButton.left && root.width > 0px {
                 let r = Math.clamp(self.mouse-x / root.width, 0.0, 1.0);
                 let v = root.minimum + r * root.span;
                 if event.kind == PointerEventKind.down {
+                    root.held = true;
                     root.value = v;
                     root.moved(v);
-                } else if event.kind == PointerEventKind.up {
+                } else if event.kind == PointerEventKind.up && root.held {
+                    root.held = false;
                     root.value = v;
                     root.committed(v);
                 }
             }
         }
         scroll-event(event) => {
-            if !root.enabled {
+            if !root.enabled || !root.wheel || event.delta-y == 0 {
                 return reject;
             }
-            if event.delta-y != 0 {
-                root.scrolled(event.delta-y / 1px);
-                return accept;
+            // As `Dropdown`: a step for each notch's worth.
+            root.wheel-turned = (event.delta-y > 0) == (root.wheel-turned > 0) ? root.wheel-turned + event.delta-y : event.delta-y;
+            if Math.abs(root.wheel-turned) >= 40px {
+                root.scrolled(root.wheel-turned / 1px);
+                root.wheel-turned = 0px;
             }
-            reject
+            accept
         }
     }
 }
@@ -652,5 +835,79 @@ export component CoverImage inherits Rectangle {
         height: 100%;
         source: root.source;
         image-fit: cover;
+    }
+}
+
+// What a page says instead of its content: that it's loading, empty, or
+// couldn't be loaded.
+export component PageNote inherits Rectangle {
+    in property <string> text;
+    in property <bool> can-retry: false;
+    callback retry();
+
+    VerticalLayout {
+        width: parent.width - 32px;
+        x: 16px;
+        alignment: center;
+        spacing: 10px;
+
+        Text {
+            text: root.text;
+            color: Theme.muted;
+            font-size: 15px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.can-retry: HorizontalLayout {
+            alignment: center;
+            NytraButton {
+                text: "Try again";
+                clicked => {
+                    root.retry();
+                }
+            }
+        }
+    }
+}
+
+export component ProgressLine inherits Rectangle {
+    in property <float> progress;
+
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.control;
+
+    Rectangle {
+        x: 0px;
+        width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+// Genres, wrapping onto further lines.
+export component GenreTags inherits FlexboxLayout {
+    in property <[string]> genres;
+
+    spacing: 6px;
+    alignment: start;
+    cross-axis-alignment: start;
+
+    for genre in root.genres: Rectangle {
+        height: 22px;
+        border-radius: 11px;
+        background: Theme.chip;
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Text {
+                text: genre;
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
     }
 }

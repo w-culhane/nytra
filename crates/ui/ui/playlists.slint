@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "scroll.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PlaylistCardData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton, LinkLabel, RowAction } from "widgets.slint";
+import { CoverImage, NytraButton, IconButton, LinkLabel, PageNote, RowAction } from "widgets.slint";
 import { CreditRun } from "album.slint";
 
 component PlaylistListRow inherits Rectangle {
@@ -16,6 +16,12 @@ component PlaylistListRow inherits Rectangle {
     callback context-menu(string, length, length);
 
     height: 68px;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.name + ", " + root.item.meta;
+    accessible-item-selected: root.cursor;
+    accessible-action-default => {
+        root.open-playlist(root.item.key);
+    }
     border-radius: Theme.r-control;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
     // The keyboard's cursor and the pointer's hover are never drawn together.
@@ -64,7 +70,6 @@ component PlaylistListRow inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 source: root.item.cover;
-                radius: 4px;
             }
         }
 
@@ -111,107 +116,49 @@ component PlaylistListRow inherits Rectangle {
             horizontal-stretch: 0;
             spacing: 6px;
             alignment: center;
-            visible: root.hovered;
 
-            Rectangle {
-                width: 30px;
-                height: 30px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 15px;
-                background: enq-btn.has-hover ? Theme.control : transparent;
-
-                enq-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.enqueue-playlist(root.item.key);
-                    }
-                }
-
-                Image {
-                    width: 16px;
-                    height: 16px;
-                    x: 7px;
-                    y: 7px;
-                    source: Icons.add-to-queue;
-                    colorize: Theme.text;
+            enq-btn := RowAction {
+                icon: Icons.add-to-queue;
+                tip: "Add to queue";
+                size: 30px;
+                tint: Theme.text;
+                shown: root.hovered;
+                clicked => {
+                    root.enqueue-playlist(root.item.key);
                 }
             }
 
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 16px;
-                background: play-btn.has-hover ? Theme.accent-hover : Theme.accent;
-
-                play-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.play-playlist(root.item.key);
-                    }
-                }
-
-                Image {
-                    width: 15px;
-                    height: 15px;
-                    x: 9.5px;
-                    y: 8.5px;
-                    source: Icons.play-filled;
-                    colorize: Theme.on-accent;
+            play-btn := RowAction {
+                icon: Icons.play-filled;
+                tip: "Play";
+                size: 32px;
+                primary: true;
+                shown: root.hovered;
+                clicked => {
+                    root.play-playlist(root.item.key);
                 }
             }
 
-            Rectangle {
-                visible: root.item.can-edit;
-                width: 28px;
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 14px;
-                background: edit-btn.has-hover ? Theme.control : transparent;
-
-                edit-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.edit-playlist(root.item.id);
-                    }
-                }
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    x: 7px;
-                    y: 7px;
-                    source: Icons.pencil;
-                    colorize: Theme.text;
+            edit-btn := RowAction {
+                icon: Icons.pencil;
+                tip: "Edit";
+                size: 30px;
+                tint: Theme.text;
+                shown: root.hovered && root.item.can-edit;
+                clicked => {
+                    root.edit-playlist(root.item.id);
                 }
             }
 
-            Rectangle {
-                visible: root.item.can-edit;
-                width: 28px;
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 14px;
-                background: del-btn.has-hover ? Theme.danger : transparent;
-
-                del-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.delete-playlist(root.item.id);
-                    }
-                }
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    x: 7px;
-                    y: 7px;
-                    source: Icons.trash;
-                    colorize: del-btn.has-hover ? #ffffff : Theme.text;
+            del-btn := RowAction {
+                icon: Icons.trash;
+                tip: "Delete";
+                size: 30px;
+                tint: Theme.text;
+                danger: true;
+                shown: root.hovered && root.item.can-edit;
+                clicked => {
+                    root.delete-playlist(root.item.id);
                 }
             }
         }
@@ -235,43 +182,19 @@ export component PlaylistsView inherits Rectangle {
 
     background: transparent;
 
-    if root.status == "loading": Rectangle {
+    if root.status == "loading": PageNote {
         width: 100%;
         height: 100%;
-
-        Text {
-            text: "Loading playlists…";
-            color: Theme.muted;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+        text: "Loading playlists…";
     }
 
-    if root.status == "failed": Rectangle {
+    if root.status == "failed": PageNote {
         width: 100%;
         height: 100%;
-
-        VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            spacing: 10px;
-            alignment: center;
-
-            Text {
-                text: "Couldn't load playlists.";
-                color: Theme.muted;
-                horizontal-alignment: center;
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                NytraButton {
-                    text: "Try again";
-                    clicked => {
-                        root.retry();
-                    }
-                }
-            }
+        text: "Couldn't load your playlists.";
+        can-retry: true;
+        retry => {
+            root.retry();
         }
     }
 
@@ -304,18 +227,9 @@ export component PlaylistsView inherits Rectangle {
             }
         }
 
-        if root.playlists.length == 0: Rectangle {
+        if root.playlists.length == 0: PageNote {
             vertical-stretch: 1;
-
-            Text {
-                x: 16px;
-                y: 24px;
-                width: parent.width - 32px;
-                text: root.empty-text;
-                color: Theme.muted;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
+            text: root.empty-text;
         }
 
         if root.playlists.length > 0: scroll-list := ListView {
@@ -377,6 +291,12 @@ component PlaylistTrackRow inherits Rectangle {
     callback context-menu(int, length, length);
 
     height: 48px;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.title;
+    accessible-item-selected: root.cursor;
+    accessible-action-default => {
+        root.play-track(root.item.index);
+    }
     border-radius: Theme.r-control;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
     // The keyboard's cursor and the pointer's hover are never drawn together.
@@ -425,7 +345,6 @@ component PlaylistTrackRow inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 source: root.item.cover;
-                radius: 3px;
             }
         }
 
@@ -482,6 +401,7 @@ component PlaylistTrackRow inherits Rectangle {
         // favourited row keeps those against the duration with no gap.
         enq-btn := RowAction {
             icon: Icons.add-to-queue;
+            tip: "Add to queue";
             shown: root.hovered;
             clicked => {
                 root.enqueue-track(root.item.index);
@@ -489,85 +409,41 @@ component PlaylistTrackRow inherits Rectangle {
         }
 
         HorizontalLayout {
-            width: root.can-edit ? 3 * 22px + 2 * self.spacing : 0px;
+            width: root.can-edit ? 3 * 24px : 0px;
             horizontal-stretch: 0;
-            spacing: 2px;
-            visible: root.can-edit && root.hovered;
 
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: up-btn.has-hover && !root.is-first ? Theme.control : transparent;
-                opacity: root.is-first ? 0.3 : 1.0;
-
-                up-btn := TouchArea {
-                    enabled: parent.visible && !root.is-first;
-                    mouse-cursor: !root.is-first ? pointer : default;
-                    clicked => {
-                        root.move-up(root.item.index);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.chevron-up;
-                    colorize: Theme.text;
+            up-btn := RowAction {
+                icon: Icons.chevron-up;
+                tip: "Move up";
+                size: 22px;
+                tint: Theme.text;
+                shown: root.can-edit && root.hovered;
+                enabled: !root.is-first;
+                clicked => {
+                    root.move-up(root.item.index);
                 }
             }
 
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: down-btn.has-hover && !root.is-last ? Theme.control : transparent;
-                opacity: root.is-last ? 0.3 : 1.0;
-
-                down-btn := TouchArea {
-                    enabled: parent.visible && !root.is-last;
-                    mouse-cursor: !root.is-last ? pointer : default;
-                    clicked => {
-                        root.move-down(root.item.index);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.chevron-down;
-                    colorize: Theme.text;
+            down-btn := RowAction {
+                icon: Icons.chevron-down;
+                tip: "Move down";
+                size: 22px;
+                tint: Theme.text;
+                shown: root.can-edit && root.hovered;
+                enabled: !root.is-last;
+                clicked => {
+                    root.move-down(root.item.index);
                 }
             }
 
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: rm-btn.has-hover ? Theme.danger : transparent;
-
-                rm-btn := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.remove-track(root.item.index);
-                    }
-                }
-
-                Image {
-                    width: 12px;
-                    height: 12px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.close;
-                    colorize: rm-btn.has-hover ? #ffffff : Theme.muted;
+            rm-btn := RowAction {
+                icon: Icons.close;
+                tip: "Remove from playlist";
+                size: 22px;
+                danger: true;
+                shown: root.can-edit && root.hovered;
+                clicked => {
+                    root.remove-track(root.item.index);
                 }
             }
         }
@@ -590,6 +466,7 @@ component PlaylistTrackRow inherits Rectangle {
         // Favourite (shown when starred or hovered)
         fav-btn := RowAction {
             icon: root.item.starred ? Icons.heart-filled : Icons.heart;
+            tip: root.item.starred ? "Remove favourite" : "Favourite";
             tint: root.item.starred ? Theme.accent : Theme.muted;
             shown: root.item.starred || root.hovered;
             clicked => {
@@ -598,7 +475,7 @@ component PlaylistTrackRow inherits Rectangle {
         }
 
         Text {
-            width: 44px;
+            width: 46px;
             horizontal-stretch: 0;
             text: root.item.duration;
             color: Theme.muted;
@@ -638,43 +515,19 @@ export component PlaylistView inherits Rectangle {
 
     background: transparent;
 
-    if root.status == "loading": Rectangle {
+    if root.status == "loading": PageNote {
         width: 100%;
         height: 100%;
-
-        Text {
-            text: "Loading playlist…";
-            color: Theme.muted;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+        text: "Loading playlist…";
     }
 
-    if root.status == "failed": Rectangle {
+    if root.status == "failed": PageNote {
         width: 100%;
         height: 100%;
-
-        VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            spacing: 10px;
-            alignment: center;
-
-            Text {
-                text: "Couldn't load this playlist.";
-                color: Theme.muted;
-                horizontal-alignment: center;
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                NytraButton {
-                    text: "Try again";
-                    clicked => {
-                        root.retry();
-                    }
-                }
-            }
+        text: "Couldn't load this playlist.";
+        can-retry: true;
+        retry => {
+            root.retry();
         }
     }
 
@@ -711,7 +564,6 @@ export component PlaylistView inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         source: root.cover;
-                        radius: 6px;
                     }
                 }
 
@@ -763,6 +615,7 @@ export component PlaylistView inherits Rectangle {
 
                     IconButton {
                         icon: Icons.add-to-queue;
+                        tip: "Add to queue";
                         enabled: root.tracks.length > 0;
                         clicked => {
                             root.enqueue();
@@ -796,15 +649,9 @@ export component PlaylistView inherits Rectangle {
             }
         }
 
-        if root.tracks.length == 0: Rectangle {
+        if root.tracks.length == 0: PageNote {
             horizontal-stretch: 1;
-
-            Text {
-                text: "No tracks in this playlist.";
-                color: Theme.muted;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            text: "No tracks in this playlist.";
         }
 
         if root.tracks.length > 0: scroll-list := ListView {

@@ -2,9 +2,9 @@ import { ListView } from "scroll.slint";
 import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, QueueTrackData, TimelineSegmentData } from "models.slint";
-import { CoverImage, IconButton, LinkLabel, NytraSlider } from "widgets.slint";
+import { CoverImage, IconButton, LinkLabel, NytraSlider, Press } from "widgets.slint";
 import { CreditRun } from "album.slint";
-import { WindowActions, WindowControls } from "toolbar.slint";
+import { WindowControls, WindowDragArea } from "toolbar.slint";
 
 component UpNextRow inherits Rectangle {
     in property <QueueTrackData> item;
@@ -53,13 +53,12 @@ component UpNextRow inherits Rectangle {
                     width: 100%;
                     height: 100%;
                     source: root.item.cover;
-                    radius: Theme.r-control;
                 }
 
                 if root.hovered || root.cursor: Rectangle {
                     width: 100%;
                     height: 100%;
-                    border-radius: Theme.r-control;
+                    border-radius: Theme.r-inner;
                     background: #0000008c;
 
                     Image {
@@ -106,7 +105,7 @@ component UpNextRow inherits Rectangle {
         }
 
         Text {
-            width: 38px;
+            width: 46px;
             horizontal-stretch: 0;
             text: root.item.duration;
             color: Theme.muted;
@@ -124,22 +123,30 @@ component RoundTransportButton inherits Rectangle {
     in property <bool> toggle: false;
     in property <bool> pressed: false;
     in property <bool> enabled: true;
+    in property <string> tip;
+    in property <bool> primary: false;
     // Draws the icon in the accent, for a state the glyph itself carries.
     in property <bool> accent: false;
     callback clicked();
 
-    width: 44px;
-    height: 44px;
-    border-radius: 22px;
+    width: root.primary ? 56px : 44px;
+    height: self.width;
+    border-radius: self.width / 2;
     opacity: root.enabled ? 1.0 : 0.45;
     property <bool> is-on: root.toggle && root.pressed;
-    background: root.is-on ? Theme.on : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
-    border-width: root.flat && !root.is-on ? 0px : 1px;
-    border-color: root.is-on ? Theme.on-border : Theme.hairline;
+    background: root.primary ? (ta.has-hover && root.enabled ? Theme.accent-hover : Theme.accent) : root.is-on ? Theme.on : (ta.has-hover && root.enabled) ? (root.flat ? Theme.control : Theme.surface-hover) : (root.flat ? transparent : Theme.surface);
+    border-width: root.primary || (root.flat && !root.is-on) ? 0px : 1px;
+    border-color: root.is-on ? Theme.on-border : (ta.has-hover && root.enabled) ? Theme.hairline-hover : Theme.hairline;
 
-    ta := TouchArea {
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.tip;
+        tip: root.tip;
+        layer: 1;
+        radius: root.border-radius;
+        ring: root.primary ? Theme.text : Theme.accent;
+        checkable: root.toggle;
+        checked: root.pressed;
         clicked => {
             root.clicked();
         }
@@ -151,7 +158,7 @@ component RoundTransportButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         source: root.icon;
-        colorize: root.accent ? Theme.accent : root.is-on ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.text;
+        colorize: root.primary ? Theme.on-accent : root.accent ? Theme.accent : root.is-on ? Theme.text : root.flat ? (ta.has-hover && root.enabled ? Theme.text : Theme.muted) : Theme.text;
     }
 }
 
@@ -579,29 +586,7 @@ export component NowPlayingOverlay inherits Rectangle {
             height: Theme.edge + Theme.control-h;
             background: transparent;
 
-            drag-ta := TouchArea {
-                property <bool> drag-started: false;
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                        self.drag-started = false;
-                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                        self.drag-started = false;
-                    }
-                }
-                moved => {
-                    if self.pressed && !self.drag-started {
-                        let dx = self.mouse-x - self.pressed-x;
-                        let dy = self.mouse-y - self.pressed-y;
-                        if dx > 4px || dx < -4px || dy > 4px || dy < -4px {
-                            self.drag-started = true;
-                            WindowActions.start-drag();
-                        }
-                    }
-                }
-                double-clicked => {
-                    WindowActions.toggle-maximize();
-                }
-            }
+            WindowDragArea { }
 
             HorizontalLayout {
                 x: Theme.edge;
@@ -613,6 +598,8 @@ export component NowPlayingOverlay inherits Rectangle {
 
                 IconButton {
                     icon: Icons.chevron-down;
+                    tip: "Close now playing";
+                    layer: 1;
                     icon-size: 20px;
                     flat: true;
                     use-active-color: true;
@@ -748,7 +735,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                     alignment: stretch;
 
                                     Text {
-                                        width: 40px;
+                                        width: 50px;
                                         horizontal-stretch: 0;
                                         text: root.elapsed-text;
                                         color: Theme.muted;
@@ -758,6 +745,9 @@ export component NowPlayingOverlay inherits Rectangle {
                                     }
 
                                     seek-slider := NytraSlider {
+                                        label: "Position";
+                                        step: 5;
+                                        layer: 1;
                                         horizontal-stretch: 1;
                                         minimum: 0.0;
                                         maximum: Math.max(1.0, root.duration-secs);
@@ -777,7 +767,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                     }
 
                                     Text {
-                                        width: 40px;
+                                        width: 50px;
                                         horizontal-stretch: 0;
                                         text: root.duration-text;
                                         color: Theme.muted;
@@ -798,6 +788,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         add-btn := RoundTransportButton {
                                             icon: Icons.plus;
+                                            tip: "Add to playlist";
                                             flat: true;
                                             enabled: root.song-id != "";
                                             clicked => {
@@ -810,6 +801,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         RoundTransportButton {
                                             icon: Icons.shuffle;
+                                            tip: "Shuffle";
                                             flat: true;
                                             toggle: true;
                                             pressed: root.shuffle;
@@ -823,6 +815,8 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         RoundTransportButton {
                                             icon: Icons.skip-back;
+                                            tip: "Previous";
+                                            enabled: root.song-id != "";
                                             clicked => {
                                                 root.prev-track();
                                             }
@@ -831,29 +825,17 @@ export component NowPlayingOverlay inherits Rectangle {
 
                                     VerticalLayout {
                                         alignment: center;
-                                        Rectangle {
-                                            width: 56px;
-                                            height: 56px;
-                                            border-radius: 28px;
-                                            background: pp-ta.has-hover ? Theme.accent-hover : Theme.accent;
+                                        RoundTransportButton {
+                                            icon: root.playing ? Icons.pause : Icons.play-filled;
+                                            icon-size: 22px;
+                                            tip: root.playing ? "Pause" : "Play";
+                                            primary: true;
+                                            enabled: root.song-id != "";
                                             drop-shadow-blur: 16px;
                                             drop-shadow-offset-y: 4px;
                                             drop-shadow-color: #00000048;
-
-                                            pp-ta := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => {
-                                                    root.toggle-pause();
-                                                }
-                                            }
-
-                                            Image {
-                                                width: 22px;
-                                                height: 22px;
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                source: root.playing ? Icons.pause : Icons.play-filled;
-                                                colorize: Theme.on-accent;
+                                            clicked => {
+                                                root.toggle-pause();
                                             }
                                         }
                                     }
@@ -862,6 +844,8 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         RoundTransportButton {
                                             icon: Icons.skip-forward;
+                                            tip: "Next";
+                                            enabled: root.song-id != "";
                                             clicked => {
                                                 root.next-track();
                                             }
@@ -872,6 +856,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         RoundTransportButton {
                                             icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                                            tip: root.repeat-mode == "one" ? "Repeat: this track" : root.repeat-mode == "all" ? "Repeat: whole queue" : "Repeat: off";
                                             flat: true;
                                             toggle: true;
                                             pressed: root.repeat-mode != "off";
@@ -885,6 +870,7 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         RoundTransportButton {
                                             icon: root.starred ? Icons.heart-filled : Icons.heart;
+                                            tip: root.starred ? "Remove favourite" : "Favourite";
                                             flat: true;
                                             accent: root.starred;
                                             enabled: root.song-id != "";
@@ -903,6 +889,8 @@ export component NowPlayingOverlay inherits Rectangle {
 
                                     IconButton {
                                         icon: (root.muted || root.volume <= 0.001) ? Icons.muted : Icons.volume;
+                                        tip: root.muted ? "Unmute" : "Mute";
+                                        layer: 1;
                                         flat: true;
                                         clicked => {
                                             root.toggle-mute();
@@ -913,6 +901,9 @@ export component NowPlayingOverlay inherits Rectangle {
                                         alignment: center;
                                         width: 160px;
                                         volume-slider := NytraSlider {
+                                            label: "Volume";
+                                            step: 0.05;
+                                            layer: 1;
                                             width: 100%;
                                             minimum: 0.0;
                                             maximum: 1.0;

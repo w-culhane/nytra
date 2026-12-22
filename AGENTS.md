@@ -99,6 +99,11 @@ nix flake check
   `app/src/keys.rs` so key bindings, the `?` help pane, and the `:` command
   palette stay in sync. Slint `FocusScope` key events are translated and
   dispatched in `app/src/keys_ui.rs`.
+- **Controls:** Build buttons from `widgets.slint` (`Press` underneath), which
+  gives them Tab focus, Enter/Space, a tooltip and a name for screen readers.
+  Give icon-only buttons a `tip`, and controls on an overlay their `layer`
+  (`Layers` in `theme.slint`), so Tab stays inside it. A widget with the focus
+  may vanish: `input::rescue_focus` then returns the keys to the page.
 - **Formatting & style:** Keep `cargo fmt --check` and
   `cargo clippy --workspace --all-targets` clean. Write focused unit tests
   alongside the module you change.
@@ -119,6 +124,9 @@ nix flake check
 - **Crate dependency & license changes:** Regenerate the SPDX license expression
   with `packaging/licenses.sh` and update `License:` in
   `packaging/fedora/nytra.spec` and `license=` in `packaging/arch/PKGBUILD`.
+  Regenerate `THIRD-PARTY-LICENSES.txt` with `packaging/third-party.py`. The
+  settings page shows Slint's `AboutSlint` widget: its royalty-free license
+  asks for it.
 - **Version bumps:** The version lives in `[workspace.package]` in `Cargo.toml`.
   Match it in `Version:` in `packaging/fedora/nytra.spec` and `pkgver=` in
   `packaging/arch/PKGBUILD` (their build scripts refuse a mismatch), and add a

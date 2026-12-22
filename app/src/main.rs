@@ -6,6 +6,7 @@ mod config;
 mod controller;
 mod covers;
 mod favourites;
+mod input;
 mod keys;
 mod keys_ui;
 mod library_ui;
@@ -32,7 +33,6 @@ mod state;
 mod timeline;
 mod views;
 mod volume;
-mod wheel;
 
 use std::sync::Arc;
 
@@ -85,9 +85,10 @@ fn main() {
     shared.init_player(player_handle.clone());
 
     let app = MainWindow::new().expect("create Slint MainWindow");
+    app.set_version(env!("CARGO_PKG_VERSION").into());
     if smoke_session.is_none() {
         let _ = slint::set_xdg_app_id(APP_ID);
-        wheel::install(app.window());
+        input::install(&app);
     }
     let ctrl = controller::Controller::init(&app, Arc::clone(&shared));
 

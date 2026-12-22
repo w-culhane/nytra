@@ -44,7 +44,7 @@ export global Theme {
 
     // Hover feedback: one rule per kind of clickable, the same in every view.
     //  - rows, cards, tabs and segments: a `hover` wash over what is beneath
-    //    (the chosen tab or segment is `tile`, or `accent` in a pill group);
+    //    (the page's tab is `on`; the chosen segment or pill is `accent`);
     //    a hovered card is raised instead, as the cursor's is: see `raised`
     //  - flat buttons: `control` fill, content `muted` -> `text`
     //  - surfaced buttons: `surface` -> `surface-hover`, `hairline` ->
@@ -55,6 +55,8 @@ export global Theme {
     //  - fields: `field-hairline` -> `field-hairline-hover` (accent means focus)
     //  - toggles that are on keep their `on` tint under the pointer
     //  - popup menu items: `accent` fill, `on-accent` content
+    //  - the control Tab reached: a 2px ring, `accent`, or `text` over an accent
+    //    fill (`Press`); a press of the pointer doesn't draw it
     //  - text links: `text` plus an underline (`LinkLabel`, `CreditRun`)
     out property <color> hover: root.dark ? #ffffff12 : #0000000f;
     out property <color> accent-hover: root.accent.brighter(0.12);
@@ -80,6 +82,10 @@ export global Theme {
     out property <color> type-compilation: root.dark ? #c795f5 : #7d3cc4;
     out property <color> type-soundtrack: root.dark ? #4fcfd6 : #0e7f87;
 
+    pure public function release-color(kind: string) -> color {
+        return kind == "ep" ? root.type-ep : kind == "single" ? root.type-single : kind == "remix" ? root.type-remix : kind == "compilation" ? root.type-compilation : kind == "soundtrack" ? root.type-soundtrack : root.type-album;
+    }
+
     // Spacing & metrics
     out property <length> edge: 12px;
     out property <length> section: 10px;
@@ -102,6 +108,23 @@ export global Theme {
     pure public function row-width(visible-width: length, content-height: length, visible-height: length) -> length {
         return content-height > visible-height ? visible-width - root.scrollbar : visible-width;
     }
+}
+
+// What covers the page, so that Tab reaches only the controls on top: each
+// belongs to a layer, the page's being 0, and takes the focus only while its
+// layer is the top one. The window's state of the same names lives here so
+// that `top` never lags behind it.
+export global Layers {
+    in-out property <bool> now-playing: false;
+    in-out property <bool> popup: false;
+    in-out property <bool> dialog: false;
+    in-out property <bool> menu: false;
+    in-out property <bool> help: false;
+    in-out property <bool> palette: false;
+    out property <int> top: root.popup || root.dialog || root.menu || root.help || root.palette ? 2 : root.now-playing ? 1 : 0;
+
+    // Whether a control (not a text field) has the keyboard's focus.
+    in-out property <bool> control-focused: false;
 }
 
 // Whether the keyboard or the pointer is steering, and where the keyboard's

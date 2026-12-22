@@ -1,8 +1,8 @@
-import { ListView } from "scroll.slint";
+import { ListView, ScrollView } from "scroll.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { HelpRowData, MenuDestItem, PaletteItemData } from "models.slint";
-import { IconButton, NytraButton, NytraInput, ToggleSwitch } from "widgets.slint";
+import { IconButton, NytraButton, NytraInput, Press, ToggleSwitch } from "widgets.slint";
 import { Toolbar } from "toolbar.slint";
 
 export component PopupModal inherits Rectangle {
@@ -54,11 +54,21 @@ export component PopupModal inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    Text {
-                        text: root.detail;
-                        font-size: 15px;
-                        color: Theme.text;
-                        wrap: word-wrap;
+                    // However long the explanation, the buttons stay in view.
+                    ScrollView {
+                        min-height: Math.min(detail-lbl.preferred-height, 60px);
+                        preferred-height: detail-lbl.preferred-height;
+                        max-height: Math.max(60px, root.height - 260px);
+
+                        detail-lbl := Text {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width - Theme.scrollbar;
+                            text: root.detail;
+                            font-size: 15px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
                     }
 
                     HorizontalLayout {
@@ -66,6 +76,7 @@ export component PopupModal inherits Rectangle {
                         alignment: start;
 
                         NytraButton {
+                            layer: 2;
                             text: "Close · Esc";
                             kind: "primary";
                             clicked => {
@@ -102,9 +113,10 @@ component ContextMenuAction inherits Rectangle {
     background: root.lit ? Theme.accent : transparent;
     opacity: root.enabled ? 1.0 : 0.45;
 
-    ta := TouchArea {
+    ta := Press {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        label: root.label;
+        tab-stop: false;
         clicked => {
             root.triggered();
         }
@@ -234,7 +246,7 @@ export component ContextMenu inherits Rectangle {
             }
 
             ContextMenuAction {
-                label: "Add to queue…";
+                label: "Add to another queue…";
                 cursor: root.cursor == "queues";
                 has-arrow: true;
                 active: root.open-submenu == "queues";
@@ -485,11 +497,13 @@ export component PlaylistDialog inherits Rectangle {
                 }
 
                 NytraInput {
+                    layer: 2;
                     init => {
                         self.focus-field();
                         self.select-all();
                     }
                     text <=> root.name-value;
+                    label: "Name";
                     placeholder: "Playlist name";
                     enabled: !root.busy;
                     accepted => {
@@ -514,7 +528,9 @@ export component PlaylistDialog inherits Rectangle {
                 }
 
                 NytraInput {
+                    layer: 2;
                     text <=> root.comment-value;
+                    label: "Description";
                     placeholder: "Optional notes";
                     enabled: !root.busy;
                     accepted => {
@@ -530,6 +546,8 @@ export component PlaylistDialog inherits Rectangle {
                 alignment: start;
 
                 ToggleSwitch {
+                    layer: 2;
+                    label: "Public playlist";
                     checked <=> root.public-value;
                     enabled: !root.busy;
                 }
@@ -547,6 +565,7 @@ export component PlaylistDialog inherits Rectangle {
                 alignment: end;
 
                 NytraButton {
+                    layer: 2;
                     text: "Cancel";
                     enabled: !root.busy;
                     clicked => {
@@ -555,6 +574,7 @@ export component PlaylistDialog inherits Rectangle {
                 }
 
                 NytraButton {
+                    layer: 2;
                     text: root.mode == "create" ? "Create" : root.mode == "edit" ? "Save" : "Delete";
                     kind: root.mode == "delete" ? "danger" : "primary";
                     enabled: !root.busy && (root.mode == "delete" || root.name-value != "");
@@ -622,6 +642,8 @@ export component HelpOverlay inherits Rectangle {
 
                 IconButton {
                     icon: Icons.close;
+                    tip: "Close";
+                    layer: 2;
                     flat: true;
                     clicked => {
                         root.close-help();
@@ -634,17 +656,18 @@ export component HelpOverlay inherits Rectangle {
                 background: Theme.border;
             }
 
-            Flickable {
+            ScrollView {
                 vertical-stretch: 1;
                 content-height: help-list.preferred-height;
                 content-y <=> root.scroll-y;
                 // The keyboard scrolls by setting it, past the end too.
                 changed content-y => {
-                    self.content-y = Math.clamp(self.content-y, Math.min(0px, self.height - self.content-height), 0px);
+                    self.content-y = Math.clamp(self.content-y, Math.min(0px, self.visible-height - self.content-height), 0px);
                 }
 
                 help-list := VerticalLayout {
-                    width: parent.width;
+                    x: 0px;
+                    width: parent.width - Theme.scrollbar;
                     spacing: 6px;
 
                     for row-item in root.rows: HorizontalLayout {
@@ -765,6 +788,9 @@ export component CommandPalette inherits Rectangle {
                     selection-foreground-color: Theme.on-accent;
                     vertical-alignment: center;
                     single-line: true;
+                    accessible-role: AccessibleRole.text-input;
+                    accessible-label: "Command";
+                    accessible-value: root.query;
                     edited => {
                         root.query-edited(self.text);
                     }
@@ -777,11 +803,11 @@ export component CommandPalette inherits Rectangle {
                             root.run-item(root.selected-index);
                             return accept;
                         }
-                        if event.text == Key.UpArrow || (event.modifiers.control && (event.text == "p" || event.text == "k")) {
+                        if event.text == Key.UpArrow || event.text == Key.Backtab || (event.modifiers.control && (event.text == "p" || event.text == "k")) {
                             root.move-selection(-1);
                             return accept;
                         }
-                        if event.text == Key.DownArrow || (event.modifiers.control && (event.text == "n" || event.text == "j")) {
+                        if event.text == Key.DownArrow || event.text == Key.Tab || (event.modifiers.control && (event.text == "n" || event.text == "j")) {
                             root.move-selection(1);
                             return accept;
                         }

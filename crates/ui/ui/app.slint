@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Theme, Steer, CoverSizes } from "theme.slint";
+import { Theme, Steer, CoverSizes, Layers } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Toolbar, ResizeHandles, WindowActions } from "toolbar.slint";
 import { LoginView } from "login.slint";
@@ -27,7 +27,7 @@ import { SettingsView } from "settings.slint";
 import { PlayerBar } from "player_bar.slint";
 import { QueuePanel } from "queue_panel.slint";
 
-export { Theme, Steer, CoverSizes, Icons, WindowActions }
+export { Layers, Theme, Steer, CoverSizes, Icons, WindowActions }
 
 export component MainWindow inherits Window {
     title: "Nytra";
@@ -58,6 +58,8 @@ export component MainWindow inherits Window {
         CoverSizes.resized();
     }
 
+    in property <string> version;
+
     // Auth / session state
     in property <bool> restoring: true;
     in property <bool> signed-in: false;
@@ -81,10 +83,10 @@ export component MainWindow inherits Window {
     in property <string> sync-label: "";
     in property <bool> can-refresh: false;
     in property <bool> queue-open: false;
-    in property <bool> help-open: false;
+    in-out property <bool> help-open <=> Layers.help;
 
     // Popup state
-    in property <bool> popup-visible: false;
+    in-out property <bool> popup-visible <=> Layers.popup;
     in property <string> popup-title: "";
     in property <string> popup-detail: "";
     in property <bool> popup-playback: false;
@@ -160,7 +162,7 @@ export component MainWindow inherits Window {
     in property <bool> queue-clearable: false;
 
     // Context menu & toast state
-    in property <bool> context-menu-visible: false;
+    in-out property <bool> context-menu-visible <=> Layers.menu;
     in property <length> context-menu-x: 0px;
     in property <length> context-menu-y: 0px;
     in property <bool> context-menu-show-play-from: false;
@@ -191,7 +193,7 @@ export component MainWindow inherits Window {
     in property <[TrackRowData]> playlist-tracks;
 
     // Playlist modal dialog state
-    in property <bool> playlist-dialog-visible: false;
+    in-out property <bool> playlist-dialog-visible <=> Layers.dialog;
     in property <string> playlist-dialog-mode: "create";
     in-out property <string> playlist-dialog-name: "";
     in-out property <string> playlist-dialog-comment: "";
@@ -200,7 +202,7 @@ export component MainWindow inherits Window {
     in property <bool> playlist-dialog-busy: false;
 
     // Now Playing fullscreen overlay state
-    in property <bool> np-open: false;
+    in-out property <bool> np-open <=> Layers.now-playing;
     in property <string> np-track-title: "";
     in property <[CreditPartData]> np-artist-parts;
     in property <string> np-album-title: "";
@@ -266,7 +268,7 @@ export component MainWindow inherits Window {
     // Outlives the album grid, which is rebuilt on each return to it, so that
     // going back finds it where it was left. Rust resets it for a new session.
     in-out property <length> albums-scroll-y: 0px;
-    in property <bool> palette-open: false;
+    in-out property <bool> palette-open <=> Layers.palette;
     in-out property <string> palette-query: "";
     in property <[PaletteItemData]> palette-items;
     in property <int> palette-selected-index: 0;
@@ -442,7 +444,17 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            // From a control Tab reached: Escape lets go of it before it goes
+            // back, and any other shortcut takes the keyboard to the page.
+            let from-control = Layers.control-focused && !self.has-focus && Layers.top < 2;
+            if from-control && event.text == Key.Escape {
+                self.focus();
+                return accept;
+            }
             if root.handle-key-pressed(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, event.repeat) {
+                if from-control && Layers.control-focused && Layers.top < 2 {
+                    self.focus();
+                }
                 return accept;
             }
             reject
@@ -844,6 +856,7 @@ export component MainWindow inherits Window {
                         server-url: root.settings-server-url;
                         username: root.settings-username;
                         favourites-waiting: root.settings-favourites-waiting;
+                version: root.version;
                         set-replay-gain-mode(i) => {
                             root.settings-set-replay-gain-mode(i);
                         }

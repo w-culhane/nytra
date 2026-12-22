@@ -2,7 +2,7 @@ import { ListView } from "scroll.slint";
 import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AlbumRowData, ArtistTabData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton, LinkLabel, RowAction } from "widgets.slint";
+import { CoverImage, GenreTags, NytraButton, IconButton, LinkLabel, PageNote, Press, RowAction } from "widgets.slint";
 import { AlbumCard } from "albums.slint";
 import { CreditRun } from "album.slint";
 
@@ -18,6 +18,12 @@ component RemixTrackRow inherits Rectangle {
     callback context-menu(int, length, length);
 
     height: 52px;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.title;
+    accessible-item-selected: root.cursor;
+    accessible-action-default => {
+        root.play-track(root.item.index);
+    }
     border-radius: Theme.r-control;
     background: root.cursor ? Theme.cursor : (root.hovered ? Theme.hover : transparent);
     // The keyboard's cursor and the pointer's hover are never drawn together.
@@ -51,7 +57,8 @@ component RemixTrackRow inherits Rectangle {
             width: 38px;
             height: 38px;
             y: (parent.height - self.height) / 2;
-            mouse-cursor: pointer;
+            enabled: root.item.album-id != "";
+            mouse-cursor: self.enabled ? pointer : default;
             clicked => {
                 root.open-album(root.item.album-id);
             }
@@ -60,7 +67,6 @@ component RemixTrackRow inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 source: root.item.cover;
-                radius: 4px;
             }
         }
 
@@ -133,6 +139,7 @@ component RemixTrackRow inherits Rectangle {
 
                     if root.item.album-name != "": LinkLabel {
                         text: root.item.album-name;
+                        active: root.item.album-id != "";
                         clicked => {
                             root.open-album(root.item.album-id);
                         }
@@ -151,6 +158,7 @@ component RemixTrackRow inherits Rectangle {
         // favourited row keeps those against the duration with no gap.
         enq-btn := RowAction {
             icon: Icons.add-to-queue;
+            tip: "Add to queue";
             shown: root.hovered;
             clicked => {
                 root.enqueue-track(root.item.index);
@@ -175,6 +183,7 @@ component RemixTrackRow inherits Rectangle {
         // Favourite (shown when starred or hovered)
         fav-btn := RowAction {
             icon: root.item.starred ? Icons.heart-filled : Icons.heart;
+            tip: root.item.starred ? "Remove favourite" : "Favourite";
             tint: root.item.starred ? Theme.accent : Theme.muted;
             shown: root.item.starred || root.hovered;
             clicked => {
@@ -248,44 +257,19 @@ export component ArtistView inherits Rectangle {
         CoverSizes.set-grid(self.cover-w);
     }
 
-    if root.status == "loading": Rectangle {
+    if root.status == "loading": PageNote {
         width: 100%;
         height: 100%;
-
-        Text {
-            text: "Loading artist…";
-            color: Theme.muted;
-            font-size: 15px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+        text: "Loading artist…";
     }
 
-    if root.status == "failed": Rectangle {
+    if root.status == "failed": PageNote {
         width: 100%;
         height: 100%;
-
-        VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            spacing: 10px;
-            alignment: center;
-
-            Text {
-                text: "Couldn't load this artist.";
-                color: Theme.muted;
-                horizontal-alignment: center;
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                NytraButton {
-                    text: "Try again";
-                    clicked => {
-                        root.retry();
-                    }
-                }
-            }
+        text: "Couldn't load this artist.";
+        can-retry: true;
+        retry => {
+            root.retry();
         }
     }
 
@@ -328,30 +312,12 @@ export component ArtistView inherits Rectangle {
                     text: root.summary-line;
                     color: Theme.muted;
                     font-size: 14px;
+                    overflow: elide;
                 }
 
                 // Genres, wrapping onto further lines within the column
-                if root.genres.length > 0: FlexboxLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    cross-axis-alignment: start;
-
-                    for g in root.genres: Rectangle {
-                        height: 22px;
-                        border-radius: 11px;
-                        background: Theme.text.with-alpha(0.12);
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text {
-                                text: g;
-                                color: Theme.text;
-                                font-size: 12px;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
+                if root.genres.length > 0: GenreTags {
+                    genres: root.genres;
                 }
 
                 HorizontalLayout {
@@ -380,6 +346,7 @@ export component ArtistView inherits Rectangle {
                     // Favourite, in the action row as on the album page
                     IconButton {
                         icon: root.starred ? Icons.heart-filled : Icons.heart;
+                        tip: root.starred ? "Remove favourite" : "Favourite";
                         toggle: true;
                         pressed: root.starred;
                         use-active-color: root.starred;
@@ -403,8 +370,12 @@ export component ArtistView inherits Rectangle {
                 border-radius: 15px;
                 background: tab.selected ? Theme.accent : (tab-ta.has-hover ? Theme.surface-hover : Theme.surface);
 
-                tab-ta := TouchArea {
-                    mouse-cursor: pointer;
+                tab-ta := Press {
+                    label: tab.label + ", " + tab.count;
+                    radius: 15px;
+                    ring: tab.selected ? Theme.text : Theme.accent;
+                    checkable: true;
+                    checked: tab.selected;
                     clicked => {
                         root.select-tab(tab.key);
                     }

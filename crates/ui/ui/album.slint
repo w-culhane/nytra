@@ -2,8 +2,10 @@ import { ListView, ScrollView } from "scroll.slint";
 import { Theme, Steer, CoverSizes } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CreditPartData, TrackRowData } from "models.slint";
-import { CoverImage, NytraButton, IconButton, RowAction } from "widgets.slint";
+import { CoverImage, GenreTags, NytraButton, IconButton, PageNote, RowAction } from "widgets.slint";
 
+// A credit line whose artists are links. Too long for its place, the longer
+// names are cut short with an ellipsis; what joins them never is.
 export component CreditRun inherits HorizontalLayout {
     in property <[CreditPartData]> parts;
     in property <color> text-color: Theme.muted;
@@ -14,33 +16,75 @@ export component CreditRun inherits HorizontalLayout {
     alignment: start;
 
     for part in root.parts: Rectangle {
+        property <bool> link: part.artist-id != "";
+
         horizontal-stretch: 0;
-        width: lbl.preferred-width;
+        min-width: !self.link && part.text.character-count <= 10 ? lbl.preferred-width : 24px;
+        preferred-width: lbl.preferred-width;
+        max-width: lbl.preferred-width;
         height: lbl.preferred-height;
-        background: transparent;
 
         ta := TouchArea {
-            enabled: part.artist-id != "";
-            mouse-cursor: part.artist-id != "" ? pointer : default;
+            enabled: parent.link;
+            mouse-cursor: parent.link ? pointer : default;
             clicked => {
-                if part.artist-id != "" {
-                    root.open-artist(part.artist-id);
-                }
+                root.open-artist(part.artist-id);
             }
         }
 
         lbl := Text {
+            width: 100%;
             text: part.text;
-            color: (part.artist-id != "" && ta.has-hover) ? Theme.text : root.text-color;
+            color: (parent.link && ta.has-hover) ? Theme.text : root.text-color;
             font-size: root.font-size;
             vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if self.link: Rectangle {
+            accessible-role: AccessibleRole.button;
+            accessible-label: part.text;
+            accessible-action-default => {
+                root.open-artist(part.artist-id);
+            }
         }
 
         // Same hover as LinkLabel: text colour plus an underline.
-        if part.artist-id != "" && ta.has-hover: Rectangle {
+        if self.link && ta.has-hover: Rectangle {
             y: Math.round((parent.height - root.font-size * 0.18) / 1px) * 1px;
             height: 1px;
             background: Theme.text;
+        }
+    }
+}
+
+// What kind of release it is, in its colour.
+component ReleaseBadge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+
+    height: 22px;
+    border-radius: Theme.r-inner;
+    background: root.tint.with-alpha(0.18);
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 2px;
+        height: parent.height;
+        background: root.tint;
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 7px;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: Theme.text;
         }
     }
 }
@@ -55,6 +99,10 @@ component AlbumTrackRow inherits Rectangle {
     callback toggle-fav(string, string);
     callback open-artist(string);
     callback context-menu(int, length, length);
+
+    // What a title keeps before its guests: most of the column, which has
+    // about this row less its other columns.
+    property <length> title-min: Math.max(0px, root.width - 210px) * (root.show-artist ? 0.45 : 0.7);
 
     height: root.item.is-disc-header ? 32px : 36px;
     border-radius: Theme.r-control;
@@ -78,6 +126,12 @@ component AlbumTrackRow inherits Rectangle {
     if !root.item.is-disc-header: body := Rectangle {
         width: 100%;
         height: 100%;
+        accessible-role: AccessibleRole.list-item;
+        accessible-label: root.item.title;
+        accessible-item-selected: body.cursor;
+        accessible-action-default => {
+            root.play-track(root.item.index);
+        }
         // The keyboard's cursor and the pointer's hover are never drawn together.
         property <bool> cursor: root.item.selected && Steer.keys;
         property <bool> hovered: !Steer.keys && (row-ta.has-hover || play-btn.has-hover || fav-btn.has-hover || enq-btn.has-hover);
@@ -162,7 +216,10 @@ component AlbumTrackRow inherits Rectangle {
                     spacing: 6px;
                     alignment: start;
 
+                    // The title keeps most of a narrow row; its guests give way,
+                    // and go where there's no room for a name.
                     if root.item.title-parts.length > 0: VerticalLayout {
+                        min-width: Math.min(self.preferred-width, root.title-min);
                         alignment: center;
                         CreditRun {
                             parts: root.item.title-parts;
@@ -175,6 +232,7 @@ component AlbumTrackRow inherits Rectangle {
                     }
 
                     if root.item.title-parts.length == 0: Text {
+                        min-width: Math.min(self.preferred-width, root.title-min);
                         text: root.item.title;
                         color: root.item.playing ? Theme.accent : Theme.text;
                         font-size: 15px;
@@ -182,7 +240,7 @@ component AlbumTrackRow inherits Rectangle {
                         overflow: elide;
                     }
 
-                    if root.item.extra-parts.length > 0: VerticalLayout {
+                    if root.item.extra-parts.length > 0 && root.width > 360px: VerticalLayout {
                         alignment: center;
                         CreditRun {
                             parts: root.item.extra-parts;
@@ -232,6 +290,7 @@ component AlbumTrackRow inherits Rectangle {
             // favourited row keeps those against the duration with no gap.
             enq-btn := RowAction {
                 icon: Icons.add-to-queue;
+                tip: "Add to queue";
                 shown: body.hovered;
                 clicked => {
                     root.enqueue-track(root.item.index);
@@ -256,6 +315,7 @@ component AlbumTrackRow inherits Rectangle {
             // Favourite (shown when starred or hovered)
             fav-btn := RowAction {
                 icon: root.item.starred ? Icons.heart-filled : Icons.heart;
+                tip: root.item.starred ? "Remove favourite" : "Favourite";
                 tint: root.item.starred ? Theme.accent : Theme.muted;
                 shown: root.item.starred || body.hovered;
                 clicked => {
@@ -308,7 +368,6 @@ export component AlbumView inherits Rectangle {
 
     background: transparent;
 
-    property <color> badge-color: root.release-kind == "ep" ? Theme.type-ep : root.release-kind == "single" ? Theme.type-single : root.release-kind == "remix" ? Theme.type-remix : root.release-kind == "compilation" ? Theme.type-compilation : root.release-kind == "soundtrack" ? Theme.type-soundtrack : Theme.type-album;
     property <length> side-width: Math.clamp(root.width * 0.24, Math.min(260px, root.width * 0.42), 380px);
     property <length> cover-size: Math.min(root.side-width, Math.max(140px, root.height - 290px));
     changed cover-size => {
@@ -318,57 +377,34 @@ export component AlbumView inherits Rectangle {
         CoverSizes.set-album-page(self.cover-size);
     }
 
-    if root.status == "loading": Rectangle {
+    if root.status == "loading": PageNote {
         width: 100%;
         height: 100%;
-
-        Text {
-            text: "Loading album…";
-            color: Theme.muted;
-            font-size: 15px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+        text: "Loading album…";
     }
 
-    if root.status == "failed": Rectangle {
+    if root.status == "failed": PageNote {
         width: 100%;
         height: 100%;
-
-        VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            spacing: 10px;
-            alignment: center;
-
-            Text {
-                text: "Couldn't load this album.";
-                color: Theme.muted;
-                horizontal-alignment: center;
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                NytraButton {
-                    text: "Try again";
-                    clicked => {
-                        root.retry();
-                    }
-                }
-            }
+        text: "Couldn't load this album.";
+        can-retry: true;
+        retry => {
+            root.retry();
         }
     }
 
     if root.status == "ready": HorizontalLayout {
         padding-bottom: Theme.edge;
-        spacing: Theme.section;
 
         // Left metadata & artwork column
         ScrollView {
-            width: root.side-width;
+            // The scrollbar lies in the gap beside the column, off its buttons.
+            width: root.side-width + Theme.scrollbar;
             horizontal-stretch: 0;
 
         VerticalLayout {
+            x: 0px;
+            width: root.side-width;
             spacing: 14px;
             alignment: start;
 
@@ -398,58 +434,14 @@ export component AlbumView inherits Rectangle {
                     spacing: 8px;
                     alignment: start;
 
-                    if root.release-label != "": Rectangle {
-                        height: 22px;
-                        border-radius: Theme.r-inner;
-                        background: root.badge-color.with-alpha(0.18);
-                        clip: true;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: 2px;
-                            height: parent.height;
-                            background: root.badge-color;
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 7px;
-                            Text {
-                                text: root.release-label;
-                                font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                color: Theme.text;
-                            }
-                        }
+                    if root.release-label != "": ReleaseBadge {
+                        text: root.release-label;
+                        tint: Theme.release-color(root.release-kind);
                     }
 
-                    if root.is-remix: Rectangle {
-                        height: 22px;
-                        border-radius: Theme.r-inner;
-                        background: Theme.type-remix.with-alpha(0.18);
-                        clip: true;
-
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: 2px;
-                            height: parent.height;
-                            background: Theme.type-remix;
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 7px;
-                            Text {
-                                text: "Remix";
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
-                        }
+                    if root.is-remix: ReleaseBadge {
+                        text: "Remix";
+                        tint: Theme.type-remix;
                     }
 
                     if root.saved: HorizontalLayout {
@@ -475,7 +467,8 @@ export component AlbumView inherits Rectangle {
                 Text {
                     text: root.album-title;
                     color: Theme.text;
-                    font-size: 26px;
+                    // Smaller when long, so the buttons below stay in view.
+                    font-size: root.album-title.character-count > 70 ? 18px : root.album-title.character-count > 40 ? 21px : 26px;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
@@ -509,27 +502,8 @@ export component AlbumView inherits Rectangle {
             }
 
             // Genres, wrapping onto further lines within the column
-            if root.genres.length > 0: FlexboxLayout {
-                spacing: 6px;
-                alignment: start;
-                cross-axis-alignment: start;
-
-                for g in root.genres: Rectangle {
-                    height: 22px;
-                    border-radius: 11px;
-                    background: Theme.text.with-alpha(0.12);
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        Text {
-                            text: g;
-                            color: Theme.text;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
+            if root.genres.length > 0: GenreTags {
+                genres: root.genres;
             }
 
             // Two-row album actions (Play + Shuffle, then Add to queue + Heart)
@@ -579,6 +553,7 @@ export component AlbumView inherits Rectangle {
                     IconButton {
                         horizontal-stretch: 0;
                         icon: root.starred ? Icons.heart-filled : Icons.heart;
+                        tip: root.starred ? "Remove favourite" : "Favourite";
                         toggle: true;
                         pressed: root.starred;
                         use-active-color: root.starred;

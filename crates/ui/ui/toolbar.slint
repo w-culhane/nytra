@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { IconButton, SearchField, Dropdown } from "widgets.slint";
+import { IconButton, NytraInput, Dropdown, Press } from "widgets.slint";
 
 export global WindowActions {
     callback start-drag();
@@ -15,6 +15,8 @@ export component WindowControls inherits HorizontalLayout {
 
     IconButton {
         icon: Icons.minimize;
+        tip: "Minimize";
+        tab-stop: false;
         icon-size: 14px;
         flat: true;
         clicked => {
@@ -24,6 +26,8 @@ export component WindowControls inherits HorizontalLayout {
 
     IconButton {
         icon: Icons.maximize;
+        tip: "Maximize";
+        tab-stop: false;
         icon-size: 14px;
         flat: true;
         clicked => {
@@ -33,12 +37,40 @@ export component WindowControls inherits HorizontalLayout {
 
     IconButton {
         icon: Icons.close;
+        tip: "Close";
+        tab-stop: false;
         icon-size: 14px;
         flat: true;
         danger-hover: true;
         clicked => {
             WindowActions.close-window();
         }
+    }
+}
+
+// Drags the window, and maximizes it on a double click. A drag starts only
+// after a small movement, so that clicks don't start a compositor's drag grab.
+export component WindowDragArea inherits TouchArea {
+    property <bool> drag-started: false;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            self.drag-started = false;
+        } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+            self.drag-started = false;
+        }
+    }
+    moved => {
+        if self.pressed && !self.drag-started {
+            let dx = self.mouse-x - self.pressed-x;
+            let dy = self.mouse-y - self.pressed-y;
+            if dx > 4px || dx < -4px || dy > 4px || dy < -4px {
+                self.drag-started = true;
+                WindowActions.start-drag();
+            }
+        }
+    }
+    double-clicked => {
+        WindowActions.toggle-maximize();
     }
 }
 
@@ -129,6 +161,36 @@ export component ResizeHandles inherits Rectangle {
     }
 }
 
+// One of the two top pages.
+component PageTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+
+    min-width: lbl.preferred-width + 20px;
+    border-radius: Theme.r-inner;
+    background: root.active ? Theme.on : (ta.has-hover ? Theme.hover : transparent);
+
+    ta := Press {
+        label: root.text;
+        radius: Theme.r-inner;
+        checkable: true;
+        checked: root.active;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    lbl := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 500;
+        color: root.active || ta.has-hover ? Theme.text : Theme.muted;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
 export component Toolbar inherits Rectangle {
     in property <bool> show-shell-tools: false;
     in property <bool> away: false;
@@ -165,6 +227,7 @@ export component Toolbar inherits Rectangle {
 
     public function focus-search() {
         search-box.focus-field();
+        search-box.select-all();
     }
 
     // Narrower, what's least needed gives way to the rest, the window's
@@ -176,32 +239,8 @@ export component Toolbar inherits Rectangle {
     height: Theme.edge + Theme.control-h;
     background: transparent;
 
-    // Full-bleed drag area (covers top edge strip & all free gaps).
-    // Uses a small movement threshold so clicks / double-clicks don't start a
-    // compositor drag grab.
-    drag-ta := TouchArea {
-        property <bool> drag-started: false;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                self.drag-started = false;
-            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                self.drag-started = false;
-            }
-        }
-        moved => {
-            if self.pressed && !self.drag-started {
-                let dx = self.mouse-x - self.pressed-x;
-                let dy = self.mouse-y - self.pressed-y;
-                if dx > 4px || dx < -4px || dy > 4px || dy < -4px {
-                    self.drag-started = true;
-                    WindowActions.start-drag();
-                }
-            }
-        }
-        double-clicked => {
-            WindowActions.toggle-maximize();
-        }
-    }
+    // Behind the controls, so every gap between them drags the window.
+    WindowDragArea { }
 
     HorizontalLayout {
         x: Theme.edge;
@@ -226,65 +265,35 @@ export component Toolbar inherits Rectangle {
         // Back button (shown when away from top-level library)
         if root.show-shell-tools && root.away: IconButton {
             icon: Icons.back;
+            tip: "Back";
             clicked => {
                 root.go-back();
             }
         }
 
         // Albums / Playlists segmented switch
-        if root.show-shell-tools && !root.away: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                height: 28px;
-                background: Theme.surface;
-                border-radius: Theme.r-control;
+        if root.show-shell-tools && !root.away: Rectangle {
+            height: Theme.control-h;
+            background: Theme.surface;
+            border-radius: Theme.r-control;
 
-                HorizontalLayout {
-                    padding: 2px;
-                    spacing: 2px;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 2px;
 
-                    Rectangle {
-                        height: 24px;
-                        min-width: albums-lbl.preferred-width + 20px;
-                        border-radius: 6px;
-                        background: root.active-tab == "albums" ? Theme.on : (albums-ta.has-hover ? Theme.hover : transparent);
-                        albums-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.switch-tab("albums");
-                            }
-                        }
-
-                        albums-lbl := Text {
-                            text: "Albums";
-                            font-size: 13px;
-                            font-weight: root.active-tab == "albums" ? 600 : 500;
-                            color: root.active-tab == "albums" || albums-ta.has-hover ? Theme.text : Theme.muted;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
-                        }
+                PageTab {
+                    text: "Albums";
+                    active: root.active-tab == "albums";
+                    clicked => {
+                        root.switch-tab("albums");
                     }
+                }
 
-                    Rectangle {
-                        height: 24px;
-                        min-width: playlists-lbl.preferred-width + 20px;
-                        border-radius: 6px;
-                        background: root.active-tab == "playlists" ? Theme.on : (playlists-ta.has-hover ? Theme.hover : transparent);
-                        playlists-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.switch-tab("playlists");
-                            }
-                        }
-
-                        playlists-lbl := Text {
-                            text: "Playlists";
-                            font-size: 13px;
-                            font-weight: root.active-tab == "playlists" ? 600 : 500;
-                            color: root.active-tab == "playlists" || playlists-ta.has-hover ? Theme.text : Theme.muted;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
-                        }
+                PageTab {
+                    text: "Playlists";
+                    active: root.active-tab == "playlists";
+                    clicked => {
+                        root.switch-tab("playlists");
                     }
                 }
             }
@@ -304,13 +313,17 @@ export component Toolbar inherits Rectangle {
                 height: 100%;
                 spacing: 6px;
 
-                search-box := SearchField {
+                search-box := NytraInput {
+                    clearable: true;
                     min-width: root.tight ? 90px : 140px;
                     horizontal-stretch: 1;
                     text <=> root.search-query;
                     placeholder: root.search-placeholder;
                     edited(q) => {
                         root.search-edited(q);
+                    }
+                    accepted => {
+                        root.search-down();
                     }
                     down-pressed => {
                         root.search-down();
@@ -324,6 +337,7 @@ export component Toolbar inherits Rectangle {
                         Dropdown {
                             width: root.tight ? 110px : 150px;
                             joined-right: true;
+                            tip: "Sort by";
                             options: root.sort-options;
                             selected <=> root.sort-index;
                             selected-changed(idx) => {
@@ -334,6 +348,7 @@ export component Toolbar inherits Rectangle {
                         IconButton {
                             joined-left: true;
                             icon: root.sort-reversed ? Icons.sort-descending : Icons.sort-ascending;
+                            tip: "Reverse the order";
                             clicked => {
                                 root.toggle-sort-dir();
                             }
@@ -344,6 +359,7 @@ export component Toolbar inherits Rectangle {
                     // filter rather than the bare heart that favourites an item.
                     IconButton {
                         icon: root.favourites-only ? Icons.heart-filled : Icons.heart;
+                        tip: root.favourites-only ? "Show every album" : "Show only favourites";
                         toggle: true;
                         pressed: root.favourites-only;
                         clicked => {
@@ -384,9 +400,11 @@ export component Toolbar inherits Rectangle {
                     spacing: 6px;
                     alignment: stretch;
 
-                    sync-ta := TouchArea {
+                    sync-ta := Press {
                         horizontal-stretch: 1;
-                        mouse-cursor: pointer;
+                        label: root.sync-label;
+                        tip: root.compact ? root.sync-label : "";
+                        radius: 12px;
                         clicked => {
                             root.open-sync-settings();
                         }
@@ -426,6 +444,7 @@ export component Toolbar inherits Rectangle {
                             width: 20px;
                             height: 20px;
                             icon: Icons.stop-filled;
+                            tip: "Stop syncing";
                             icon-size: 10px;
                             flat: true;
                             clicked => {
@@ -475,6 +494,7 @@ export component Toolbar inherits Rectangle {
             spacing: 6px;
             if !root.tight: IconButton {
                 icon: Icons.refresh;
+                tip: "Refresh library";
                 enabled: root.can-refresh;
                 clicked => {
                     root.refresh();
@@ -483,6 +503,7 @@ export component Toolbar inherits Rectangle {
 
             if !root.tight: IconButton {
                 icon: Icons.help;
+                tip: "Keyboard shortcuts";
                 toggle: true;
                 pressed: root.help-open;
                 clicked => {
@@ -492,6 +513,7 @@ export component Toolbar inherits Rectangle {
 
             IconButton {
                 icon: Icons.settings;
+                tip: "Settings";
                 toggle: true;
                 pressed: root.settings-open;
                 clicked => {

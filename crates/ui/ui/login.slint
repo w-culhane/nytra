@@ -28,7 +28,7 @@ export component LoginView inherits Rectangle {
         width: 340px;
         height: form-col.preferred-height;
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: Math.max(0px, (parent.height - self.height) / 2);
         background: Theme.panel;
         border-radius: Theme.r-panel;
 
@@ -73,6 +73,7 @@ export component LoginView inherits Rectangle {
                 }
 
                 server-field := NytraInput {
+                    label: "Server";
                     text <=> root.server;
                     placeholder: "https://music.example.com";
                     enabled: !root.busy;
@@ -91,6 +92,7 @@ export component LoginView inherits Rectangle {
                 }
 
                 user-field := NytraInput {
+                    label: "Username";
                     text <=> root.username;
                     enabled: !root.busy;
                     accepted => {
@@ -108,6 +110,7 @@ export component LoginView inherits Rectangle {
                 }
 
                 pass-field := NytraInput {
+                    label: "Password";
                     text <=> root.password;
                     is-password: true;
                     enabled: !root.busy;

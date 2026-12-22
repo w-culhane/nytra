@@ -1,8 +1,9 @@
+import { AboutSlint } from "std-widgets.slint";
 import { ScrollView } from "scroll.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ActiveDownloadData } from "models.slint";
-import { NytraButton, NytraSlider, SegmentedControl, ToggleSwitch } from "widgets.slint";
+import { NytraButton, NytraSlider, ProgressLine, SegmentedControl, ToggleSwitch } from "widgets.slint";
 
 // The page uses three text sizes: 22px for its title, 14px for headings,
 // labels and controls, and 12px for what explains them.
@@ -49,56 +50,49 @@ component SettingRow inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        min-height: 56px;
-        padding-top: 10px;
-        padding-bottom: 10px;
-        spacing: 16px;
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-
-            Text {
-                text: root.label;
-                color: Theme.text;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-
-            if root.note != "": Text {
-                text: root.note;
-                color: root.note-color;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
+        // The least height: a `min-height` on the row itself would stand in for
+        // what its content needs, and a note of two lines would overflow.
+        Rectangle {
+            width: 0px;
+            min-height: 56px;
         }
 
-        VerticalLayout {
-            horizontal-stretch: 0;
-            alignment: center;
+        HorizontalLayout {
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 16px;
 
-            HorizontalLayout {
-                spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
 
-                @children
+                Text {
+                    text: root.label;
+                    color: Theme.text;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+
+                if root.note != "": Text {
+                    text: root.note;
+                    color: root.note-color;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    @children
+                }
             }
         }
-    }
-}
-
-component ProgressLine inherits Rectangle {
-    in property <float> progress;
-
-    height: 4px;
-    border-radius: 2px;
-    background: Theme.control;
-
-    Rectangle {
-        x: 0px;
-        width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
-        border-radius: 2px;
-        background: Theme.accent;
     }
 }
 
@@ -140,6 +134,8 @@ export component SettingsView inherits Rectangle {
     in property <string> server-url: "";
     in property <string> username: "";
     in property <int> favourites-waiting: 0;
+
+    in property <string> version: "";
 
     // Callbacks
     callback set-replay-gain-mode(int);
@@ -225,6 +221,7 @@ export component SettingsView inherits Rectangle {
                     note: root.replay-gain-index == 0 ? "By album when playing one in order, else by track" : root.replay-gain-index == 1 ? "By album, keeping quiet and loud tracks apart" : root.replay-gain-index == 2 ? "By track, so each is about as loud" : "Tracks play as loud as they were mastered";
 
                     SegmentedControl {
+                        label: "Volume levelling";
                         options: ["Auto", "Album", "Track", "Off"];
                         selected: root.replay-gain-index;
                         enabled: !root.config-read-only;
@@ -253,6 +250,9 @@ export component SettingsView inherits Rectangle {
 
                         preamp := NytraSlider {
                             width: 200px;
+                            label: "Pre-amp";
+                            step: 0.5;
+                            wheel: false;
                             minimum: -12.0;
                             maximum: 12.0;
                             origin: 0.0;
@@ -274,6 +274,7 @@ export component SettingsView inherits Rectangle {
                     note: "Turns a track down when levelling would distort its peaks";
 
                     ToggleSwitch {
+                        label: "Prevent clipping";
                         checked <=> root.prevent-clipping;
                         enabled: !root.config-read-only && root.replay-gain-index != 3;
                         toggled(on) => {
@@ -354,6 +355,7 @@ export component SettingsView inherits Rectangle {
                     note: root.auto-sync-note;
 
                     ToggleSwitch {
+                        label: "Sync automatically";
                         checked <=> root.auto-sync;
                         enabled: !root.config-read-only;
                         toggled(on) => {
@@ -367,6 +369,7 @@ export component SettingsView inherits Rectangle {
                     note: root.quality-note;
 
                     SegmentedControl {
+                        label: "Download quality";
                         options: root.quality-names;
                         details: root.quality-sizes;
                         selected: root.kbps-index;
@@ -477,6 +480,22 @@ export component SettingsView inherits Rectangle {
                         clicked => {
                             root.retry-favourites-sync();
                         }
+                    }
+                }
+            }
+
+            SettingsSection {
+                heading: "About";
+
+                SettingRow {
+                    first: true;
+                    label: "Nytra " + root.version;
+                    note: "MIT license. The software and icons it includes have their own, listed in THIRD-PARTY-LICENSES.txt";
+
+                    // Slint's royalty-free license asks for this to be shown.
+                    AboutSlint {
+                        width: 150px;
+                        height: 92px;
                     }
                 }
             }

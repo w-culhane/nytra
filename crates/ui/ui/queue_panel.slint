@@ -2,7 +2,7 @@ import { ListView } from "scroll.slint";
 import { Theme, Steer } from "theme.slint";
 import { Icons } from "icons.slint";
 import { QueueSlotData, QueueTrackData } from "models.slint";
-import { CoverImage, IconButton, NytraButton } from "widgets.slint";
+import { CoverImage, IconButton, MenuKeys, NytraButton, PageNote, Press, RowAction } from "widgets.slint";
 
 component QueueTrackRow inherits Rectangle {
     in property <QueueTrackData> item;
@@ -20,11 +20,17 @@ component QueueTrackRow inherits Rectangle {
     callback context-menu(string, length, length);
 
     height: 48px;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.item.title + ", " + root.item.artist;
+    accessible-item-selected: root.cursor;
+    accessible-action-default => {
+        root.jump(root.item.entry-id);
+    }
     border-radius: Theme.r-control;
     background: root.is-dragged ? Theme.tile : (root.cursor ? Theme.cursor : (root.item.current ? Theme.surface : (root.hovered ? Theme.hover : transparent)));
     // The keyboard's cursor and the pointer's hover are never drawn together.
     property <bool> cursor: root.item.selected && Steer.keys;
-    property <bool> hovered: !Steer.keys && !root.dragging-any && (row-ta.has-hover || rm-ta.has-hover);
+    property <bool> hovered: !Steer.keys && !root.dragging-any && (row-ta.has-hover || rm-btn.has-hover);
     opacity: root.is-dragged ? 0.45 : 1.0;
 
     // Top drop indicator
@@ -117,7 +123,6 @@ component QueueTrackRow inherits Rectangle {
                 width: 36px;
                 height: 36px;
                 source: root.item.cover;
-                radius: Theme.r-control;
             }
         }
 
@@ -155,7 +160,7 @@ component QueueTrackRow inherits Rectangle {
 
         // Duration (always visible, never clipped)
         Text {
-            width: 38px;
+            width: 46px;
             horizontal-stretch: 0;
             text: root.item.duration;
             color: Theme.muted;
@@ -164,36 +169,13 @@ component QueueTrackRow inherits Rectangle {
             vertical-alignment: center;
         }
 
-        // Remove button (visible on hover)
-        Rectangle {
-            width: 24px;
-            horizontal-stretch: 0;
-
-            Rectangle {
-                visible: root.hovered;
-                width: 24px;
-                height: 24px;
-                x: 0px;
-                y: (parent.height - self.height) / 2;
-                border-radius: Theme.r-control;
-                background: rm-ta.has-hover ? Theme.control : transparent;
-
-                rm-ta := TouchArea {
-                    enabled: parent.visible;
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.remove-entry(root.item.entry-id);
-                    }
-                }
-
-                Image {
-                    width: 14px;
-                    height: 14px;
-                    x: 5px;
-                    y: 5px;
-                    source: Icons.close;
-                    colorize: rm-ta.has-hover ? Theme.text : Theme.muted;
-                }
+        rm-btn := RowAction {
+            icon: Icons.close;
+            tip: "Remove from queue";
+            size: 24px;
+            shown: root.hovered;
+            clicked => {
+                root.remove-entry(root.item.entry-id);
             }
         }
     }
@@ -217,10 +199,25 @@ export component QueuePanel inherits Rectangle {
     callback remove-entry(string);
     callback context-menu(string, length, length);
 
+    // Where the keyboard is in the open queue menu.
+    property <int> menu-cursor: -1;
+
     property <bool> dragging: false;
     property <string> drag-entry-id: "";
     property <int> drag-from-index: -1;
     property <int> drag-to-index: -1;
+
+    // A queue that changes under a drag ends it: the row dragged may be gone.
+    property <int> count: root.tracks.length;
+    changed count => {
+        root.end-drag();
+    }
+    function end-drag() {
+        root.dragging = false;
+        root.drag-entry-id = "";
+        root.drag-from-index = -1;
+        root.drag-to-index = -1;
+    }
 
     width: 340px;
     background: Theme.panel;
@@ -244,13 +241,15 @@ export component QueuePanel inherits Rectangle {
                 min-width: 0px;
                 height: Theme.control-h;
                 border-radius: Theme.r-control;
-                background: Theme.surface;
+                background: switcher-ta.has-hover ? Theme.surface-hover : Theme.surface;
                 border-width: 1px;
                 border-color: switcher-ta.has-hover ? Theme.hairline-hover : Theme.hairline;
 
-                switcher-ta := TouchArea {
-                    mouse-cursor: pointer;
+                switcher-ta := Press {
+                    label: "Queue: " + root.active-queue-name;
+                    tip: "Switch queue";
                     clicked => {
+                        root.menu-cursor = -1;
                         queue-menu.show();
                     }
                 }
@@ -293,23 +292,49 @@ export component QueuePanel inherits Rectangle {
 
                 queue-menu := PopupWindow {
                     x: 0px;
-                    y: parent.height - 1px;
+                    y: parent.height + 4px;
                     width: parent.width;
                     close-policy: PopupClosePolicy.close-on-click-outside;
 
                     Rectangle {
+                        height: Math.min(root.slots.length * 32px, Math.max(96px, root.height - 60px)) + 8px;
                         background: Theme.tile;
                         border-width: 1px;
                         border-color: Theme.border;
                         border-radius: Theme.r-control;
+                        drop-shadow-blur: 12px;
+                        drop-shadow-offset-y: 6px;
+                        drop-shadow-color: #00000066;
 
-                        VerticalLayout {
-                            padding-top: 2px;
-                            padding-bottom: 2px;
+                        MenuKeys {
+                            move(by) => {
+                                root.menu-cursor = Math.clamp(root.menu-cursor + by, 0, root.slots.length - 1);
+                                slot-list.content-y = Steer.row-y(root.menu-cursor, root.slots.length, slot-list.content-height, slot-list.visible-height, slot-list.content-y);
+                            }
+                            choose => {
+                                if root.menu-cursor >= 0 && root.slots[root.menu-cursor].can-switch {
+                                    root.select-slot(root.slots[root.menu-cursor].id);
+                                }
+                                queue-menu.close();
+                            }
+                            dismiss => {
+                                queue-menu.close();
+                            }
+                        }
 
-                            for slot in root.slots: Rectangle {
+                        slot-list := ListView {
+                            x: 4px;
+                            y: 4px;
+                            width: parent.width - 8px;
+                            height: parent.height - 8px;
+
+                            for slot[i] in root.slots: Rectangle {
+                                property <bool> lit: root.menu-cursor == i || (!slot.active && slot-ta.has-hover);
+
+                                width: Theme.row-width(slot-list.visible-width, slot-list.content-height, slot-list.visible-height);
                                 height: 32px;
-                                background: (!slot.active && slot-ta.has-hover) ? Theme.accent : transparent;
+                                border-radius: Theme.r-inner;
+                                background: self.lit ? Theme.accent : transparent;
                                 opacity: (slot.can-switch || slot.active) ? 1.0 : 0.5;
 
                                 slot-ta := TouchArea {
@@ -331,7 +356,7 @@ export component QueuePanel inherits Rectangle {
                                         horizontal-stretch: 1;
                                         min-width: 0px;
                                         text: slot.name;
-                                        color: slot.active ? Theme.accent : (slot-ta.has-hover ? Theme.on-accent : Theme.text);
+                                        color: lit ? Theme.on-accent : slot.active ? Theme.accent : Theme.text;
                                         font-size: 14px;
                                         font-weight: slot.active ? 600 : 400;
                                         vertical-alignment: center;
@@ -341,7 +366,7 @@ export component QueuePanel inherits Rectangle {
                                     Text {
                                         horizontal-stretch: 0;
                                         text: slot.count;
-                                        color: (!slot.active && slot-ta.has-hover) ? Theme.on-accent : Theme.muted;
+                                        color: lit ? Theme.on-accent : Theme.muted;
                                         font-size: 12px;
                                         vertical-alignment: center;
                                     }
@@ -354,8 +379,9 @@ export component QueuePanel inherits Rectangle {
                                         border-radius: Theme.r-control;
                                         background: del-slot-ta.has-hover ? Theme.control : transparent;
 
-                                        del-slot-ta := TouchArea {
-                                            mouse-cursor: pointer;
+                                        del-slot-ta := Press {
+                                            label: "Remove " + slot.name;
+                                            tab-stop: false;
                                             clicked => {
                                                 root.remove-slot(slot.id);
                                                 queue-menu.close();
@@ -368,7 +394,7 @@ export component QueuePanel inherits Rectangle {
                                             x: 5.5px;
                                             y: 5.5px;
                                             source: Icons.close;
-                                            colorize: (!slot.active && slot-ta.has-hover) ? Theme.on-accent : Theme.muted;
+                                            colorize: lit ? Theme.on-accent : Theme.muted;
                                         }
                                     }
                                 }
@@ -392,6 +418,7 @@ export component QueuePanel inherits Rectangle {
             IconButton {
                 horizontal-stretch: 0;
                 icon: Icons.close;
+                tip: root.slots.length > 1 ? "Remove this queue" : "Clear the queue";
                 flat: true;
                 enabled: root.tracks.length > 0 || root.slots.length > 1;
                 clicked => {
@@ -425,9 +452,10 @@ export component QueuePanel inherits Rectangle {
                 background: (!root.offline-mode && save-ta.has-hover) ? Theme.control : transparent;
                 opacity: root.offline-mode ? 0.45 : 1.0;
 
-                save-ta := TouchArea {
+                save-ta := Press {
                     enabled: !root.offline-mode;
-                    mouse-cursor: !root.offline-mode ? pointer : default;
+                    label: "Save as playlist";
+                    tip: self.label;
                     clicked => {
                         root.save-as-playlist();
                     }
@@ -456,16 +484,9 @@ export component QueuePanel inherits Rectangle {
             }
         }
 
-        if root.tracks.length == 0: Rectangle {
+        if root.tracks.length == 0: PageNote {
             vertical-stretch: 1;
-
-            Text {
-                text: "Queue is empty.";
-                color: Theme.muted;
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            text: "Queue is empty.";
         }
 
         if root.tracks.length > 0: Rectangle {
@@ -506,13 +527,10 @@ export component QueuePanel inherits Rectangle {
                         root.drag-to-index = to;
                     }
                     drag-ended(commit) => {
-                        if commit && root.drag-from-index != root.drag-to-index && root.drag-to-index >= 0 {
+                        if commit && root.dragging && root.drag-from-index != root.drag-to-index && root.drag-to-index >= 0 {
                             root.move-entry(root.drag-entry-id, root.drag-to-index);
                         }
-                        root.dragging = false;
-                        root.drag-entry-id = "";
-                        root.drag-from-index = -1;
-                        root.drag-to-index = -1;
+                        root.end-drag();
                     }
                     remove-entry(id) => {
                         root.remove-entry(id);

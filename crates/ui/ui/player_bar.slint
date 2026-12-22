@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CoverImage, IconButton, NytraSlider } from "widgets.slint";
+import { CoverImage, IconButton, NytraSlider, Press } from "widgets.slint";
 
 export component PlayerBar inherits Rectangle {
     in property <bool> has-track: false;
@@ -62,10 +62,10 @@ export component PlayerBar inherits Rectangle {
                 alignment: start;
 
                 // Clickable cover + text unit opening Now Playing
-                open-ta := TouchArea {
+                open-ta := Press {
+                    label: "Now playing: " + root.track-title + ", " + root.track-subtitle;
                     width: Math.min(52px + 10px + Math.max(title-lbl.preferred-width, sub-lbl.preferred-width), parent.width);
                     height: parent.height;
-                    mouse-cursor: pointer;
                     clicked => {
                         root.open-now-playing();
                     }
@@ -142,6 +142,7 @@ export component PlayerBar inherits Rectangle {
                 // song, sit at either end with play centred between them.
                 add-btn := IconButton {
                     icon: Icons.plus;
+                    tip: "Add to playlist";
                     flat: true;
                     enabled: root.song-id != "";
                     clicked => {
@@ -151,6 +152,7 @@ export component PlayerBar inherits Rectangle {
 
                 IconButton {
                     icon: Icons.shuffle;
+                    tip: "Shuffle";
                     flat: true;
                     toggle: true;
                     pressed: root.shuffle;
@@ -163,40 +165,27 @@ export component PlayerBar inherits Rectangle {
 
                 IconButton {
                     icon: Icons.skip-back;
+                    tip: "Previous";
                     enabled: root.has-track;
                     clicked => {
                         root.prev-track();
                     }
                 }
 
-                // Play/Pause primary button
-                Rectangle {
-                    width: Theme.control-h;
-                    height: Theme.control-h;
-                    border-radius: Theme.r-control;
-                    background: root.has-track ? (pp-ta.has-hover ? Theme.accent-hover : Theme.accent) : Theme.accent;
-                    opacity: root.has-track ? 1.0 : 0.45;
-
-                    pp-ta := TouchArea {
-                        enabled: root.has-track;
-                        mouse-cursor: root.has-track ? pointer : default;
-                        clicked => {
-                            root.toggle-pause();
-                        }
-                    }
-
-                    Image {
-                        width: 15px;
-                        height: 15px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        source: root.playing ? Icons.pause : Icons.play-filled;
-                        colorize: Theme.on-accent;
+                IconButton {
+                    icon: root.playing ? Icons.pause : Icons.play-filled;
+                    icon-size: 15px;
+                    tip: root.playing ? "Pause" : "Play";
+                    primary: true;
+                    enabled: root.has-track;
+                    clicked => {
+                        root.toggle-pause();
                     }
                 }
 
                 IconButton {
                     icon: Icons.skip-forward;
+                    tip: "Next";
                     enabled: root.has-track;
                     clicked => {
                         root.next-track();
@@ -205,6 +194,7 @@ export component PlayerBar inherits Rectangle {
 
                 IconButton {
                     icon: root.repeat-mode == "one" ? Icons.repeat-one : Icons.repeat;
+                    tip: root.repeat-mode == "one" ? "Repeat: this track" : root.repeat-mode == "all" ? "Repeat: whole queue" : "Repeat: off";
                     flat: true;
                     toggle: true;
                     pressed: root.repeat-mode != "off";
@@ -217,6 +207,7 @@ export component PlayerBar inherits Rectangle {
 
                 IconButton {
                     icon: root.starred ? Icons.heart-filled : Icons.heart;
+                    tip: root.starred ? "Remove favourite" : "Favourite";
                     flat: true;
                     enabled: root.song-id != "";
                     use-active-color: root.starred;
@@ -232,7 +223,7 @@ export component PlayerBar inherits Rectangle {
                 alignment: stretch;
 
                 Text {
-                    width: 42px;
+                    width: 46px;
                     horizontal-stretch: 0;
                     text: root.elapsed-text;
                     color: Theme.muted;
@@ -242,6 +233,8 @@ export component PlayerBar inherits Rectangle {
                 }
 
                 seek-slider := NytraSlider {
+                    label: "Position";
+                    step: 5;
                     horizontal-stretch: 1;
                     minimum: 0.0;
                     maximum: Math.max(1.0, root.duration-secs);
@@ -259,7 +252,7 @@ export component PlayerBar inherits Rectangle {
                 }
 
                 Text {
-                    width: 42px;
+                    width: 46px;
                     horizontal-stretch: 0;
                     text: root.duration-text;
                     color: Theme.muted;
@@ -280,6 +273,7 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: Icons.queue;
+                    tip: "Queue";
                     flat: true;
                     toggle: true;
                     pressed: root.queue-open;
@@ -293,6 +287,7 @@ export component PlayerBar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: (root.muted || root.volume <= 0.001) ? Icons.muted : Icons.volume;
+                    tip: root.muted ? "Unmute" : "Mute";
                     flat: true;
                     clicked => {
                         root.toggle-mute();
@@ -305,6 +300,8 @@ export component PlayerBar inherits Rectangle {
                 // Gives way in a narrow window, so the bar fits the smallest one.
                 width: Math.clamp(root.width - 564px, 52px, 92px);
                 NytraSlider {
+                    label: "Volume";
+                    step: 0.05;
                     width: 100%;
                     minimum: 0.0;
                     maximum: 1.0;

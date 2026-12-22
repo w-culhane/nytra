@@ -129,6 +129,7 @@ impl Platform for SmokePlatform {
 
 /// Handle returned by [`install_platform`] when `NYTRA_SMOKE` is set.
 pub struct SmokeSession {
+    app: slint::Weak<MainWindow>,
     window: Rc<MinimalSoftwareWindow>,
     queue: EventQueue,
     width: u32,
@@ -152,6 +153,7 @@ pub fn install_platform() -> Option<SmokeSession> {
     };
     slint::platform::set_platform(Box::new(platform)).expect("install Slint smoke platform");
     Some(SmokeSession {
+        app: slint::Weak::default(),
         window,
         queue,
         width,
@@ -230,6 +232,10 @@ impl SmokeSession {
     fn press(&mut self, shared: &Arc<Shared>, text: impl Into<slint::SharedString>) {
         use slint::platform::WindowEvent;
         let text = text.into();
+        if let Some(app) = self.app.upgrade() {
+            // As the window's own input does.
+            crate::input::rescue_focus(&app);
+        }
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         self.window
@@ -246,6 +252,7 @@ pub fn run(
     mut session: SmokeSession,
 ) -> Result<(), String> {
     let _ = app.show();
+    session.app = app.as_weak();
     session.wait_until(shared, "login restore", Duration::from_secs(10), || {
         !shared.restoring()
     })?;
@@ -253,6 +260,11 @@ pub fn run(
     session.snapshot(shared, "01-login")?;
 
     check_clicks_after_window_drag(app, shared, &mut session)?;
+
+    // No hover, nor a tooltip, over the snapshots.
+    session
+        .window
+        .dispatch_event(slint::platform::WindowEvent::PointerExited);
 
     if app.get_signed_in() {
         return Err("smoke run started already signed in".into());
@@ -349,6 +361,7 @@ pub fn run(
                 check_hover_survives_enqueue(app, shared, &mut session)?;
             }
             check_keys_after_search(app, shared, ctrl, &mut session)?;
+            check_tab_reaches_buttons(app, shared, ctrl, &mut session)?;
             check_menu_by_keyboard(shared, ctrl, &mut session)?;
             app.invoke_album_play();
             session.wait_until(shared, "playback start", Duration::from_secs(15), || {
@@ -395,6 +408,14 @@ pub fn run(
     if app.get_playlist_dialog_name() != "M" {
         return Err("the playlist dialog's name field doesn't get what's typed".into());
     }
+    // Tab goes round the dialog, never to the page behind it.
+    for _ in 0..7 {
+        session.press(shared, slint::platform::Key::Tab);
+        if app.get_search_has_focus() {
+            return Err("Tab left the playlist dialog".into());
+        }
+    }
+    session.snapshot(shared, "05-playlist-dialog-tab")?;
     app.invoke_playlist_dialog_dismiss();
     session.settle(shared, Duration::from_millis(80));
 
@@ -406,6 +427,18 @@ pub fn run(
     keys_ui::run_command(&mut ctrl.borrow_mut(), crate::keys::Command::Settings);
     session.settle(shared, Duration::from_millis(150));
     session.snapshot(shared, "07-settings")?;
+    session.press(shared, slint::platform::Key::End);
+    session.settle(shared, Duration::from_millis(150));
+    session.snapshot(shared, "07-settings-end")?;
+
+    shared.show_popup(crate::state::Popup {
+        title: "A long explanation (smoke check)".into(),
+        detail: "The buttons below must stay in view, whatever the server says. ".repeat(40),
+        playback: true,
+    });
+    session.settle(shared, Duration::from_millis(150));
+    session.snapshot(shared, "08-error")?;
+    session.press(shared, slint::platform::Key::Escape);
 
     app.invoke_sign_out();
     session.wait_until(shared, "sign out", Duration::from_secs(10), || {
@@ -426,9 +459,14 @@ fn check_card_raises(shared: &Arc<Shared>, session: &mut SmokeSession) -> Result
 
     // Inside the card's padding, right of its cover: bare until it is raised.
     const PAD: (usize, usize) = (398, 400);
+    // Just below the card: its shadow, all that shows a raised card in the
+    // light look, where its surface is as white as the page.
+    const SHADOW: (usize, usize) = (304, 541);
     let pixel = |session: &SmokeSession| {
-        let px = session.pixels[PAD.1 * session.width as usize + PAD.0];
-        (px.r, px.g, px.b)
+        [PAD, SHADOW].map(|(x, y)| {
+            let px = session.pixels[y * session.width as usize + x];
+            (px.r, px.g, px.b)
+        })
     };
     let window = Rc::clone(&session.window);
     let point = |session: &mut SmokeSession, x: f32, y: f32| {
@@ -659,6 +697,46 @@ fn check_menu_by_keyboard(
     Ok(())
 }
 
+/// Tab reaches the page's first button, Enter presses it, and the keyboard
+/// still works once that has taken the button away. Leaves the album open.
+fn check_tab_reaches_buttons(
+    app: &MainWindow,
+    shared: &Arc<Shared>,
+    ctrl: &Rc<RefCell<Controller>>,
+    session: &mut SmokeSession,
+) -> Result<(), String> {
+    use slint::platform::Key;
+    let album = app.get_album_id();
+    let focused = || app.global::<crate::Layers>().get_control_focused();
+    app.invoke_focus_root();
+    session.press(shared, Key::Tab);
+    if !focused() {
+        return Err("Tab doesn't reach a button".into());
+    }
+    session.snapshot(shared, "03-album-tab")?;
+    session.press(shared, Key::Escape);
+    if focused() || app.get_active_view() != "album" {
+        return Err("Escape doesn't just let go of the button".into());
+    }
+    // The first button is Back.
+    session.press(shared, Key::Tab);
+    session.press(shared, Key::Return);
+    if app.get_active_view() == "album" {
+        return Err("Enter doesn't press the button Tab reached".into());
+    }
+    session.press(shared, "?");
+    if !ctrl.borrow().help_open {
+        return Err("the keyboard is dead after a button took its page away".into());
+    }
+    session.press(shared, Key::Escape);
+    app.invoke_open_album(album);
+    session.wait_until(shared, "album again", Duration::from_secs(20), || {
+        app.get_album_status() == "ready"
+    })?;
+    println!("smoke: Tab reaches the buttons and Enter presses them");
+    Ok(())
+}
+
 /// On an artist page with remixes: Enter plays the one under the cursor.
 fn check_remix_by_keyboard(
     app: &MainWindow,
@@ -726,7 +804,17 @@ fn check_sort_dropdown(shared: &Arc<Shared>, session: &mut SmokeSession) -> Resu
     if picked != Sort::Artist {
         return Err(format!("sort picker check: picking Artist left {picked:?}"));
     }
-    println!("smoke: the sort picker sorts by the option clicked");
+    // The same from the keyboard.
+    click(session, PICKER);
+    session.press(shared, slint::platform::Key::DownArrow);
+    session.press(shared, slint::platform::Key::Return);
+    let picked = shared.library().order.by;
+    shared.update_library(|lib| lib.order.by = original);
+    session.settle(shared, Duration::from_millis(100));
+    if picked != Sort::Artist {
+        return Err(format!("sort picker check: Down and Enter left {picked:?}"));
+    }
+    println!("smoke: the sort picker sorts by the option clicked or entered");
     Ok(())
 }
 
