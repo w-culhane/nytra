@@ -327,7 +327,9 @@ async fn seek_reports_no_stale_positions() {
         .await
         .unwrap()
         .remove(0);
-    let song = client.album(&album.id).await.unwrap().song.remove(0);
+    // The longest, for the seeks to be inside it.
+    let songs = client.album(&album.id).await.unwrap().song;
+    let song = songs.into_iter().max_by_key(|s| s.duration).unwrap();
     let track = Track {
         stream_url: client.stream_url(&song.id).to_string(),
         file: None,
