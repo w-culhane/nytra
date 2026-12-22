@@ -57,14 +57,6 @@ pub fn key_event_to_stroke(
         Some(c) if c == char::from(Key::F1) => "F1".to_owned(),
         Some(c) if c == char::from(Key::F5) => "F5".to_owned(),
         Some(c) if c == char::from(Key::F10) => "F10".to_owned(),
-        Some(c) if ctrl && (1..=26).contains(&(c as u32)) => {
-            let letter = (b'a' + (c as u8) - 1) as char;
-            if shift {
-                letter.to_ascii_uppercase().to_string()
-            } else {
-                letter.to_string()
-            }
-        }
         _ => {
             if text.len() == 1 {
                 let ch = text.chars().next().unwrap();

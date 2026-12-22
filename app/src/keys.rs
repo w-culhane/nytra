@@ -1301,6 +1301,32 @@ mod tests {
         }
     }
 
+    /// Slint reports a modifier's own press as a control character: Control is
+    /// U+0011, which is also what a terminal sends for Ctrl+Q.
+    #[test]
+    fn modifiers_alone_do_nothing() {
+        use slint::platform::Key;
+        for key in [
+            Key::Shift,
+            Key::ShiftR,
+            Key::Control,
+            Key::ControlR,
+            Key::Alt,
+            Key::AltGr,
+            Key::CapsLock,
+            Key::Meta,
+            Key::MetaR,
+        ] {
+            let text = char::from(key).to_string();
+            for held in 0..16 {
+                let [shift, ctrl, alt, meta] = [1, 2, 4, 8].map(|bit| held & bit != 0);
+                let stroke =
+                    crate::keys_ui::key_event_to_stroke(&text, shift, ctrl, alt, meta, false);
+                assert_eq!(routes(&stroke, &grid()), Action::Nothing, "{stroke:?}");
+            }
+        }
+    }
+
     #[test]
     fn favourites_where_there_is_something_to_star() {
         let has = |s: &State, c| commands(s).iter().any(|e| e.0 == c);
