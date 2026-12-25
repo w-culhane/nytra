@@ -3007,10 +3007,12 @@ impl Controller {
             app.set_sync_active(active);
             app.set_sync_failed(failed);
             app.set_sync_label(phase.label().into());
+            app.set_sync_progress(phase.progress().map_or(-1.0, |p| p as f32));
         } else {
             app.set_sync_active(false);
             app.set_sync_failed(false);
             app.set_sync_label(SharedString::new());
+            app.set_sync_progress(-1.0);
         }
     }
 

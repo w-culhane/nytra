@@ -91,6 +91,7 @@ export component MainWindow inherits Window {
     in property <bool> sync-active: false;
     in property <bool> sync-failed: false;
     in property <string> sync-label: "";
+    in property <float> sync-progress: -1;
     in property <bool> can-refresh: false;
     in property <bool> queue-open: false;
     in-out property <bool> help-open <=> Layers.help;
@@ -524,6 +525,7 @@ export component MainWindow inherits Window {
             sync-active: root.sync-active;
             sync-failed: root.sync-failed;
             sync-label: root.sync-label;
+            sync-progress: root.sync-progress;
             can-refresh: root.can-refresh;
             settings-open: root.active-view == "settings";
             help-open: root.help-open;
